@@ -276,8 +276,28 @@ vínculo da decisão no histórico durante a retenção. As
 passaram por revisão independente sem achados no escopo; o aceite do
 incremento permanece pendente.
 
+Segundo recorte: [proposta de migração das aprovações do Chat](../specs/2026-11-28-e14b-aprovacoes-do-chat.md).
+Propõe criar apenas arquivo novo com texto de catálogo em workspace protegido.
+A revisão especifica cadastro local, barreira de escrita no host e no registry,
+consentimento integral, matriz legado/protegido e claim no mesmo SQLite do
+lease. Desenvolvimento autorizado; revisão independente de código e CI verde
+precedem merge. Para habilitar, exigir as provas de isolamento, efeito real,
+recuperação e transporte HTTPS do spec.
+[Primeira fatia interna](../specs/2026-11-28-e14b-aprovacoes-do-chat.md#primeira-fatia-interna-implementada):
+ledger junto ao lease e executor exclusivo com testes de efeito e falha em
+SQLite/filesystem reais. A [fatia Web e provider](../specs/2026-11-28-e14b-aprovacoes-do-chat.md#fatia-de-integração-web-e-provider)
+exercita a confirmação e a consulta autenticadas no app, o turno sanitizado e
+a SPA. Continua sem composição no deployment padrão; a barreira no host e a
+prova pelo Service HTTPS privado seguem pendentes.
+O [preparo offline da cópia SQLite](../specs/2026-11-28-e14b-aprovacoes-do-chat.md#preparação-offline-de-uma-cópia-sqlite)
+invalida grants e leases protegidos, preserva a incerteza e exporta histórico
+sanitizado. A prova local usa backup SQLite real; o ensaio no destino segue
+pendente.
+
 - [ ] RED por despacho real: página/resultado pede ação negada; aprovação não libera arquivo externo; revogação, parâmetro/política alterado, expiração e troca de transporte recusam execução.
-- [ ] Produzir design compatível da migração das aprovações efêmeras do chat para vínculo persistido com ação concreta, parâmetro, projeto/escopo e prazo. Preservar protocolo/negação atuais e recuperar pedidos pendentes sem reaplicar efeito incerto.
+- [x] Produzir proposta compatível da migração das aprovações efêmeras do Chat, vinculada à ação, aos parâmetros, ao escopo e ao prazo, preservando protocolo e negação e prevendo recuperação sem reaplicar efeito incerto.
+- [ ] Revisar independentemente a implementação do Chat e verificar CI do SHA antes do merge.
+- [ ] Antes de habilitar: provar compatibilidade, barreira de escrita por superfície, consentimento, fencing/recuperação e WSS/HTTPS reais, conforme o spec.
 - [ ] Implementar aprovação/revogação de AuditException como ação autenticada própria, com fingerprint, alvo/escopo/revisão, motivo e expiração. Backend deriva Principal; modelo não fornece aprovação válida.
 - [ ] Estender evaluate_audit_policy com exceptions: Sequence[AuditException] = (); somente registros validados pelo adaptador entram. Sem ele, manter exceções desabilitadas.
 - [ ] GREEN: exceção expirada/revogada, outro alvo/revisão e parâmetro alterado conservam fail; exceção válida com check obrigatório ausente conserva unknown. Exceção não dispensa sanitização/cobertura.

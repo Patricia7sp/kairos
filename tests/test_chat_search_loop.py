@@ -93,7 +93,9 @@ def db(tmp_path):
     connection.close()
 
 
-def make_service(db, gateway, *, event_home=None, chat_sandbox=None, skill_catalog_home=None):
+def make_service(
+    db, gateway, *, event_home=None, chat_sandbox=None, skill_catalog_home=None, **options
+):
     catalog = ModelCatalog()
     catalog.merge(
         [
@@ -120,6 +122,7 @@ def make_service(db, gateway, *, event_home=None, chat_sandbox=None, skill_catal
         chat_sandbox=chat_sandbox,
         skill_catalog_home=skill_catalog_home,
         skill_catalogs=SkillCatalogRepository(db) if skill_catalog_home is not None else None,
+        **options,
     )
 
 

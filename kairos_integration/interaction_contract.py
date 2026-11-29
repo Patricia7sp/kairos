@@ -252,6 +252,7 @@ class InteractionEvent:
     retryable: bool = False
     catalog_notice: SkillCatalogNotice | None = None
     catalog_skip_reason: str | None = None
+    approval_summary: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, InteractionEventKind):
