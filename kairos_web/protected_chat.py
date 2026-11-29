@@ -189,13 +189,13 @@ async def protected_websocket(websocket):
                 connection.bind(envelope.conversation_id)
                 worker = asyncio.create_task(_stream(websocket, connection, envelope))
                 reader = asyncio.create_task(websocket.receive())
-    except (WebSocketDisconnect, OSError):
-        pass
     except (ChatApprovalDenied, ValueError, TypeError, RecursionError):
         with suppress(OSError, sqlite3.Error):
             await connection.close()
         with suppress(WebSocketDisconnect, OSError, RuntimeError):
             await websocket.close(1008)
+    except (WebSocketDisconnect, OSError):
+        pass
     finally:
 
         async def drain():

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 import time
@@ -185,6 +186,45 @@ def test_wss_recusa_overrides_da_selecao_protegida(site, field, value):
             }
         )
         assert ws.receive()["type"] == "websocket.close"
+    assert gateway.requests == [] and not target.exists()
+
+
+def test_wss_encerra_upgrade_aceito_quando_conversa_nao_tem_vinculo(site):
+    _, target, configure, _ = site
+    gateway = configure([round_for()])
+    inbound = iter(
+        [
+            {"type": "websocket.connect"},
+            {
+                "type": "websocket.receive",
+                "text": json.dumps(
+                    {"type": "message", "session_id": OTHER, "content": "Tente", "tools": True}
+                ),
+            },
+        ]
+    )
+    outbound = []
+
+    async def receive():
+        return next(inbound)
+
+    async def send(frame):
+        outbound.append(frame)
+
+    scope = {
+        "type": "websocket",
+        "scheme": "wss",
+        "path": "/ws/chat",
+        "query_string": b"",
+        "subprotocols": [SUBPROTOCOL],
+        "headers": [
+            (b"origin", ORIGIN.encode()),
+            (b"cookie", f"{server.SESSION_COOKIE}={server.SESSION_TOKEN}".encode()),
+        ],
+    }
+    asyncio.run(server.app(scope, receive, send))
+    assert [frame["type"] for frame in outbound] == ["websocket.accept", "websocket.close"]
+    assert outbound[-1]["code"] == 1008
     assert gateway.requests == [] and not target.exists()
 
 
