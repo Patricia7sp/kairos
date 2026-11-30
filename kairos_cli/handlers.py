@@ -743,6 +743,19 @@ def cmd_web(args) -> int:
     port = getattr(args, "port", 9119) or 9119
     no_browser = getattr(args, "no_browser", False)
 
+    try:
+        from kairos_web.dashboard_transport import DashboardTransport
+        from kairos_web.server import app
+
+        dashboard = DashboardTransport(
+            app,
+            protected_proxy=os.environ.get("KAIROS_WEB_PROTECTED_PROXY_IP", ""),
+            legacy_proxies=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"),
+        )
+    except Exception as exc:  # noqa: BLE001 - diagnóstico na fronteira do comando
+        print(f"Erro ao configurar servidor web: {exc}", file=sys.stderr)
+        return ExitCode.ERROR
+
     print(f"🚀 Servidor Web do Kairos ouvindo em http://{host}:{port}")
     print(f"   • Local: http://127.0.0.1:{port}")
     print(f"   • Localhost: http://localhost:{port}")
@@ -753,9 +766,7 @@ def cmd_web(args) -> int:
             pass
 
     try:
-        from kairos_web.server import app
-
-        uvicorn.run(app, host=host, port=port, log_level="info")
+        uvicorn.run(dashboard, host=host, port=port, log_level="info", proxy_headers=False)
         return ExitCode.OK
     except KeyboardInterrupt:
         print("\nServidor web encerrado.")

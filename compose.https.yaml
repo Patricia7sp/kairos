@@ -5,6 +5,7 @@ services:
       - "127.0.0.1:9119:9119"
     environment:
       KAIROS_WEB_HTTP_COOKIE_HOST: "none"
+      KAIROS_WEB_PROTECTED_PROXY_IP: "${KAIROS_WEB_PROTECTED_PROXY_IP:-}"
     networks:
       default: {}
       https-backend:

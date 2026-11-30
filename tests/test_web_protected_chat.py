@@ -4,12 +4,15 @@ import sqlite3
 import time
 from contextlib import closing
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from test_chat_search_loop import RoundGateway, make_service
 from test_chat_tool_approval import mutator_round
+from uvicorn import Config
 
+from kairos_cli.handlers import cmd_web
 from kairos_integration.protected_chat import ProtectedBinding, ProtectedChatFlow
 from kairos_integration.turn_ownership import SQLiteAsyncTurnLeaseBackend
 from kairos_providers import CanonicalToolCall, ProviderEvent, ProviderModelRef
@@ -26,6 +29,7 @@ OTHER = "protected_" + "b" * 32
 SENTINEL = "PRIVATE_PROVIDER_SENTINEL"
 FILE = "notes.txt"
 CATALOG_TEXT = TEMPLATE.decode()
+PROXY_IP = "172.23.0.2"
 
 
 def round_for(*, content=CATALOG_TEXT, name="write_file", extra=()):
@@ -103,6 +107,90 @@ def _receive_until(ws, kind):
 
 def _path(approval, session=SESSION):
     return f"/api/chat/sessions/{session}/tool-approvals/{approval}"
+
+
+def _dashboard_config(monkeypatch, proxy):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("KAIROS_WEB_PROTECTED_PROXY_IP", proxy)
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "127.0.0.1")
+    calls = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **options: calls.append(Config(app, **options)))
+    code = cmd_web(SimpleNamespace(host="127.0.0.1", port=9119, no_browser=True))
+    return code, calls
+
+
+def _proxied_dashboard(monkeypatch, client_ip, proxy=PROXY_IP):
+    code, calls = _dashboard_config(monkeypatch, proxy)
+    assert code == 0
+    (config,) = calls
+    config.load()
+    client = TestClient(
+        config.loaded_app, base_url="http://example.test", client=(client_ip, 12000)
+    )
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    return client
+
+
+def test_dashboard_atesta_https_e_wss_so_pelo_proxy(site, monkeypatch):
+    _, target, configure, _ = site
+    configure([round_for()])
+    client = _proxied_dashboard(monkeypatch, PROXY_IP)
+    headers = {"Origin": ORIGIN, "X-Forwarded-Proto": "https", "X-Forwarded-For": "100.80.0.1"}
+    with client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL], headers=headers) as ws:
+        _message(ws)
+        request = _receive_until(ws, "tool_approval_request")[-1]
+        path = _path(request["approval_id"])
+        assert client.post(path + "/status", json={}, headers=headers).json()["state"] == "pending"
+        assert not target.exists()
+        assert client.post(path, json={"decision": "allow"}, headers=headers).status_code == 200
+        _receive_until(ws, "turn_end")
+    assert target.read_bytes() == TEMPLATE
+
+
+@pytest.mark.parametrize(
+    ("client_ip", "proto_headers"),
+    [
+        ("172.23.0.3", [("X-Forwarded-Proto", "https"), ("X-Forwarded-For", PROXY_IP)]),
+        ("127.0.0.1", [("X-Forwarded-Proto", "https"), ("X-Forwarded-For", PROXY_IP)]),
+        (PROXY_IP, []),
+        (PROXY_IP, [("Forwarded", "proto=https")]),
+        (PROXY_IP, [("X-Forwarded-Proto", "https"), ("X-Forwarded-Proto", "https")]),
+        (PROXY_IP, [("X-Forwarded-Proto", "https,http")]),
+        (PROXY_IP, [("X-Forwarded-Proto", "wss")]),
+    ],
+)
+def test_dashboard_recusa_evidencia_de_transporte_invalida(
+    site, monkeypatch, client_ip, proto_headers
+):
+    client = _proxied_dashboard(monkeypatch, client_ip)
+    headers = httpx.Headers([("Origin", ORIGIN), *proto_headers])
+    path = _path("a" * 32)
+    assert client.post(path + "/status", json={}, headers=headers).status_code == 403
+    assert client.post(path, json={"decision": "allow"}, headers=headers).status_code == 403
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL], headers=headers),
+    ):
+        pytest.fail("ingresso protegido não pode negociar transporte sem evidência")
+
+
+@pytest.mark.parametrize(
+    "proxy", ["*", "127.0.0.1", "172.23.0.0/24", "8.8.8.8", "172.23.0.2,172.23.0.3"]
+)
+def test_dashboard_recusa_proxy_amplo_ou_invalido(monkeypatch, proxy):
+    code, calls = _dashboard_config(monkeypatch, proxy)
+    assert code != 0
+    assert not calls
+
+
+def test_dashboard_preserva_headers_do_proxy_para_login_legado(site, monkeypatch):
+    monkeypatch.delenv("KAIROS_WEB_HTTP_COOKIE_HOST", raising=False)
+    client = _proxied_dashboard(monkeypatch, "127.0.0.1", proxy="")
+    headers = {"Origin": ORIGIN, "X-Forwarded-Proto": "https"}
+    login = client.post("/api/auth/login", json={"token": server.SESSION_TOKEN}, headers=headers)
+    assert login.status_code == 200 and "Secure" in login.headers["set-cookie"]
+    assert client.post(_path("a" * 32) + "/status", json={}, headers=headers).status_code == 403
 
 
 def test_wss_aprovacao_real_sem_eco_no_turno_seguinte(site, caplog):

@@ -298,6 +298,30 @@ KOMODO_STACK=kairos \
 bash scripts/komodo-deploy.sh
 ```
 
+## Atestação do proxy do Chat protegido (E1.4b)
+
+O dashboard aceita evidência de HTTPS/WSS encaminhada somente do endereço
+IPv4 privado exato em `KAIROS_WEB_PROTECTED_PROXY_IP`. O complemento
+`compose.https.yaml` deixa a variável vazia por padrão. A definição fornece
+evidência de transporte ao ingresso, enquanto a composição do executor e o
+cadastro protegido continuam sujeitos aos gates do spec. [Especificação da E1.4b](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#upgrade-wss-e-migração-da-spa)
+
+Para ensaiar, use uma bridge interna exclusiva do proxy e do backend, com
+endereço do proxy reservado na configuração da rede. Confira a associação
+entre endereço, contêiner do proxy e bridge antes de configurar a variável.
+O proxy deve substituir o header recebido do cliente por um único
+`X-Forwarded-Proto: https` depois de terminar TLS no Service privado. O
+dashboard confere o peer da conexão antes de aplicar o middleware legado.
+`FORWARDED_ALLOW_IPS` continua governando os headers do dashboard legado.
+No ingresso protegido, uma lista, CIDR, wildcard ou endereço de loopback
+falha na inicialização quando fornecido como valor do proxy dedicado.
+
+No Service descartável, confirme o upgrade WSS, a sessão com cookie, a Origin
+esperada, a decisão e o recibo na SPA. Repita com header ausente ou duplicado e
+com a mesma solicitação vinda de um peer distinto. Submeta as recusas sempre
+com dados de teste. Para retirar a delegação antes de mudar a rede, esvazie
+a variável no ambiente da stack e reaplique a configuração do dashboard.
+
 ## Estado verificado (2026-09-20)
 
 - A stack `kairos` é recurso registrado (server `hermesserver`, repo
