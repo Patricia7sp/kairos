@@ -1,14 +1,11 @@
 """Evidência HTTPS do ingresso protegido antes dos headers legados."""
 
-from ipaddress import AddressValueError, IPv4Address, IPv4Network
+from ipaddress import AddressValueError, IPv4Address
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 _PROTECTED_SCHEME = "kairos.protected_scheme"
-_PROXY_NETWORKS = tuple(
-    IPv4Network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
-)
 
 
 def _proxy_ip(value: str) -> str | None:
@@ -19,7 +16,8 @@ def _proxy_ip(value: str) -> str | None:
         address = IPv4Address(value)
     except AddressValueError:
         raise ValueError(error) from None
-    if not any(address in network for network in _PROXY_NETWORKS):
+    first, second = address.packed[:2]
+    if not (first == 10 or (first == 172 and 16 <= second <= 31) or (first, second) == (192, 168)):
         raise ValueError(error)
     return str(address)
 

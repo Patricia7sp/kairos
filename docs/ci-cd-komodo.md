@@ -301,10 +301,10 @@ bash scripts/komodo-deploy.sh
 ## Atestação do proxy do Chat protegido (E1.4b)
 
 O dashboard aceita evidência de HTTPS/WSS encaminhada somente do endereço
-IPv4 privado exato em `KAIROS_WEB_PROTECTED_PROXY_IP`. O complemento
+IPv4 privado exato em `KAIROS_WEB_PROTECTED_PROXY_IP`, nas faixas da RFC 1918. O complemento
 `compose.https.yaml` deixa a variável vazia por padrão. A definição fornece
 evidência de transporte ao ingresso, enquanto a composição do executor e o
-cadastro protegido continuam sujeitos aos gates do spec. [Especificação da E1.4b](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#upgrade-wss-e-migração-da-spa)
+cadastro protegido continuam sujeitos aos gates do spec. [Especificação da E1.4b](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#upgrade-wss-e-migração-da-spa) · [RFC 1918](https://datatracker.ietf.org/doc/html/rfc1918#section-3)
 
 Para ensaiar, use uma bridge interna exclusiva do proxy e do backend, com
 endereço do proxy reservado na configuração da rede. Confira a associação

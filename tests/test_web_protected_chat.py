@@ -176,7 +176,17 @@ def test_dashboard_recusa_evidencia_de_transporte_invalida(
 
 
 @pytest.mark.parametrize(
-    "proxy", ["*", "127.0.0.1", "172.23.0.0/24", "8.8.8.8", "172.23.0.2,172.23.0.3"]
+    "proxy",
+    [
+        "*",
+        "127.0.0.1",
+        "172.23.0.0/24",
+        "8.8.8.8",
+        "192.0.2.9",
+        "172.15.255.254",
+        "172.32.0.1",
+        "172.23.0.2,172.23.0.3",
+    ],
 )
 def test_dashboard_recusa_proxy_amplo_ou_invalido(monkeypatch, proxy):
     code, calls = _dashboard_config(monkeypatch, proxy)
@@ -184,12 +194,20 @@ def test_dashboard_recusa_proxy_amplo_ou_invalido(monkeypatch, proxy):
     assert not calls
 
 
+@pytest.mark.parametrize("proxy", ["10.8.0.2", "172.16.0.2", "172.31.0.2", "192.168.3.2"])
+def test_dashboard_aceita_ipv4_nas_faixas_privadas(monkeypatch, proxy):
+    code, calls = _dashboard_config(monkeypatch, proxy)
+    assert code == 0
+    assert len(calls) == 1
+
+
 def test_dashboard_preserva_headers_do_proxy_para_login_legado(site, monkeypatch):
     monkeypatch.delenv("KAIROS_WEB_HTTP_COOKIE_HOST", raising=False)
     client = _proxied_dashboard(monkeypatch, "127.0.0.1", proxy="")
     headers = {"Origin": ORIGIN, "X-Forwarded-Proto": "https"}
     login = client.post("/api/auth/login", json={"token": server.SESSION_TOKEN}, headers=headers)
-    assert login.status_code == 200 and "Secure" in login.headers["set-cookie"]
+    assert login.status_code == 200
+    assert "Secure" in login.headers["set-cookie"]
     assert client.post(_path("a" * 32) + "/status", json={}, headers=headers).status_code == 403
 
 
