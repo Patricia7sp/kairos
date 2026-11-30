@@ -45,5 +45,6 @@ class DashboardTransport:
                 == [b"https"]
             ):
                 scheme += "s"
-            scope = {**scope, _PROTECTED_SCHEME: scheme}
+            # O Uvicorn consulta este mesmo escopo ao registrar o acesso.
+            scope[_PROTECTED_SCHEME] = scheme
         await self._legacy(scope, receive, send)

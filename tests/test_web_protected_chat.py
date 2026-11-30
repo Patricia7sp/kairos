@@ -1,5 +1,6 @@
 import asyncio
 import json
+import socket
 import sqlite3
 import time
 from contextlib import closing
@@ -10,7 +11,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from test_chat_search_loop import RoundGateway, make_service
 from test_chat_tool_approval import mutator_round
-from uvicorn import Config
+from uvicorn import Config, Server
 
 from kairos_cli.handlers import cmd_web
 from kairos_integration.protected_chat import ProtectedBinding, ProtectedChatFlow
@@ -209,6 +210,43 @@ def test_dashboard_preserva_headers_do_proxy_para_login_legado(site, monkeypatch
     assert login.status_code == 200
     assert "Secure" in login.headers["set-cookie"]
     assert client.post(_path("a" * 32) + "/status", json={}, headers=headers).status_code == 403
+
+
+def test_dashboard_registra_cliente_encaminhado_no_log_uvicorn(monkeypatch, capsys):
+    code, calls = _dashboard_config(monkeypatch, proxy="")
+    assert code == 0
+    (config,) = calls
+    config.http = "h11"
+    config.lifespan = "off"
+    forwarded_ip = "198.51.100.7"
+
+    async def request(listener):
+        uvicorn_server = Server(config)
+        task = asyncio.create_task(uvicorn_server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(5):
+                while not uvicorn_server.started:
+                    if task.done():
+                        await task
+                        pytest.fail("Uvicorn encerrou antes de aceitar conexões")
+                    await asyncio.sleep(0.01)
+            port = listener.getsockname()[1]
+            async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+                response = await client.get(
+                    f"http://127.0.0.1:{port}/api/health",
+                    headers={"X-Forwarded-For": forwarded_ip},
+                )
+            assert response.status_code == 200
+        finally:
+            uvicorn_server.should_exit = True
+            await asyncio.wait_for(task, timeout=5)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        asyncio.run(request(listener))
+
+    (access,) = [line for line in capsys.readouterr().out.splitlines() if "GET /api/health" in line]
+    assert f"{forwarded_ip}:" in access
 
 
 def test_wss_aprovacao_real_sem_eco_no_turno_seguinte(site, caplog):
