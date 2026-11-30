@@ -1,7 +1,7 @@
 /* Chat central da SPA sobre o protocolo versionado do InteractionService. */
 
 import { api } from "../api.js";
-import { ChatClient } from "../chat-client.js";
+import { ChatClient, isProtectedChat } from "../chat-client.js";
 import { icons } from "../icons.js";
 import { mergeSelectionParameters } from "../selection-parameters.js";
 
@@ -60,6 +60,15 @@ const newSelection = (route, models) => {
   };
 };
 
+function protectedSummary(value) {
+  return value?.version === 1 && value.action === "create_file"
+    && ["project", "workspace", "destination", "template", "content"].every((key) =>
+      typeof value[key] === "string" && value[key].length > 0 && value[key].length <= 512)
+    && value.encoding === "UTF-8" && Number.isFinite(value.expires_at)
+    && value.bytes === new TextEncoder().encode(value.content).length && value.bytes <= 512
+    ? value : null;
+}
+
 export function reduceTurn(state, event) {
   if (!event || event.protocol !== 1) return state;
   if (event.type === "turn_start") {
@@ -78,9 +87,11 @@ export function reduceTurn(state, event) {
   }
   if (event.type === "tool_approval_request" && event.tool_call && event.approval_id) {
     const call = event.tool_call;
+    const protectedMode = isProtectedChat(event.session_id);
     const approval = {
       id: call.id, name: call.name, status: "awaiting",
-      approvalId: event.approval_id, arguments: String(call.arguments ?? ""),
+      approvalId: event.approval_id, arguments: protectedMode ? "" : String(call.arguments ?? ""),
+      ...(protectedMode ? { protectedMode, summary: protectedSummary(event.approval_summary) } : {}),
     };
     const running = state.tools.some((tool) => tool.id === call.id
       && (tool.status === "running" || tool.status === "awaiting"));
@@ -222,9 +233,17 @@ const approvalMarkup = (tool) => {
   const pending = tool.status === "running"
     ? '<p class="k-chat-tool__pending">Aguardando execução…</p>'
     : `<div class="k-chat-tool__actions">
-        <button type="button" class="k-btn k-btn--primary" data-approval="allow">Permitir</button>
+        ${!tool.protectedMode || tool.summary ? '<button type="button" class="k-btn k-btn--primary" data-approval="allow">Permitir</button>' : ""}
         <button type="button" class="k-btn" data-approval="deny">Recusar</button>
       </div>`;
+  if (tool.protectedMode) {
+    const summary = tool.summary;
+    const detail = summary ? `<p><strong>Criar arquivo sem sobrescrever</strong> · ${esc(summary.project)} / ${esc(summary.workspace)} / <code>${esc(summary.destination)}</code></p>
+      <p>${esc(summary.template)} · ${summary.bytes} bytes · UTF-8 · expira ${esc(quandoRelogio(summary.expires_at))}</p>
+      <pre class="k-chat-tool__args">${esc(JSON.stringify(summary.content))}</pre>`
+      : '<p>Resumo protegido indisponível ou incompatível. Só é possível recusar.</p>';
+    return `<div class="k-chat-tool__approval" data-approval-id="${esc(tool.approvalId)}" data-tool="${esc(tool.id)}">${detail}${pending}</div>`;
+  }
   return `<div class="k-chat-tool__approval" data-approval-id="${esc(tool.approvalId)}" data-tool="${esc(tool.id)}">
     <p><strong>Execução requer sua aprovação.</strong> A ferramenta <code>${esc(tool.name || "desconhecida")}</code>
       pode alterar arquivos ou o ambiente.</p>${args}${pending}</div>`;
@@ -434,6 +453,22 @@ export async function chatView(root, _route, { signal } = {}) {
     pending.userNode?.remove();
     form.elements.content.value = pending.content;
   };
+  const consultProtected = async (session, approval, currentGeneration) => {
+    try {
+      const { state } = await api.statusFerramentaProtegida(session, approval);
+      if (disposed || sessionId !== session || generation !== currentGeneration) return;
+      const label = {
+        pending: "Decisão não confirmada", allowed: "Decisão gravada", claimed: "Execução admitida",
+        denied: "Recusada", expired: "Expirada", interrupted_not_executed: "Interrompida sem execução",
+        not_executed: "Arquivo não criado", succeeded: "Arquivo criado", effect_unknown: "Efeito incerto",
+      }[state];
+      status.textContent = `${label || "Estado indisponível"}. Nenhum pedido foi reenviado.`;
+    } catch {
+      if (!disposed && sessionId === session && generation === currentGeneration) {
+        status.textContent = "Estado indisponível. Nenhum pedido foi reenviado.";
+      }
+    }
+  };
   client = new ChatClient({
     onOpen: () => {
       if (disposed) return;
@@ -450,6 +485,12 @@ export async function chatView(root, _route, { signal } = {}) {
       busy = false;
       updateComposer();
       status.textContent = reconnectable ? "Conexão interrompida; reabra o Chat." : "Conexão encerrada.";
+      const pending = turn.tools.find((tool) => tool.protectedMode && ["awaiting", "running"].includes(tool.status));
+      if (pending) {
+        turn = { ...turn, tools: turn.tools.map((tool) => tool === pending ? { ...tool, status: "running" } : tool) };
+        scheduleTurn();
+        void consultProtected(sessionId, pending.approvalId, generation);
+      }
     },
     onEvent: (event) => {
       if (disposed) return;
@@ -477,6 +518,27 @@ export async function chatView(root, _route, { signal } = {}) {
       }
     },
   });
+  let socketScope = null;
+  const connectSession = async () => {
+    const protectedMode = isProtectedChat(sessionId);
+    const scope = protectedMode ? sessionId : "legacy";
+    if (scope === socketScope) return;
+    socketScope = scope;
+    socketConnected = false;
+    client.close();
+    updateComposer();
+    try {
+      if (protectedMode) client.connect({ protectedMode });
+      else {
+        const ticket = await api.wsTicket();
+        if (!disposed && !signal?.aborted && socketScope === scope && !isProtectedChat(sessionId)) {
+          client.connect({ token: ticket.ticket });
+        }
+      }
+    } catch (error) {
+      if (!disposed && socketScope === scope) status.textContent = error.message || "Conexão indisponível.";
+    }
+  };
 
   const syncSelection = () => {
     chat.querySelector("[data-context-provider]").textContent = selection.provider || "—";
@@ -559,6 +621,7 @@ export async function chatView(root, _route, { signal } = {}) {
       sessionLoading = false;
       status.textContent = socketConnected ? "Conectado." : "";
       updateComposer();
+      if (socketScope !== null) void connectSession();
     } catch (error) {
       if (disposed || signal?.aborted || currentGeneration !== generation) return;
       sessionLoading = false;
@@ -599,6 +662,7 @@ export async function chatView(root, _route, { signal } = {}) {
     replaceHash(draftHash(sessionId, selection));
     syncSelection();
     void probeSelectedProvider();
+    void connectSession();
     form.elements.content.focus();
   };
 
@@ -635,7 +699,11 @@ export async function chatView(root, _route, { signal } = {}) {
     updateComposer();
   };
 
-  if (persisted) {
+  if (isProtectedChat(sessionId)) {
+    ready = true;
+    status.textContent = "Conversa protegida: a seleção do modelo vem do servidor.";
+    updateComposer();
+  } else if (persisted) {
     await loadSession(sessionId);
     if (disposed || signal?.aborted) return dispose;
   } else {
@@ -645,9 +713,8 @@ export async function chatView(root, _route, { signal } = {}) {
     if (disposed || signal?.aborted) return dispose;
   }
 
-  const ticket = await api.wsTicket();
+  await connectSession();
   if (disposed || signal?.aborted) return dispose;
-  client.connect({ token: ticket.ticket });
 
   chat.querySelector("[data-session-list]").addEventListener("click", (event) => {
     if (busy) return;
@@ -669,13 +736,20 @@ export async function chatView(root, _route, { signal } = {}) {
     const toolId = card?.dataset.tool;
     const decision = button.dataset.approval;
     if (!approvalId || !toolId || !["allow", "deny"].includes(decision)) return;
+    const requested = turn.tools.find((tool) => tool.id === toolId && tool.approvalId === approvalId && tool.status === "awaiting");
+    if (!requested || (requested.protectedMode && (decision === "allow" && !requested.summary || !socketConnected))) return;
+    const currentSession = sessionId;
+    const currentGeneration = generation;
     turn = { ...turn, tools: turn.tools.map((tool) =>
       tool.id === toolId && tool.status === "awaiting"
         ? { ...tool, status: "running", decision,
           approvalId, arguments: tool.arguments } : tool) };
     scheduleTurn();
-    api.decidirFerramentaChat(sessionId, approvalId, decision)
-      .catch((error) => { status.textContent = error.message || "Falha ao confirmar a ferramenta."; });
+    api.decidirFerramentaChat(currentSession, approvalId, decision, { cookieOnly: requested.protectedMode === true })
+      .catch((error) => {
+        if (requested.protectedMode) void consultProtected(currentSession, approvalId, currentGeneration);
+        else status.textContent = error.message || "Falha ao confirmar a ferramenta.";
+      });
   });
   chat.querySelector("[data-new-chat]").addEventListener("click", () => {
     if (busy) return;
@@ -712,7 +786,7 @@ export async function chatView(root, _route, { signal } = {}) {
       model.provider === selection.provider && model.id === selection.model);
     const toolsEnabled = selectedModel?.capabilities?.tools === true;
     try {
-      client.sendMessage({
+      client.sendMessage(isProtectedChat(sessionId) ? { sessionId, content, tools: true } : {
         sessionId, content, provider: selection.provider, model: selection.model,
         webSearch, tools: toolsEnabled,
         profile: selection.profile,

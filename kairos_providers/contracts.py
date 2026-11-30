@@ -38,6 +38,7 @@ class SelectionReason(StrEnum):
     ACTIVITY_RULE = "activity_rule"
     PROFILE_DEFAULT = "profile_default"
     GLOBAL_DEFAULT = "global_default"
+    PROTECTED_BINDING = "protected_binding"
 
 
 @dataclass(frozen=True)

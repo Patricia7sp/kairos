@@ -194,7 +194,7 @@ O [harness de testes](../../../tests/test_audit_exception_authority.py) exercita
 | Distinguir a ocorrência no resumo da confirmação | Duas ocorrências sintéticas da mesma regra em linhas distintas do mesmo arquivo geram chaves e seletores diferentes, mas a [projeção pública](../../../kairos_security/audit_exceptions.py) mostra a mesma regra, severidade, detector e localização de arquivo para ambas. O seletor aleatório distingue os registros ao servidor, mas não explica a diferença à operadora. | Incluir no resumo um discriminador sanitizado da ocorrência, sem nome de arquivo ou conteúdo, e provar que confirmar uma das duas conserva o bloqueio da outra. |
 | Preservar o vínculo no histórico durante a retenção | Em uma exportação temporária com relógio controlado, uma avaliação usou a exceção 30 segundos após a prova de origem. Aos 30 dias mais 1 segundo a limpeza removeu a prova original e a decisão em cascata. `open_proof` ainda retornou a avaliação posterior com o ID aplicado, mas a decisão já não existia no store. | Conservar o vínculo histórico sanitizado enquanto a avaliação for consultável, respeitando os limites de retenção e capacidade e sem estender a vigência da exceção. Cobrir a limpeza com relógio controlado. |
 
-O primeiro recorte segue pendente de aceite. Resolver essas lacunas e submeter a evidência à revisão independente antes de tratar o fluxo como aceito; o desenho de migração das aprovações genéricas do chat permanece a entrega seguinte.
+O aceite do primeiro recorte não decorre só da correção dessas lacunas. O [desenho de migração das aprovações genéricas do Chat](2026-11-28-e14b-aprovacoes-do-chat.md) é tratado no segundo recorte.
 
 ### Correções após a revisão técnica
 

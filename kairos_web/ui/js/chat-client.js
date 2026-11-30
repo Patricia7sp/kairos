@@ -1,6 +1,8 @@
 /* Cliente do protocolo de Chat v1. Eventos futuros são aditivos e ignoráveis. */
 
 const PROTOCOL = 1;
+const PROTECTED = "kairos.chat.v1.protected";
+export const isProtectedChat = (sessionId) => typeof sessionId === "string" && sessionId.startsWith("protected_");
 const KNOWN_EVENTS = new Set([
   "turn_start",
   "delta",
@@ -24,14 +26,20 @@ export class ChatClient {
     this.disposed = false;
   }
 
-  connect({ token, WebSocketImpl = WebSocket } = {}) {
-    if (!token) throw new Error("ticket WebSocket obrigatório");
+  connect({ token, protectedMode = false, WebSocketImpl = WebSocket } = {}) {
+    if (protectedMode && (location.protocol !== "https:" || token)) throw new Error("Chat protegido exige HTTPS e cookie de sessão.");
+    if (!protectedMode && !token) throw new Error("ticket WebSocket obrigatório");
     this.disposed = false;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const url = `${scheme}://${location.host}/ws/chat?token=${encodeURIComponent(token)}`;
-    const socket = new WebSocketImpl(url);
+    const url = `${scheme}://${location.host}/ws/chat`;
+    const socket = protectedMode ? new WebSocketImpl(url, PROTECTED)
+      : new WebSocketImpl(`${url}?token=${encodeURIComponent(token)}`);
     this.socket = socket;
     socket.addEventListener("open", () => {
+      if (protectedMode && socket.protocol !== PROTECTED) {
+        socket.close(1002, "subprotocolo protegido ausente");
+        return;
+      }
       if (!this.disposed && this.socket === socket) this.onOpen();
     });
     socket.addEventListener("message", (event) => {
@@ -48,7 +56,7 @@ export class ChatClient {
       if (this.disposed || this.socket !== socket) return;
       this.socket = null;
       if (event.code === 4401) this.onAuthLost();
-      this.onClose({ code: event.code, reconnectable: !this.turnStarted && event.code !== 4401 });
+      this.onClose({ code: event.code, reconnectable: !protectedMode && !this.turnStarted && event.code !== 4401 });
     });
     return socket;
   }
@@ -68,7 +76,7 @@ export class ChatClient {
       protocol: PROTOCOL,
       session_id: sessionId,
       content,
-      web_search: webSearch === true,
+      ...(!isProtectedChat(sessionId) ? { web_search: webSearch === true } : {}),
       tools: tools === true,
       ...(provider && model ? { provider, model } : {}),
       ...(profile ? { profile } : {}),

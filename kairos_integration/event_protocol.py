@@ -72,6 +72,8 @@ def _event_fields(event: InteractionEvent) -> dict[str, Any]:  # noqa: PLR0912
             "arguments": event.tool_call.arguments,
         }
         payload.update(approval_id=event.tool_approval_id, tool_call=tool_call)
+        if event.approval_summary is not None:
+            payload["approval_summary"] = event.approval_summary
     elif event.kind is InteractionEventKind.USAGE:
         payload["usage"] = (
             {

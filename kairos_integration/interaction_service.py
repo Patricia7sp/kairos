@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import aclosing, suppress
+from contextlib import aclosing, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
@@ -29,6 +30,7 @@ from kairos_integration.interaction_contract import (
     InteractionCost,
     InteractionEnvelope,
     InteractionEvent,
+    InteractionEventKind,
     InteractionPersistenceError,
     InteractionSelectionSnapshot,
     InteractionServiceError,
@@ -36,6 +38,12 @@ from kairos_integration.interaction_contract import (
 )
 from kairos_integration.learn_turn import LearnTurn
 from kairos_integration.persistence import SQLiteAsyncInteractionPersistence
+from kairos_integration.protected_chat import (
+    ProtectedChatConnection,
+    protected_io,
+    protected_proposal,
+    protected_result,
+)
 from kairos_integration.retry import RetryPolicy
 from kairos_integration.selection_context import SelectionContextLoader
 from kairos_integration.skill_catalog_turn import SkillCatalogTurn, prepare_skill_catalog_turn
@@ -57,6 +65,7 @@ from kairos_providers import (
     TokenUsage,
 )
 from kairos_providers._async_cleanup import run_persistent_cleanup
+from kairos_providers.contracts import SelectionReason
 from kairos_providers.gateway import (
     PreparedProviderAdapter,
     ProviderBillingMetadata,
@@ -64,7 +73,13 @@ from kairos_providers.gateway import (
 )
 from kairos_skills.catalog import SkillCatalogError
 from kairos_state.repositories import MessageRepository, SessionRepository, UsageRepository
+from kairos_state.repositories.chat_approvals import (
+    ChatApprovalCapacity,
+    ChatApprovalDenied,
+    protected_chat_session,
+)
 from kairos_state.repositories.skill_catalogs import SkillCatalogRepository
+from kairos_tools.protected_chat_create import TEMPLATE
 from kairos_tools.registry import registry
 
 __all__ = ["InteractionService"]
@@ -243,6 +258,15 @@ class InteractionService:
 
     async def stream(self, envelope: InteractionEnvelope) -> AsyncIterator[InteractionEvent]:
         """Executa exatamente uma seleção e transmite seus eventos normalizados."""
+        if protected_chat_session(envelope.conversation_id):
+            yield InteractionEvent.turn_error(
+                InteractionServiceError(
+                    "protected_transport",
+                    "Conversa protegida indisponível neste transporte.",
+                    retryable=False,
+                )
+            )
+            return
         if self._admission is None:
             async with aclosing(self._stream_with_owned_producer(envelope)) as stream:
                 async for event in stream:
@@ -254,6 +278,122 @@ class InteractionService:
         ):
             async for event in stream:
                 yield event
+
+    async def stream_protected(
+        self, envelope: InteractionEnvelope, connection: ProtectedChatConnection
+    ) -> AsyncIterator[InteractionEvent]:
+        """Turno isolado do pipeline de ferramentas/observadores legado."""
+        session = envelope.conversation_id
+        try:
+            if envelope.source != "web" or not envelope.tools or envelope.workspace is not None:
+                raise ChatApprovalDenied()
+            binding = connection.bind(session)
+            admission = self._admission.admit() if self._admission is not None else nullcontext()
+            async with admission, self._turn_ownership.acquire(session, "web") as lease:
+                try:
+                    turn = await connection.attach(lease)
+                    started = time.monotonic()
+                    prepared = self._prepare(binding.model)
+                    snapshot = InteractionSelectionSnapshot(
+                        ref=binding.model, reason=SelectionReason.PROTECTED_BINDING, parameters={}
+                    )
+                    selection = ResolvedModelSelection(ref=binding.model, reason=snapshot.reason)
+                    request = AdapterRequest(
+                        model=binding.model,
+                        tools=binding.tools(),
+                        parameters=snapshot.parameters,
+                        messages=(
+                            CanonicalMessage(
+                                role="user",
+                                content=(ContentPart(kind="text", value=envelope.content),),
+                            ),
+                        ),
+                    )
+                    yield InteractionEvent.turn_start(snapshot, session)
+                    allowed, usage = await protected_proposal(
+                        prepared.create_adapter(), request, binding
+                    )
+                    if allowed:
+                        approval = await protected_io(
+                            connection.flow.writer.prepare, turn, binding.target, TEMPLATE
+                        )
+                        call = CanonicalToolCall(id=approval.id, name="write_file", arguments="{}")
+                        yield InteractionEvent(
+                            kind=InteractionEventKind.TOOL_CALL,
+                            conversation_id=session,
+                            tool_call=call,
+                        )
+                        yield replace(
+                            InteractionEvent.tool_approval_request(approval.id, call, session),
+                            approval_summary=binding.summary(approval.expires_at),
+                        )
+                        state = await self._protected_effect(connection, turn, approval, binding)
+                        output, receipt = protected_result(state)
+                        result = InteractionEvent.from_tool_result(
+                            InteractionToolResult(call.id, output, is_error=state != "succeeded"),
+                            session,
+                        )
+                    else:
+                        _, receipt = protected_result("denied")
+                        result = InteractionEvent(
+                            kind=InteractionEventKind.DELTA, conversation_id=session, text=receipt
+                        )
+                    safe_result = TurnAccumulator(
+                        text=receipt, finish_reason="stop", usage=usage, attempts=1
+                    )
+                    cost = estimate_interaction_cost(prepared.price, usage, 1, prepared.cost_source)
+                    await self._commit_provider_round(
+                        session,
+                        selection,
+                        prepared,
+                        safe_result,
+                        cost=cost,
+                        turn_accounting={},
+                        source="web",
+                        round_started=started,
+                    )
+                    yield result
+                finally:
+                    await connection.detach()
+            yield InteractionEvent.turn_end("stop")
+        except ChatApprovalDenied:
+            yield InteractionEvent.turn_error(
+                InteractionServiceError(
+                    "approval_not_found",
+                    "Pedido protegido indisponível ou não autorizado.",
+                    retryable=False,
+                )
+            )
+        except ChatApprovalCapacity as exc:
+            yield InteractionEvent.turn_error(
+                InteractionServiceError(
+                    "approval_capacity",
+                    str(exc),
+                    retryable=False,
+                )
+            )
+        except Exception:  # noqa: BLE001 - nenhum erro bruto do provider/DB cruza esta fronteira
+            yield InteractionEvent.turn_error(
+                InteractionServiceError(
+                    "protected_unavailable",
+                    "Turno protegido indisponível. Consulte o estado antes de tentar novamente.",
+                    retryable=False,
+                )
+            )
+
+    @staticmethod
+    async def _protected_effect(connection, turn, approval, binding):
+        decision = await connection.wait(turn.lease.session, approval)
+        if decision != "allowed" or connection.closed.is_set():
+            return "denied"
+        try:
+            return await protected_io(
+                connection.flow.writer.execute, turn, approval.id, binding.target
+            )
+        except ChatApprovalDenied:
+            return "denied"
+        except (OSError, sqlite3.Error):
+            return "effect_unknown"
 
     async def _stream_with_owned_producer(
         self, envelope: InteractionEnvelope
@@ -1301,7 +1441,10 @@ class InteractionService:
                 self._messages.append(*args, **kwargs)
 
     async def _prepare_turn(
-        self, envelope: InteractionEnvelope, *, snapshot: InteractionSelectionSnapshot | None = None
+        self,
+        envelope: InteractionEnvelope,
+        *,
+        snapshot: InteractionSelectionSnapshot | None = None,
     ) -> tuple[
         InteractionSelectionSnapshot,
         PreparedProviderAdapter | _LegacyPreparedAdapter,

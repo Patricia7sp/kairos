@@ -26,7 +26,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { method = "GET", body, signal } = {}) {
+async function request(path, { method = "GET", body, signal, cookieOnly = false } = {}) {
   let res;
   try {
     res = await fetch(path, {
@@ -37,7 +37,7 @@ async function request(path, { method = "GET", body, signal } = {}) {
       // o caso da interface herdada, não o desta.
       credentials: "same-origin",
       headers: {
-        ...(sessionToken() ? { [HEADER]: sessionToken() } : {}),
+        ...(!cookieOnly && sessionToken() ? { [HEADER]: sessionToken() } : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -164,9 +164,13 @@ export const api = {
   }),
   compartilhamentosSessao: (id) => request(`/api/sessions/${encodeURIComponent(id)}/shares`),
   revogarCompartilhamento: (id, shareId) => request(`/api/sessions/${encodeURIComponent(id)}/shares/${encodeURIComponent(String(shareId))}`, { method: "DELETE" }),
-  decidirFerramentaChat: (sessionId, approvalId, decision) =>
+  decidirFerramentaChat: (sessionId, approvalId, decision, { cookieOnly = false } = {}) =>
     request(`/api/chat/sessions/${encodeURIComponent(sessionId)}/tool-approvals/${encodeURIComponent(approvalId)}`, {
-      method: "POST", body: { decision },
+      method: "POST", body: { decision }, cookieOnly,
+    }),
+  statusFerramentaProtegida: (sessionId, approvalId) =>
+    request(`/api/chat/sessions/${encodeURIComponent(sessionId)}/tool-approvals/${encodeURIComponent(approvalId)}/status`, {
+      method: "POST", body: {}, cookieOnly: true,
     }),
   modelos:   (filtros = {}) => {
     const params = new URLSearchParams();

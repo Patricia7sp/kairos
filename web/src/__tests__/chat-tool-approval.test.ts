@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"url":"https://example.test/"}
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error The shipped SPA uses native JavaScript modules.
 import { chatView, initialTurnState, reduceTurn, turnMarkup } from "../../../kairos_web/ui/js/views/chat.js";
@@ -12,7 +13,7 @@ class Socket {
   readyState = 0;
   sent: RecordValue[] = [];
   listeners = new Map<string, Array<(event: any) => void>>();
-  constructor() { Socket.current = this; }
+  constructor(public url: string, public protocol = "") { Socket.current = this; }
   addEventListener(name: string, listener: (event: any) => void) {
     this.listeners.set(name, [...(this.listeners.get(name) || []), listener]);
   }
@@ -32,7 +33,10 @@ const toolsModel = {
   capabilities: { chat: true, tools: true },
 };
 const requests: Array<{ path: string; method: string; body: any }> = [];
-function backend() {
+const protectedId = `protected_${"a".repeat(32)}`;
+const protectedDecision = `/api/chat/sessions/${protectedId}/tool-approvals/appr-1`;
+const protectedHeaders: Array<Headers> = [];
+function backend({ session = "saved", lostDecision = false } = {}) {
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     const method = init?.method || "GET";
@@ -45,12 +49,18 @@ function backend() {
     else if (path.startsWith("/api/models")) payload = {
       default_provider: "openai", default_model: "reasoner", models: [toolsModel],
     };
-    else if (path.startsWith("/api/sessions?")) payload = { sessions: [{ id: "saved" }] };
-    else if (path === "/api/sessions/saved") payload = { id: "saved", selection: {
+    else if (path.startsWith("/api/sessions?")) payload = { sessions: [{ id: session }] };
+    else if (path === `/api/sessions/${session}`) payload = { id: session, selection: {
       provider: "openai", model: "reasoner", parameters: {} } };
-    else if (path === "/api/sessions/saved/messages") payload = { messages: [] };
+    else if (path === `/api/sessions/${session}/messages`) payload = { messages: [] };
     else if (path === "/api/auth/ws-ticket") payload = { ticket: "test-ticket" };
     else if (path === "/api/chat/sessions/saved/tool-approvals/appr-1") payload = { status: "decided" };
+    else if (path === protectedDecision) {
+      protectedHeaders.push(new Headers(init?.headers));
+      if (lostDecision) throw new Error("Resposta perdida");
+      payload = { status: "decided" };
+    }
+    else if (path === `${protectedDecision}/status`) payload = { state: "effect_unknown" };
     else throw new Error(`Unexpected request: ${path}`);
     return new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
   });
@@ -71,6 +81,7 @@ function submit(root: HTMLElement) {
 
 beforeEach(() => {
   requests.length = 0;
+  protectedHeaders.length = 0;
   sessionStorage.clear();
   document.body.innerHTML = "";
   location.hash = "#/chat?session=saved";
@@ -176,5 +187,54 @@ describe("aprovação por turno das ferramentas do Chat", () => {
       expect(requests).toContainEqual({ path: "/api/chat/sessions/saved/tool-approvals/appr-1",
         method: "POST", body: { decision: "deny" } });
     });
+  });
+
+  it("negocia modo protegido e recupera resposta perdida sem repetir POST de decisão", async () => {
+    location.hash = `#/chat?session=${protectedId}`;
+    vi.stubGlobal("__KAIROS_SESSION_TOKEN__", "legacy-header");
+    backend({ session: protectedId, lostDecision: true });
+    const root = await mount();
+    expect(Socket.current.url).toBe("wss://example.test/ws/chat");
+    expect(Socket.current.protocol).toBe("kairos.chat.v1.protected");
+    expect(requests.some(({ path }) => path === "/api/auth/ws-ticket")).toBe(false);
+    submit(root);
+    Socket.current.event({ type: "tool_approval_request", session_id: protectedId, approval_id: "appr-1",
+      tool_call: { id: "tool-1", name: "write_file", arguments: "PRIVATE_SENTINEL" },
+      approval_summary: { version: 1, action: "create_file", project: "Projeto", workspace: "Área",
+        destination: "note.md", template: "notes-v1", content: "Nota\n", bytes: 5,
+        encoding: "UTF-8", expires_at: Date.now() / 1000 + 90 } });
+    await vi.waitFor(() => expect(root.textContent).toContain("Criar arquivo sem sobrescrever"));
+    expect(root.textContent).toContain('"Nota\\n"');
+    expect(root.textContent).not.toContain("PRIVATE_SENTINEL");
+    root.querySelector<HTMLButtonElement>('[data-approval="allow"]')!.click();
+    await vi.waitFor(() => expect(root.textContent).toContain("Efeito incerto"));
+    expect(requests.filter(({ path }) => path === protectedDecision)).toEqual([
+      { path: protectedDecision, method: "POST", body: { decision: "allow" } },
+    ]);
+    expect(protectedHeaders[0]?.get("X-Kairos-Session-Token")).toBeNull();
+    expect(requests).toContainEqual({ path: `${protectedDecision}/status`, method: "POST", body: {} });
+  });
+
+  it("não oferece permitir para resumo protegido de versão desconhecida", () => {
+    const state = reduceTurn(initialTurnState(), { protocol: 1, type: "tool_approval_request",
+      session_id: protectedId, approval_id: "appr-1", approval_summary: { version: 42 },
+      tool_call: { id: "tool-1", name: "write_file", arguments: "PRIVATE_SENTINEL" } });
+    const root = document.createElement("div");
+    root.innerHTML = turnMarkup(state);
+    expect(root.querySelector('[data-approval="allow"]')).toBeNull();
+    expect(root.querySelector('[data-approval="deny"]')).not.toBeNull();
+    expect(root.textContent).not.toContain("PRIVATE_SENTINEL");
+  });
+
+  it("fecha sem enviar o turno se o servidor não selecionar o subprotocolo protegido", () => {
+    const onOpen = vi.fn();
+    const client = new ChatClient({ onOpen });
+    const socket = client.connect({ protectedMode: true, WebSocketImpl: Socket });
+    socket.protocol = "";
+    socket.emit("open");
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(socket.readyState).toBe(3);
+    expect(() => client.sendMessage({ sessionId: protectedId, content: "Não enviar" })).toThrow("Chat desconectado");
+    expect(socket.sent).toEqual([]);
   });
 });

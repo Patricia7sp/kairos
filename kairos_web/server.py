@@ -297,6 +297,13 @@ def _autenticado(request) -> bool:
 @app.middleware("http")
 async def require_session_token(request, call_next):
     path = request.url.path
+    if path.startswith("/api/chat/sessions/protected_"):
+        from kairos_web.protected_chat import route_protected_approval
+
+        if response := await route_protected_approval(request, call_next):
+            return response
+    if path.startswith(("/api/sessions/protected_", "/api/runtime/sessions/protected_")):
+        return JSONResponse({"error": "session_not_found"}, status_code=404)
     if path.startswith("/api/") and path not in _OPEN_PATHS and not _autenticado(request):
         return JSONResponse({"error": "invalid_session_token"}, status_code=401)
     return await call_next(request)
@@ -779,7 +786,7 @@ async def list_sessions(
                 {"error": "invalid_session_status", "allowed": sorted(estados)},
                 status_code=400,
             )
-        where: list[str] = []
+        where: list[str] = ["substr(s.id,1,10) != 'protected_'"]
         args: list[Any] = []
         if status == "ocultas":
             where.append("s.hidden = 1")
@@ -1292,7 +1299,7 @@ async def shared_session_view(share_token: str, request: Request) -> Response:
     conn = _get_db(request.app)
     try:
         linha = shares_repo.find_active_share(conn, share_token)
-        if linha is None:
+        if linha is None or linha["session_id"].startswith("protected_"):
             return _pagina_share_nao_encontrada()
         sessao = SessionRepository(conn).get(linha["session_id"])
         if sessao is None:
@@ -1321,6 +1328,8 @@ async def chat_tool_approval(
     Só existe enquanto o turno aguarda a decisão; depois de decidida ou
     expirada, responde 404 para que o SPA reaja a uma execução já consumida.
     """
+    if session_id.startswith("protected_"):
+        return JSONResponse({"error": "approval_not_found"}, status_code=404)
     service = getattr(request.app.state, "interaction_service", None)
     decide = getattr(service, "decide_tool_approval", None)
     if decide is None:
@@ -1341,8 +1350,22 @@ async def chat_tool_approval(
     return JSONResponse({"status": "decided"})
 
 
+@app.post("/api/chat/sessions/{session_id}/tool-approvals/{approval_id}/status")
+async def chat_tool_approval_status(session_id: str, approval_id: str, request: Request):
+    if not session_id.startswith("protected_"):
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    from kairos_web.protected_chat import protected_approval_http
+
+    return await protected_approval_http(request, session_id, approval_id, status_request=True)
+
+
 @app.websocket("/ws/chat")
 async def websocket_chat_endpoint(websocket: WebSocket):
+    from kairos_web.protected_chat import SUBPROTOCOL, protected_websocket
+
+    if SUBPROTOCOL in websocket.scope.get("subprotocols", ()):
+        await protected_websocket(websocket)
+        return
     ticket_ok = _consume_ws_ticket(websocket.query_params.get("token"))
     header_ok = _token_ok(websocket.headers.get(TOKEN_HEADER))
     if not ticket_ok and not header_ok:
@@ -1390,6 +1413,9 @@ async def _serve_chat_messages(websocket: WebSocket) -> None:
             envelope = interaction_envelope_from_json(data)
         except (TypeError, ValueError):
             continue
+        if envelope.conversation_id.startswith("protected_"):
+            await websocket.close(1008)
+            return
         service = websocket.app.state.interaction_service
         async with aclosing(service.stream(envelope)) as stream:
             async for event in stream:

@@ -22,6 +22,7 @@ from kairos_providers._async_cleanup import (
     complete_cleanup,
     run_persistent_cleanup,
 )
+from kairos_state.repositories.chat_approvals import TurnLeaseFence
 from kairos_state.writes import is_busy_error
 
 logger = logging.getLogger(__name__)
@@ -321,7 +322,9 @@ class SessionTurnOwnership:
         return loss is not None and loss.is_set()
 
     @asynccontextmanager
-    async def acquire(self, conversation_id: str, source: str) -> AsyncIterator[None]:
+    async def acquire(
+        self, conversation_id: str, source: str
+    ) -> AsyncIterator[TurnLeaseFence | None]:
         async with self._entries_guard:
             entry = self._entries.setdefault(conversation_id, _TurnQueueEntry())
             entry.users += 1
@@ -350,7 +353,7 @@ class SessionTurnOwnership:
                 )
             loss_token = self._lease_loss.set(lease_lost)
             try:
-                yield
+                yield TurnLeaseFence(conversation_id, holder) if durable_acquired else None
             except asyncio.CancelledError as exc:
                 if lease_lost.is_set():
                     raise TurnLeaseLostError(
