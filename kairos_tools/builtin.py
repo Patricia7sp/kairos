@@ -77,9 +77,7 @@ async def write_file_tool(path: str, content: str) -> dict[str, Any]:
     """Escreve conteúdo em um arquivo, criando diretórios pais se necessário."""
     p = fs.file_path(path)
     try:
-        if not fs.restricted():
-            p.parent.mkdir(parents=True, exist_ok=True)
-        fs.write_text(p, content, encoding="utf-8")
+        fs.write_text(p, content, encoding="utf-8", create_parents=True)
         return {"path": str(p), "bytes_written": len(content.encode("utf-8")), "success": True}
     except Exception as exc:  # noqa: BLE001
         return {"error": f"Erro ao escrever arquivo: {exc}", "success": False}

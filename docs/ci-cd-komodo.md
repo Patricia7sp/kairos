@@ -322,6 +322,36 @@ com a mesma solicitação vinda de um peer distinto. Submeta as recusas sempre
 com dados de teste. Para retirar a delegação antes de mudar a rede, esvazie
 a variável no ambiente da stack e reaplique a configuração do dashboard.
 
+### Inventário de bloqueio de workspaces protegidos
+
+Em uma composição isolada para a E1.4b, a administração entrega o mesmo
+inventário ao executor e aos processos que usam o workspace legado. Configure
+`KAIROS_PROTECTED_WORKSPACE_INVENTORY` com o caminho absoluto do JSON, em um
+mount somente leitura. O arquivo regular deve ter um único link e ser
+gravável apenas pela administração na origem. A ausência ou invalidade do
+arquivo, com a variável definida, recusa as operações que dependem do
+inventário.
+
+```json
+{"version":1,"directories":[{"path":"/catalog","device":42,"inode":1001}]}
+```
+
+Registre o caminho absoluto canônico e os valores de dispositivo e inode
+observados pelo executor para cada raiz e cada diretório intermediário até
+o pai autorizado a receber o arquivo. Confira as identidades nas montagens
+do destino. O guard legado recusa esses caminhos e identidades durante a
+abertura por descritor. O executor exige a correspondência entre caminho e
+identidade ao cadastrar, preparar e executar. Sessão, destino e grant continuam
+sujeitos ao repositório protegido.
+
+Antes de mudar raízes, mounts ou o inventário, drene os produtores e encerre
+os processos que usam a revisão anterior. Revogue os vínculos afetados e
+recrie a composição com o inventário atualizado antes de cadastrar os
+destinos. Confira que o executor tem o único mount gravável e que os
+processos legados não alcançam a raiz por outro mount, descritor ou pelo
+daemon Docker. O ensaio de habilitação precisa provar essa barreira sob as
+identidades de todos os escritores do destino. [Critérios de aceite da E1.4b](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#critérios-de-implementação-e-revisão)
+
 ## Estado verificado (2026-09-20)
 
 - A stack `kairos` é recurso registrado (server `hermesserver`, repo

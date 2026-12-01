@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from kairos_filesystem.contract import FilesystemError
 from kairos_filesystem.descriptors import check_chain, open_directory, open_fd, same_entry
+from kairos_filesystem.protected_workspaces import load_protected_inventory
 from kairos_filesystem.tree import observed_mount_id
 from kairos_state.repositories.chat_approvals import (
     ChatApprovalDenied,
@@ -61,13 +62,20 @@ def _open_target(root: Path, relative: str):
         raise ChatApprovalDenied()
     with ExitStack() as stack:
         try:
+            inventory = load_protected_inventory()
             current, chain = open_directory(stack, root)
             root_id = _directory_identity(current)
+            location = root
+            if inventory is not None and not inventory.contains(location, root_id[:2]):
+                raise ChatApprovalDenied()
             parent_id = root_id
             for part in path.parts[:-1]:
                 child = open_fd(stack, part, _DIRECTORY, parent=current)
                 parent_id = _directory_identity(child)
                 if parent_id[2] != root_id[2]:
+                    raise ChatApprovalDenied()
+                location /= part
+                if inventory is not None and not inventory.contains(location, parent_id[:2]):
                     raise ChatApprovalDenied()
                 chain.append((current, part, child))
                 current = child
