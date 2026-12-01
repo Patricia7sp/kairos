@@ -23,6 +23,7 @@ import { loginView } from "./views/login.js";
 import { runtimeView } from "./views/runtime.js";
 import { logsView } from "./views/logs.js";
 import { api } from "./api.js";
+import { isProtectedChat } from "./chat-client.js";
 
 const ROTAS = [
   { id: "agendamentos", titulo: "Agendamentos", icone: "sessions", grupo: "Agente", view: cronView },
@@ -44,6 +45,8 @@ const PADRAO = "visao-geral";
 const rotaPorId = (id) => ROTAS.find((r) => r.id === id);
 let viewCleanup = null;
 let viewAbort = null;
+let protectedSession = "";
+const protectedHash = () => `#/chat?session=${encodeURIComponent(protectedSession)}`;
 
 function disposeView() {
   viewAbort?.abort();
@@ -53,6 +56,9 @@ function disposeView() {
 }
 
 function montarNav() {
+  if (protectedSession) {
+    return `<a class="k-nav__item" href="${protectedHash()}" data-rota="chat">${icons.sessions}<span>Chat protegido</span></a>`;
+  }
   const grupos = [];
   for (const r of ROTAS) {
     let g = grupos.find((x) => x.nome === r.grupo);
@@ -121,6 +127,9 @@ async function navegar() {
   disposeView();
   const controller = new AbortController();
   viewAbort = controller;
+  if (protectedSession && location.hash !== protectedHash()) {
+    history.replaceState(history.state, "", protectedHash());
+  }
   const id = (location.hash.replace(/^#\/?/, "") || PADRAO).split("?")[0];
   const rota = rotaPorId(id) || rotaPorId(PADRAO);
 
@@ -194,13 +203,16 @@ function montarApp() {
 function montarLogin() {
   aplicarTema(temaAtual());
   document.title = "Entrar · Kairos";
-  loginView({ aoEntrar: montarApp });
+  loginView({ aoEntrar: iniciar });
 }
 
 export async function iniciar() {
   let autenticado = false;
   try {
-    autenticado = (await api.quemSou()).authenticated === true;
+    const session = await api.quemSou();
+    autenticado = session.authenticated === true;
+    protectedSession = autenticado && isProtectedChat(session.protected_session)
+      ? session.protected_session : "";
   } catch {
     autenticado = false; // sem resposta: a tela de login é o destino seguro
   }

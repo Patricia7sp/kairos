@@ -196,6 +196,7 @@ describe("aprovação por turno das ferramentas do Chat", () => {
     const root = await mount();
     expect(Socket.current.url).toBe("wss://example.test/ws/chat");
     expect(Socket.current.protocol).toBe("kairos.chat.v1.protected");
+    expect(requests).toEqual([]);
     expect(requests.some(({ path }) => path === "/api/auth/ws-ticket")).toBe(false);
     submit(root);
     Socket.current.event({ type: "tool_approval_request", session_id: protectedId, approval_id: "appr-1",

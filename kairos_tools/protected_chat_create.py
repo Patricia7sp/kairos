@@ -151,6 +151,11 @@ class ProtectedChatCreate:
     def _plan(self, target: CreateTarget) -> bytes:
         return self._digest(b"chat-create-v1", (self._destination(target).hex(), TEMPLATE.hex()))
 
+    def observe(self, root: Path, relative: str) -> CreateTarget:
+        """Observa o destino no namespace do executor, sem alterar a autoridade."""
+        with _open_target(root, relative) as (target, _, _, _):
+            return target
+
     def register(
         self, session: str, root: Path, relative: str, *, expires_at: float
     ) -> CreateTarget:

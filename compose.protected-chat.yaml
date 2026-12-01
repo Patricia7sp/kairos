@@ -1,0 +1,133 @@
+# Instância dedicada, em host/VM sem acesso concedido ao Docker do runtime legado.
+# O Compose padrão da aplicação não inclui estes serviços.
+x-protected-runtime: &protected-runtime
+  image: "${KAIROS_E14B_IMAGE:?Informe a imagem da revisão aprovada}"
+  pull_policy: never
+  platform: linux/amd64
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 48
+  mem_limit: 160m
+  memswap_limit: 160m
+  cpus: 0.35
+  stop_grace_period: 15s
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "2"
+
+x-protected-environment: &protected-environment
+  KAIROS_PROTECTED_WORKSPACE_INVENTORY: /protected-inventory/workspaces.json
+  KAIROS_E14B_SESSION: "${KAIROS_E14B_SESSION:?Informe a sessão protegida}"
+  KAIROS_E14B_FILENAME: "${KAIROS_E14B_FILENAME:?Informe o destino cadastrado}"
+
+x-protected-state: &protected-state
+  type: bind
+  source: "${KAIROS_E14B_DIRECTORY:?Informe o diretório provisionado}/state"
+  target: /protected-state
+  bind:
+    create_host_path: false
+
+x-protected-inventory: &protected-inventory
+  type: bind
+  source: "${KAIROS_E14B_DIRECTORY:?Informe o diretório provisionado}/inventory"
+  target: /protected-inventory
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-protected-channel: &protected-channel
+  type: bind
+  source: "${KAIROS_E14B_DIRECTORY:?Informe o diretório provisionado}/channel"
+  target: /protected-channel
+  bind:
+    create_host_path: false
+
+services:
+  protected-executor:
+    <<: *protected-runtime
+    user: "12001:12003"
+    network_mode: none
+    entrypoint: ["/opt/kairos/.venv/bin/python", "-I", "-B", "-m", "kairos_integration.protected_executor"]
+    command: ["serve"]
+    environment: *protected-environment
+    tmpfs:
+      - /opt/data:ro,nosuid,nodev,noexec,size=1m
+    volumes:
+      - *protected-state
+      - *protected-inventory
+      - *protected-channel
+      - type: bind
+        source: "${KAIROS_E14B_DIRECTORY:?Informe o diretório provisionado}/catalog"
+        target: /catalog
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${KAIROS_E14B_DIRECTORY:?Informe o diretório provisionado}/key"
+        target: /protected-key
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/opt/kairos/.venv/bin/python", "-I", "-B", "-c", "from pathlib import Path; raise SystemExit(not Path('/protected-channel/executor.sock').is_socket())"]
+      interval: 30s
+      start_period: 10s
+      start_interval: 1s
+      timeout: 3s
+      retries: 2
+
+  protected-web:
+    <<: *protected-runtime
+    user: "12002:12003"
+    depends_on:
+      protected-executor:
+        condition: service_healthy
+    entrypoint: ["/opt/kairos/.venv/bin/python", "-I", "-B", "-m", "kairos_web.protected_deployment"]
+    command: []
+    environment:
+      <<: *protected-environment
+      KAIROS_HOME: /opt/data
+      HOME: /opt/data
+      KAIROS_DISABLE_KEYRING: "1"
+      KAIROS_VAULT_PASSPHRASE_FILE: /protected-web-secrets/vault-passphrase
+      KAIROS_WEB_HTTP_COOKIE_HOST: "none"
+      KAIROS_E14B_ORIGIN: "${KAIROS_E14B_ORIGIN:?Informe a origem HTTPS do Service protegido}"
+      KAIROS_WEB_PROTECTED_PROXY_IP: "${KAIROS_WEB_PROTECTED_PROXY_IP:?Informe o IPv4 da bridge do proxy}"
+      KAIROS_E14B_PROVIDER: "${KAIROS_E14B_PROVIDER:?Informe o provider do catálogo}"
+      KAIROS_E14B_MODEL: "${KAIROS_E14B_MODEL:?Informe o modelo do catálogo}"
+    volumes:
+      - *protected-state
+      - *protected-inventory
+      - <<: *protected-channel
+        read_only: true
+      - type: bind
+        source: "${KAIROS_E14B_DIRECTORY:?Informe o diretório provisionado}/home"
+        target: /opt/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${KAIROS_E14B_DIRECTORY:?Informe o diretório provisionado}/web-secrets"
+        target: /protected-web-secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=12m
+    networks:
+      default: {}
+      protected-proxy:
+        aliases: [kairos-protected-web.invalid]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8443/api/health"]
+      interval: 30s
+      start_period: 10s
+      start_interval: 1s
+      timeout: 3s
+      retries: 2
+
+networks:
+  protected-proxy:
+    external: true
+    name: "${KAIROS_E14B_NETWORK:?Informe a bridge exclusiva do proxy}"

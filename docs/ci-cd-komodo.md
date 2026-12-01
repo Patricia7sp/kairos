@@ -352,6 +352,60 @@ processos legados não alcançam a raiz por outro mount, descritor ou pelo
 daemon Docker. O ensaio de habilitação precisa provar essa barreira sob as
 identidades de todos os escritores do destino. [Critérios de aceite da E1.4b](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#critérios-de-implementação-e-revisão)
 
+### Composição dedicada da E1.4b
+
+`compose.protected-chat.yaml` descreve uma instância separada para um destino
+de catálogo. Use o arquivo sozinho, em host ou VM cujo Docker, filesystem e
+credenciais administrativas estejam fora do alcance do broker legado. O
+broker atual recebe o socket do Docker. Uma segunda stack no mesmo daemon
+serve para ensaios de processo com dados sintéticos. O isolamento para
+habilitação depende do destino separado.
+
+Provisione `KAIROS_E14B_DIRECTORY` fora de mounts legados, em filesystem
+local. Restrinja a pasta-base à administração. Os binds exigem os diretórios
+abaixo já existentes, sem links simbólicos.
+
+| Diretório | Dono, grupo e modo | Conteúdo |
+| --- | --- | --- |
+| `catalog` | `12001:12003`, `0700` | Diretório exclusivo de escrita do executor. |
+| `channel` | `12001:12003`, `2750` | Socket privado criado pelo executor. |
+| `state` | `12001:12003`, `2770` | SQLite em WAL, compartilhado com o coordenador. |
+| `inventory` | Administração, `0755` | `workspaces.json` modo `0444`, com dispositivo e inode de `/catalog`. |
+| `key` | `12001:12003`, `0700` | Arquivo `key` de 32 bytes aleatórios, modo `0400`. Preserve-o na recuperação do mesmo deployment. |
+| `home` | `12002:12003`, `0700` | `web-token` aleatório, modo `0600`, e configuração privada do provider. |
+| `web-secrets` | `12002:12003`, `0700` | `vault-passphrase` modo `0600` para o cofre do coordenador. |
+
+Selecione a imagem local da revisão aprovada com `KAIROS_E14B_IMAGE`. Use
+`KAIROS_E14B_SESSION` para a sessão `protected_` seguida de 32 dígitos
+hexadecimais minúsculos e `KAIROS_E14B_FILENAME` para o nome simples no
+catálogo. Configure `KAIROS_E14B_PROVIDER` e `KAIROS_E14B_MODEL` com um
+modelo habilitado para ferramentas e credenciais próprias da instância.
+O acesso de saída do coordenador atende ao provider. O executor roda sem rede.
+
+Anexe o proxy à bridge de backend com IPv4 privativo reservado. Forneça
+`KAIROS_E14B_NETWORK`, `KAIROS_E14B_ORIGIN` e o IP exato
+`KAIROS_WEB_PROTECTED_PROXY_IP`. O Service privado encaminha para
+`http://kairos-protected-web.invalid:8443`. Depois do login, a SPA abre a
+sessão protegida informada pelo coordenador. O dashboard serve a SPA, a
+autenticação, o WSS protegido e a consulta e decisão de pedidos.
+
+O executor inicializa o SQLite e desativa a concessão anterior da sessão.
+Para conceder acesso após o aceite, execute o comando administrativo no
+namespace do executor em execução. Defina `KAIROS_E14B_EXPIRES_AT` com o
+prazo UTC em segundos Unix.
+
+```sh
+docker compose -f compose.protected-chat.yaml exec -T protected-executor \
+  /opt/kairos/.venv/bin/python -I -B -m kairos_integration.protected_executor \
+  grant --expires-at "${KAIROS_E14B_EXPIRES_AT:?Informe o prazo em segundos Unix}"
+```
+
+Para retirar a concessão, repita o comando com `revoke` no lugar dos argumentos
+de `grant`. Drene o WSS e pare os dois serviços antes de alterar mounts ou
+restaurar o banco. A troca de mount torna necessária nova atestação e
+concessão explícita. Na restauração, aplique o procedimento offline do
+ledger e suba com o escopo desativado. [Preparação offline de uma cópia SQLite](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#preparação-offline-de-uma-cópia-sqlite)
+
 ## Estado verificado (2026-09-20)
 
 - A stack `kairos` é recurso registrado (server `hermesserver`, repo
