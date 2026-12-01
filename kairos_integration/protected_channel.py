@@ -30,6 +30,7 @@ _OUTCOMES = {"succeeded", "not_executed", "effect_unknown"}
 @dataclass(frozen=True, slots=True)
 class CatalogDestination:
     relative: str
+    generation: str
 
 
 def peer_uid(connection: socket.socket) -> int:
@@ -87,16 +88,21 @@ def _parse_turn(data, session: str) -> ProtectedChatTurn:
 def _operate(writer: ProtectedChatCreate, session: str, target: CreateTarget, data: dict) -> dict:
     if type(data.get("version")) is not int or data["version"] != _VERSION:
         raise ValueError("Versão local inválida.")
-    fields = {"version", "op", "turn"}
     op = data.get("op")
     if op == "ready" and data.keys() == {"version", "op"}:
         return {"ready": True}
+    fields = {"version", "op", "turn", "generation"}
+    generation = data.get("generation")
+    if not isinstance(generation, str) or not _RECEIPT.fullmatch(generation):
+        raise ValueError("Geração do catálogo inválida.")
     turn = _parse_turn(data.get("turn"), session)
     if op == "prepare" and data.keys() == fields:
+        writer.verify_catalog(session, target, generation)
         return asdict(writer.prepare(turn, target, TEMPLATE))
     if op == "execute" and data.keys() == fields | {"request"}:
         request = data["request"]
         if isinstance(request, str) and _RECEIPT.fullmatch(request):
+            writer.verify_catalog(session, target, generation)
             return {"state": writer.execute(turn, request, target)}
     raise ValueError("Operação local inválida.")
 
@@ -157,7 +163,14 @@ class SocketProtectedWriter:
 
     def _call(self, op: str, turn: ProtectedChatTurn, **fields) -> dict:
         result = self._exchange(
-            {"version": _VERSION, "op": op, "turn": asdict(turn), **fields}, timeout=5
+            {
+                "version": _VERSION,
+                "op": op,
+                "turn": asdict(turn),
+                "generation": self._destination.generation,
+                **fields,
+            },
+            timeout=5,
         )
         if result == {"error": "denied"}:
             raise ChatApprovalDenied()

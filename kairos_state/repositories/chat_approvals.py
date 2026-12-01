@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import logging
 import math
+import re
 import sqlite3
 import time
 from contextlib import closing, contextmanager
@@ -22,6 +23,19 @@ _REQUEST_RESERVATION_BYTES = 4 * 1024
 _MAX_RESERVED_BYTES = 16 * 1024 * 1024
 _LOG = logging.getLogger(__name__)
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS protected_workspaces (
+    generation TEXT PRIMARY KEY,
+    target BLOB NOT NULL CHECK(length(target)=32),
+    destination TEXT NOT NULL,
+    project TEXT NOT NULL,
+    label TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode='bound_mutation'),
+    active INTEGER NOT NULL CHECK(active IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS conversation_workspace (
+    session TEXT PRIMARY KEY REFERENCES sessions(id),
+    generation TEXT UNIQUE NOT NULL REFERENCES protected_workspaces(generation)
+);
 CREATE TABLE IF NOT EXISTS chat_write_scopes (
     session TEXT PRIMARY KEY REFERENCES sessions(id),
     generation TEXT NOT NULL,
@@ -103,6 +117,14 @@ class ChatApprovalRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class ProtectedCatalog:
+    generation: str
+    destination: str
+    project: str
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
 class _Clock:
     utc: float
     monotonic: float
@@ -164,23 +186,118 @@ class ChatApprovalLedger:
             db.execute("SELECT conversation_id,holder,expires_at FROM session_turn_leases LIMIT 0")
             execute_schema(db, _SCHEMA)
 
+    @staticmethod
+    def _catalog_row(db, session: str):
+        return db.execute(
+            """SELECT w.* FROM protected_workspaces w
+               JOIN conversation_workspace c ON c.generation=w.generation
+               JOIN sessions s ON s.id=c.session AND s.source='web'
+               WHERE c.session=?""",
+            (session,),
+        ).fetchone()
+
+    def register_catalog(
+        self, session: str, target: bytes, destination: str, project: str, label: str
+    ):
+        """Administração local de um destino, sem conceder capacidade de escrita."""
+        _require(
+            bool(re.fullmatch(r"protected_[a-f0-9]{32}", session))
+            and type(target) is bytes
+            and len(target) == 32
+            and bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", destination))
+            and all(
+                re.fullmatch(r"[\w .-]{1,80}", value) and value.strip()
+                for value in (project, label)
+            )
+        )
+        with self._transaction() as db:
+            now = _Clock.read()
+            existing = self._catalog_row(db, session)
+            if existing is None:
+                _require(
+                    db.execute("SELECT id FROM sessions WHERE id=?", (session,)).fetchone() is None
+                )
+                db.execute(
+                    "INSERT INTO sessions(id,source,started_at) VALUES (?,'web',?)",
+                    (session, now.utc),
+                )
+            else:
+                _require(existing["active"] == 0)
+            generation = uuid4().hex
+            db.execute(
+                "INSERT INTO protected_workspaces VALUES (?,?,?,?,?,'bound_mutation',1)",
+                (generation, target, destination, project, label),
+            )
+            db.execute(
+                """INSERT INTO conversation_workspace VALUES (?,?)
+                   ON CONFLICT(session) DO UPDATE SET generation=excluded.generation""",
+                (session, generation),
+            )
+
+    def catalog(self, session: str) -> ProtectedCatalog:
+        with self._read() as db:
+            row = self._catalog_row(db, session)
+            _require(row is not None and row["active"] == 1)
+            return ProtectedCatalog(
+                row["generation"], row["destination"], row["project"], row["label"]
+            )
+
+    def verify_catalog(self, session: str, target: bytes, generation: str) -> None:
+        with self._read() as db:
+            row = self._catalog_row(db, session)
+            _require(
+                row is not None
+                and row["active"] == 1
+                and row["generation"] == generation
+                and hmac.compare_digest(row["target"], target)
+            )
+
+    def grant_catalog(
+        self, session: str, registration_target: bytes, mounted_target: bytes, *, expires_at: float
+    ) -> None:
+        with self._transaction() as db:
+            row = self._catalog_row(db, session)
+            _require(
+                row is not None
+                and row["active"] == 1
+                and hmac.compare_digest(row["target"], registration_target)
+            )
+            self._grant(db, session, mounted_target, expires_at)
+
     def grant(self, session: str, target: bytes, *, expires_at: float):
         """Administração interna: cada troca de grant invalida a geração anterior."""
         with self._transaction() as db:
-            now = _Clock.read()
-            _require(len(target) == 32 and math.isfinite(expires_at) and expires_at > now.utc)
-            self._invalidate(db, session, now)
+            _require(self._catalog_row(db, session) is None)
+            self._grant(db, session, target, expires_at)
+
+    def _grant(self, db, session: str, target: bytes, expires_at: float) -> None:
+        now = _Clock.read()
+        _require(len(target) == 32 and math.isfinite(expires_at) and expires_at > now.utc)
+        self._invalidate(db, session, now)
+        db.execute(
+            """INSERT INTO chat_write_scopes VALUES(?,?,?,?,1)
+               ON CONFLICT(session) DO UPDATE SET generation=excluded.generation,
+                   target=excluded.target, expires=excluded.expires, active=1""",
+            (session, uuid4().hex, target, expires_at),
+        )
+
+    def retire_catalog(self, session: str) -> None:
+        with self._transaction() as db:
+            row = self._catalog_row(db, session)
+            _require(row is not None and row["active"] == 1)
+            self._revoke(db, session)
             db.execute(
-                """INSERT INTO chat_write_scopes VALUES(?,?,?,?,1)
-                ON CONFLICT(session) DO UPDATE SET generation=excluded.generation,
-                    target=excluded.target, expires=excluded.expires, active=1""",
-                (session, uuid4().hex, target, expires_at),
+                "UPDATE protected_workspaces SET active=0 WHERE generation=?",
+                (row["generation"],),
             )
 
     def revoke(self, session: str):
         with self._transaction() as db:
-            self._invalidate(db, session, _Clock.read())
-            db.execute("UPDATE chat_write_scopes SET active=0 WHERE session=?", (session,))
+            self._revoke(db, session)
+
+    def _revoke(self, db, session: str) -> None:
+        self._invalidate(db, session, _Clock.read())
+        db.execute("UPDATE chat_write_scopes SET active=0 WHERE session=?", (session,))
 
     @staticmethod
     def _invalidate(db, session, now):

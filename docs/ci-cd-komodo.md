@@ -389,10 +389,22 @@ Anexe o proxy à bridge de backend com IPv4 privativo reservado. Forneça
 sessão protegida informada pelo coordenador. O dashboard serve a SPA, a
 autenticação, o WSS protegido e a consulta e decisão de pedidos.
 
-O executor inicializa o SQLite e desativa a concessão anterior da sessão.
-Para conceder acesso após o aceite, execute o comando administrativo no
-namespace do executor em execução. Defina `KAIROS_E14B_EXPIRES_AT` com o
-prazo UTC em segundos Unix.
+No primeiro provisionamento, suba apenas `protected-executor` e execute o
+cadastro no namespace dele. O comando cria e vincula a sessão ao catálogo
+atestado no SQLite com os rótulos usados no pedido. A inicialização apenas
+prepara o SQLite e desativa concessões anteriores da sessão configurada.
+Suba `protected-web` depois do cadastro para que ele fixe a geração do catálogo.
+
+```sh
+docker compose -f compose.protected-chat.yaml up -d --wait protected-executor
+docker compose -f compose.protected-chat.yaml exec -T protected-executor \
+  /opt/kairos/.venv/bin/python -I -B -m kairos_integration.protected_executor \
+  register --project "Projeto" --label "Catálogo"
+docker compose -f compose.protected-chat.yaml up -d --wait protected-web
+```
+
+Para conceder acesso após o aceite, execute o comando administrativo separado.
+Defina `KAIROS_E14B_EXPIRES_AT` com o prazo UTC em segundos Unix.
 
 ```sh
 docker compose -f compose.protected-chat.yaml exec -T protected-executor \
@@ -400,11 +412,13 @@ docker compose -f compose.protected-chat.yaml exec -T protected-executor \
   grant --expires-at "${KAIROS_E14B_EXPIRES_AT:?Informe o prazo em segundos Unix}"
 ```
 
-Para retirar a concessão, repita o comando com `revoke` no lugar dos argumentos
-de `grant`. Drene o WSS e pare os dois serviços antes de alterar mounts ou
-restaurar o banco. A troca de mount torna necessária nova atestação e
-concessão explícita. Na restauração, aplique o procedimento offline do
-ledger e suba com o escopo desativado. [Preparação offline de uma cópia SQLite](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#preparação-offline-de-uma-cópia-sqlite)
+Use `revoke` no lugar dos argumentos de `grant` para retirar a concessão.
+Use `retire` para retirar o cadastro e invalidar sua geração. Depois de um
+novo cadastro, reinicie o coordenador para carregar a geração atual. Drene
+o WSS e pare os dois serviços antes de alterar mounts ou restaurar o banco.
+A troca de mount exige nova atestação e nova concessão. Na restauração,
+aplique o procedimento offline do ledger e suba com o escopo desativado.
+[Preparação offline de uma cópia SQLite](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#preparação-offline-de-uma-cópia-sqlite)
 
 ## Estado verificado (2026-09-20)
 

@@ -151,6 +151,30 @@ class ProtectedChatCreate:
     def _plan(self, target: CreateTarget) -> bytes:
         return self._digest(b"chat-create-v1", (self._destination(target).hex(), TEMPLATE.hex()))
 
+    def _catalog_destination(self, target: CreateTarget) -> bytes:
+        return self._digest(
+            b"chat-catalog-v1",
+            (str(target.root), target.relative, target.directory[:2], target.parent[:2]),
+        )
+
+    def register_catalog(
+        self, session: str, target: CreateTarget, project: str, label: str
+    ) -> None:
+        self._ledger.register_catalog(
+            session, self._catalog_destination(target), target.relative, project, label
+        )
+
+    def grant_catalog(self, session: str, target: CreateTarget, *, expires_at: float) -> None:
+        self._ledger.grant_catalog(
+            session,
+            self._catalog_destination(target),
+            self._destination(target),
+            expires_at=expires_at,
+        )
+
+    def verify_catalog(self, session: str, target: CreateTarget, generation: str) -> None:
+        self._ledger.verify_catalog(session, self._catalog_destination(target), generation)
+
     def observe(self, root: Path, relative: str) -> CreateTarget:
         """Observa o destino no namespace do executor, sem alterar a autoridade."""
         with _open_target(root, relative) as (target, _, _, _):

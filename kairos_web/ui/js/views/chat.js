@@ -242,7 +242,8 @@ const approvalMarkup = (tool) => {
     const summary = tool.summary;
     const detail = summary ? `<p><strong>Criar arquivo sem sobrescrever</strong> · ${esc(summary.project)} / ${esc(summary.workspace)} / <code>${esc(summary.destination)}</code></p>
       <p>${esc(summary.template)} · ${summary.bytes} bytes · UTF-8 · expira ${esc(quandoRelogio(summary.expires_at))}</p>
-      <pre class="k-chat-tool__args">${esc(JSON.stringify(summary.content))}</pre>`
+      <pre class="k-chat-tool__args"><code>${esc(summary.content)}</code></pre>
+      ${summary.content.endsWith("\n") ? "<small>Termina com quebra de linha.</small>" : ""}`
       : '<p>Resumo protegido indisponível ou incompatível. Só é possível recusar.</p>';
     return `<div class="k-chat-tool__approval" data-approval-id="${esc(tool.approvalId)}" data-tool="${esc(tool.id)}">${detail}${pending}</div>`;
   }

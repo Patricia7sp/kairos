@@ -205,7 +205,8 @@ describe("aprovação por turno das ferramentas do Chat", () => {
         destination: "note.md", template: "notes-v1", content: "Nota\n", bytes: 5,
         encoding: "UTF-8", expires_at: Date.now() / 1000 + 90 } });
     await vi.waitFor(() => expect(root.textContent).toContain("Criar arquivo sem sobrescrever"));
-    expect(root.textContent).toContain('"Nota\\n"');
+    expect(root.querySelector("[data-approval-id] pre")?.textContent).toBe("Nota\n");
+    expect(root.textContent).toContain("Termina com quebra de linha.");
     expect(root.textContent).not.toContain("PRIVATE_SENTINEL");
     root.querySelector<HTMLButtonElement>('[data-approval="allow"]')!.click();
     await vi.waitFor(() => expect(root.textContent).toContain("Efeito incerto"));

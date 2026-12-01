@@ -56,6 +56,19 @@ def _home() -> Path:
     return home
 
 
+def _catalog_flow(session: str, filename: str) -> ProtectedChatFlow:
+    ledger = ChatApprovalLedger(DATABASE)
+    catalog = ledger.catalog(session)
+    if catalog.destination != filename:
+        raise PermissionError("Destino configurado diverge do catálogo vinculado.")
+    destination = CatalogDestination(catalog.destination, catalog.generation)
+    writer = SocketProtectedWriter(CHANNEL, EXECUTOR_UID, ledger, destination)
+    model = ProviderModelRef(os.environ["KAIROS_E14B_PROVIDER"], os.environ["KAIROS_E14B_MODEL"])
+    return ProtectedChatFlow(
+        writer, {session: ProtectedBinding(catalog.project, catalog.label, destination, model)}
+    )
+
+
 def protected_dashboard(*, gateway=None) -> DashboardTransport:
     session, filename = environment(COORDINATOR_UID)
     if CATALOG.exists() or KEY.exists():
@@ -65,13 +78,7 @@ def protected_dashboard(*, gateway=None) -> DashboardTransport:
     proxy = os.environ["KAIROS_WEB_PROTECTED_PROXY_IP"]
     if not proxy:
         raise ValueError("Proxy dedicado indisponível.")
-    model = ProviderModelRef(os.environ["KAIROS_E14B_PROVIDER"], os.environ["KAIROS_E14B_MODEL"])
-    destination = CatalogDestination(filename)
-    ledger = ChatApprovalLedger(DATABASE)
-    writer = SocketProtectedWriter(CHANNEL, EXECUTOR_UID, ledger, destination)
-    flow = ProtectedChatFlow(
-        writer, {session: ProtectedBinding("Kairos", "Catálogo", destination, model)}
-    )
+    flow = _catalog_flow(session, filename)
     control = ProtectedChatWeb(origin, flow)
 
     from kairos_web.server import SESSION_COOKIE, UI_DIR, _token_ok, login, logout
@@ -111,7 +118,7 @@ def protected_dashboard(*, gateway=None) -> DashboardTransport:
 
     @app.get("/api/health")
     async def health():
-        if not await asyncio.to_thread(writer.ready):
+        if not await asyncio.to_thread(flow.writer.ready):
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return {"status": "ok"}
 

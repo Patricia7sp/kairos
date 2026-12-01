@@ -23,7 +23,6 @@ from kairos_integration.protected_deployment import (
     environment,
 )
 from kairos_state.connection import connect, initialize_schema
-from kairos_state.repositories import SessionRepository
 from kairos_state.repositories.chat_approvals import ChatApprovalLedger
 from kairos_tools.protected_chat_create import CreateTarget, ProtectedChatCreate
 
@@ -76,8 +75,6 @@ def _initialize(session: str, ledger: ChatApprovalLedger):
         if connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
             raise OSError("SQLite protegido não iniciou em WAL.")
         initialize_schema(connection)
-        SessionRepository(connection).ensure(session, "web")
-        connection.commit()
     ledger.initialize()
     ledger.revoke(session)
     ledger.reconcile()
@@ -124,6 +121,10 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("serve")
     commands.add_parser("revoke")
+    commands.add_parser("retire")
+    registration = commands.add_parser("register")
+    registration.add_argument("--project", required=True)
+    registration.add_argument("--label", required=True)
     commands.add_parser("grant").add_argument("--expires-at", type=float, required=True)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
@@ -134,10 +135,15 @@ def main() -> int:
         if args.command == "revoke":
             ledger.revoke(session)
             return 0
+        if args.command == "retire":
+            ledger.retire_catalog(session)
+            return 0
         writer = ProtectedChatCreate(ledger, _key())
         target = writer.observe(CATALOG, filename)
-        if args.command == "grant":
-            writer.register(session, CATALOG, filename, expires_at=args.expires_at)
+        if args.command == "register":
+            writer.register_catalog(session, target, args.project, args.label)
+        elif args.command == "grant":
+            writer.grant_catalog(session, target, expires_at=args.expires_at)
         else:
             _initialize(session, ledger)
             _serve(writer, session, target)

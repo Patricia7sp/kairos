@@ -69,7 +69,9 @@ def test_prontidao_exige_resposta_do_executor_e_recusa_socket_residual(tmp_path)
     )
 
     endpoint = tmp_path / "executor.sock"
-    writer = SocketProtectedWriter(endpoint, os.getuid(), None, CatalogDestination("notes.txt"))
+    writer = SocketProtectedWriter(
+        endpoint, os.getuid(), None, CatalogDestination("notes.txt", "a" * 32)
+    )
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(endpoint))
         listener.listen()
@@ -100,8 +102,50 @@ def test_boot_do_executor_desativa_concessao_anterior(tmp_path, monkeypatch):
     session = "protected_" + "a" * 32
 
     protected_executor._initialize(session, ledger)
-    ledger.grant(session, b"d" * 32, expires_at=time.time() + 600)
+    ledger.register_catalog(session, b"r" * 32, "notes.txt", "Projeto", "Catálogo")
+    ledger.grant_catalog(session, b"r" * 32, b"d" * 32, expires_at=time.time() + 600)
     assert ledger.scope_generation(session)
     protected_executor._initialize(session, ledger)
     with pytest.raises(ChatApprovalDenied):
         ledger.scope_generation(session)
+
+
+def test_cadastro_e_grant_sao_distintos_e_geracao_antiga_e_recusada(tmp_path):
+    from contextlib import closing
+
+    from kairos_state.connection import connect, initialize_schema
+    from kairos_state.repositories import SessionRepository
+    from kairos_state.repositories.chat_approvals import ChatApprovalDenied, ChatApprovalLedger
+
+    database = tmp_path / "protected.db"
+    session = "protected_" + "a" * 32
+    legacy = "protected_" + "b" * 32
+    with closing(connect(database)) as db:
+        initialize_schema(db)
+        SessionRepository(db).ensure(legacy, "telegram")
+    ledger = ChatApprovalLedger(database)
+    ledger.initialize()
+    registered, mounted = b"r" * 32, b"m" * 32
+    expires_at = time.time() + 600
+
+    with pytest.raises(ChatApprovalDenied):
+        ledger.grant_catalog(session, registered, mounted, expires_at=expires_at)
+    with pytest.raises(ChatApprovalDenied):
+        ledger.register_catalog(legacy, registered, "notes.txt", "Projeto", "Catálogo")
+
+    ledger.register_catalog(session, registered, "notes.txt", "Projeto", "Catálogo")
+    original = ledger.catalog(session).generation
+    with pytest.raises(ChatApprovalDenied):
+        ledger.scope_generation(session)
+    with pytest.raises(ChatApprovalDenied):
+        ledger.grant_catalog(session, b"x" * 32, mounted, expires_at=expires_at)
+    ledger.grant_catalog(session, registered, mounted, expires_at=expires_at)
+    ledger.verify_catalog(session, registered, original)
+    ledger.retire_catalog(session)
+    with pytest.raises(ChatApprovalDenied):
+        ledger.scope_generation(session)
+
+    ledger.register_catalog(session, registered, "notes.txt", "Projeto", "Novo catálogo")
+    assert ledger.catalog(session).generation != original
+    with pytest.raises(ChatApprovalDenied):
+        ledger.verify_catalog(session, registered, original)
