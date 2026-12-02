@@ -1,4 +1,4 @@
-# Overlay explícito para ensaiar o runtime Docker mediado.
+# Overlay explícito para o runtime Docker mediado.
 services:
   runtime-broker:
     group_add: !reset []
@@ -38,8 +38,9 @@ services:
 
   runtime-worker-admin:
     profiles: [agent-runtime]
-    image: kairos:runtime-broker
+    image: "${KAIROS_WORKER_ADMIN_BROKER_IMAGE:?Informe o ID imutável da imagem do administrador}"
     pull_policy: never
+    restart: unless-stopped
     user: "12004:10000"
     group_add:
       - "${KAIROS_DOCKER_GID:-983}"

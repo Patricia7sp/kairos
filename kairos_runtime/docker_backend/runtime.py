@@ -178,7 +178,15 @@ class DockerSessionRuntime:
         self._recovered = False
         try:
             if self._administrator is not None:
-                await asyncio.to_thread(self._administrator.ready, self.image)
+                # No boot do daemon, o Compose não ordena os reinícios automáticos.
+                async with asyncio.timeout(30):
+                    while True:
+                        try:
+                            await asyncio.to_thread(self._administrator.ready, self.image)
+                        except (FileNotFoundError, ConnectionRefusedError):
+                            await asyncio.sleep(0.25)
+                        else:
+                            break
             if self._remover is None:
                 from .worker import remove_recorded_worker
 

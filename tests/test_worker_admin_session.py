@@ -1,8 +1,10 @@
 import asyncio
+import json
 import os
 import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +19,76 @@ def test_broker_configurado_exige_socket_e_uid_sem_fallback(monkeypatch, tmp_pat
     monkeypatch.delenv("KAIROS_WORKER_ADMIN_UID", raising=False)
     with pytest.raises(ValueError):
         SessionWorker(tmp_path, image=_IMAGE, transport=None, model="fixture")
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_broker_aguarda_listener_administrativo_antes_de_admitir_sessoes(
+    monkeypatch, tmp_path, stale
+):
+    from kairos_runtime.docker_backend import worker_stream
+    from kairos_runtime.docker_backend.registry import SessionRegistry
+    from kairos_runtime.docker_backend.runtime import DockerSessionRuntime
+    from kairos_runtime.docker_backend.worker_admin import WorkerAdmin, serve_request
+
+    endpoint = tmp_path / "worker.sock"
+    if stale:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as abandoned:
+            abandoned.bind(str(endpoint))
+    first_attempt = threading.Event()
+    check = worker_stream.check_image
+    exists = worker_stream.Path.exists
+
+    def observe_attempt(*args, **kwargs):
+        try:
+            return check(*args, **kwargs)
+        except (FileNotFoundError, ConnectionRefusedError):
+            first_attempt.set()
+            raise
+
+    def inspect(*args):
+        assert args == ("inspect", "--type", "image", "--", _IMAGE)
+        return json.dumps([{"Id": _IMAGE, "Config": {}}])
+
+    def broker_mounts(path):
+        return str(path) not in {"/run/docker.sock", "/var/run/docker.sock"} and exists(path)
+
+    monkeypatch.setattr(worker_stream.Path, "exists", broker_mounts)
+    monkeypatch.setattr(worker_stream, "check_image", observe_attempt)
+    monkeypatch.setattr(
+        worker_stream.WorkerAdminClient,
+        "from_environment",
+        lambda: worker_stream.WorkerAdminClient(endpoint, os.getuid()),
+    )
+    manager = WorkerAdmin(
+        inspect, image_id=_IMAGE, scope="a" * 32, reservation=tmp_path / "pending"
+    )
+
+    async def run(registry):
+        runtime = DockerSessionRuntime(registry, image=_IMAGE, transport=None, model="fixture")
+        recovery = asyncio.create_task(runtime.recover())
+        try:
+            assert await asyncio.to_thread(first_attempt.wait, 2)
+            assert not runtime.ready
+            if stale:
+                endpoint.unlink()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+                listener.bind(str(endpoint))
+                listener.listen()
+                listener.settimeout(2)
+
+                def answer():
+                    with listener.accept()[0] as connection:
+                        serve_request(connection, broker_uid=os.getuid(), manager=manager)
+
+                await asyncio.wait_for(asyncio.gather(recovery, asyncio.to_thread(answer)), 3)
+            assert runtime.ready
+        finally:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
+            await runtime.aclose()
+
+    with closing(SessionRegistry(tmp_path / "sessions")) as registry:
+        asyncio.run(run(registry))
 
 
 def test_recuperacao_usa_remocao_confirmada_no_canal(monkeypatch, tmp_path):
@@ -38,8 +110,6 @@ def test_recuperacao_usa_remocao_confirmada_no_canal(monkeypatch, tmp_path):
 
 
 def test_canal_de_sessao_recusa_descrito_regular_antes_de_consultar_worker(tmp_path):
-    import json
-
     from kairos_runtime.docker_backend.worker_admin import serve_request
 
     stream, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)

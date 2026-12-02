@@ -286,9 +286,11 @@ Em uma composição isolada, provisione `KAIROS_WORKER_ADMIN_CHANNEL` com
 proprietário `12004:10000` e modo `2750`. Defina um identificador exclusivo
 de 32 dígitos hexadecimais em `KAIROS_WORKER_ADMIN_SCOPE`. Use o mesmo ID
 `sha256:` da imagem do worker em `KAIROS_WORKER_ADMIN_IMAGE` e no campo
-`agent_runtime.docker_image` do broker. Preserve o perfil de sandbox em ambos
-os componentes. O overlay usa a imagem local do broker, com o código do
-administrador presente.
+`agent_runtime.docker_image` do broker. Confira que o mantenedor
+`runtime-worker-image` referencia o mesmo ID. Preserve o perfil de sandbox
+em ambos os componentes. Informe em `KAIROS_WORKER_ADMIN_BROKER_IMAGE` o
+ID `sha256:` da imagem local do broker já construída com o código do
+administrador. Repita a conferência do ID ao atualizar a revisão implantada.
 
 O registro de uma criação pendente fica ao lado do socket, em armazenamento
 persistente. Uma criação que perde a confirmação bloqueia outra admissão até
@@ -300,12 +302,19 @@ administração confirme a ausência do worker e o encerramento dos pedidos
 anteriores pelo daemon.
 No reinício, o administrador mantém o lock exclusivo do canal e recupera
 o socket residual depois de conferir que o listener terminou. A checagem
-de saúde exige um listener ativo com o UID do administrador.
+de saúde exige um listener ativo com o UID do administrador. Ambos os
+contêineres voltam automaticamente após reiniciar o daemon. Se o broker
+subir primeiro, aguarda por até 30 s um socket ausente ou ainda sem listener.
+A admissão depende da atestação de identidade e imagem e da reconciliação
+do registry. Se o prazo expirar, confira o administrador e reinicie o broker
+depois de confirmar a saúde do canal.
 
 Antes de mudar o transporte de uma instalação existente, drene o broker e
 confirme a remoção de todos os workers registrados na autoridade anterior.
 Preserve o estado e os checkpoints e configure um escopo novo para o
 administrador. No retorno ao transporte anterior, drene e confirme a remoção
-dos workers mediados antes de reaplicar a composição padrão. A recuperação
-mediada recusa workers de outra instância e retém a pendência quando a
-remoção não pode ser confirmada.
+dos workers mediados antes de parar o broker e parar e remover o
+`runtime-worker-admin`. Preserve o diretório do canal e qualquer reserva
+incerta para reconciliação. Confirme a retirada do administrador antes de
+reaplicar a composição padrão. A recuperação mediada recusa workers de outra
+instância e retém a pendência quando a remoção não pode ser confirmada.

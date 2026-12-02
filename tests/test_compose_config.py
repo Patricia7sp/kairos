@@ -13,6 +13,7 @@ def test_worker_admin_overlay_move_apenas_o_socket_e_preserva_projetos_do_broker
         **os.environ,
         "KAIROS_WORKER_ADMIN_CHANNEL": str(tmp_path),
         "KAIROS_WORKER_ADMIN_IMAGE": "sha256:" + "a" * 64,
+        "KAIROS_WORKER_ADMIN_BROKER_IMAGE": "sha256:" + "c" * 64,
         "KAIROS_WORKER_ADMIN_SCOPE": "b" * 32,
     }
     base = ["docker", "compose", "-f", "compose.yaml"]
@@ -42,6 +43,9 @@ def test_worker_admin_overlay_move_apenas_o_socket_e_preserva_projetos_do_broker
     assert mounts == previous
     assert not broker.get("group_add")
     assert broker["depends_on"]["runtime-worker-admin"]["condition"] == "service_healthy"
+    assert admin["restart"] == broker["restart"] == "unless-stopped"
+    assert admin["image"] == env["KAIROS_WORKER_ADMIN_BROKER_IMAGE"]
+    assert admin["pull_policy"] == "never"
     assert admin["network_mode"] == "none"
     assert admin["user"].split(":")[0] == broker["environment"]["KAIROS_WORKER_ADMIN_UID"]
     assert {entry["target"] for entry in admin["volumes"]} == {
