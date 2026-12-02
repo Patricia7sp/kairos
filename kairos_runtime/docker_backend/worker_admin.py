@@ -49,6 +49,10 @@ class WorkerAdminUnavailable(RuntimeError):
     """A operação administrativa não pôde ser confirmada."""
 
 
+class WorkerAdminNotReady(WorkerAdminUnavailable):
+    """O administrador autenticado ainda não confirmou prontidão."""
+
+
 def _peer_uid(connection: socket.socket) -> int:
     _, uid, _ = _PEER.unpack(
         connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEER.size)
@@ -64,7 +68,10 @@ def _unique(pairs):
 
 
 def _receive(connection: socket.socket) -> dict:
-    return _decode(connection.recv(_MAX_MESSAGE + 1))
+    response = connection.recv(_MAX_MESSAGE + 1)
+    if not response:
+        raise ConnectionResetError("Canal administrativo encerrado.")
+    return _decode(response)
 
 
 def _decode(line: bytes) -> dict:
@@ -94,10 +101,10 @@ def _exchange(path: Path, admin_uid: int, payload: dict, *, timeout: int) -> dic
 
 
 def check_image(path: Path, *, admin_uid: int, image: str) -> None:
-    if _exchange(path, admin_uid, {"op": "ready", "image": image}, timeout=3) != {
-        "state": "ready",
-        "image": image,
-    }:
+    result = _exchange(path, admin_uid, {"op": "ready", "image": image}, timeout=3)
+    if result == {"error": "unavailable"}:
+        raise WorkerAdminNotReady("Prontidão do administrador ainda não confirmada.")
+    if result != {"state": "ready", "image": image}:
         raise WorkerAdminUnavailable("Imagem do administrador indisponível.")
 
 

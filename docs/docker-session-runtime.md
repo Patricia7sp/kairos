@@ -290,7 +290,10 @@ de 32 dígitos hexadecimais em `KAIROS_WORKER_ADMIN_SCOPE`. Use o mesmo ID
 `runtime-worker-image` referencia o mesmo ID. Preserve o perfil de sandbox
 em ambos os componentes. Informe em `KAIROS_WORKER_ADMIN_BROKER_IMAGE` o
 ID `sha256:` da imagem local do broker já construída com o código do
-administrador. Repita a conferência do ID ao atualizar a revisão implantada.
+administrador. Antes de aplicar o overlay, execute
+`bash scripts/verify-worker-admin-image.sh` com esse ambiente. O comando
+recusa tags e exige que o ID exista e corresponda à imagem instalada
+do broker. Repita a conferência ao atualizar a revisão implantada.
 
 O registro de uma criação pendente fica ao lado do socket, em armazenamento
 persistente. Uma criação que perde a confirmação bloqueia outra admissão até
@@ -305,6 +308,9 @@ o socket residual depois de conferir que o listener terminou. A checagem
 de saúde exige um listener ativo com o UID do administrador. Ambos os
 contêineres voltam automaticamente após reiniciar o daemon. Se o broker
 subir primeiro, aguarda por até 30 s um socket ausente ou ainda sem listener.
+Uma falha transitória de conexão ou uma resposta de indisponibilidade do
+administrador autenticado recebe a mesma espera. Recusas de atestação
+de identidade ou de imagem permanecem imediatas.
 A admissão depende da atestação de identidade e imagem e da reconciliação
 do registry. Se o prazo expirar, confira o administrador e reinicie o broker
 depois de confirmar a saúde do canal.

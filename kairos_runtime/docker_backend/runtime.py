@@ -178,12 +178,19 @@ class DockerSessionRuntime:
         self._recovered = False
         try:
             if self._administrator is not None:
+                from .worker_admin import WorkerAdminNotReady
+
                 # No boot do daemon, o Compose não ordena os reinícios automáticos.
                 async with asyncio.timeout(30):
                     while True:
                         try:
                             await asyncio.to_thread(self._administrator.ready, self.image)
-                        except (FileNotFoundError, ConnectionRefusedError):
+                        except (
+                            FileNotFoundError,
+                            ConnectionError,
+                            TimeoutError,
+                            WorkerAdminNotReady,
+                        ):
                             await asyncio.sleep(0.25)
                         else:
                             break

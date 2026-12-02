@@ -147,3 +147,36 @@ def test_cliente_exige_estado_confirmado_antes_de_reportar_criacao(tmp_path):
                 assert connection.send(f'{{"worker":"{_WORKER}"}}\n'.encode()) > 0
             with pytest.raises(WorkerAdminUnavailable):
                 result.result(timeout=2)
+
+
+def test_prontidao_distingue_falha_transitoria_de_recusa(tmp_path):
+    from kairos_runtime.docker_backend.worker_admin import (
+        WorkerAdminNotReady,
+        WorkerAdminUnavailable,
+        check_image,
+    )
+
+    path = tmp_path / "worker.sock"
+    image = "sha256:" + "a" * 64
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+        listener.bind(str(path))
+        listener.listen()
+        listener.settimeout(2)
+
+        def answer():
+            for reply in (b'{"error":"unavailable"}\n', b'{"error":"refused"}\n', b""):
+                with listener.accept()[0] as broker:
+                    assert broker.recv(2048) == f'{{"op":"ready","image":"{image}"}}\n'.encode()
+                    if reply:
+                        broker.sendall(reply)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            sent = pool.submit(answer)
+            with pytest.raises(WorkerAdminNotReady):
+                check_image(path, admin_uid=os.getuid(), image=image)
+            with pytest.raises(WorkerAdminUnavailable) as denied:
+                check_image(path, admin_uid=os.getuid(), image=image)
+            assert not isinstance(denied.value, WorkerAdminNotReady)
+            with pytest.raises(ConnectionResetError):
+                check_image(path, admin_uid=os.getuid(), image=image)
+            sent.result(timeout=3)
