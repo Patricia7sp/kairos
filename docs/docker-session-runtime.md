@@ -265,21 +265,30 @@ que 512 KiB retornam `review_too_large`, sem truncamento; a mensagem IPC continu
 limitada a 1 MiB. O pacote contém apenas arquivos do workspace, nunca o home ou
 a autenticação do worker.
 
-## Ensaio do administrador de workers
+## Runtime mediado pelo administrador de workers
 
-O módulo `kairos_runtime.docker_backend.worker_admin` é um protótipo para separar
-o acesso ao daemon do processo do broker. Em uma stack descartável, execute o
-serviço com UID próprio e acesso ao socket do Docker. O processo com o UID do
-broker recebe somente o diretório do canal Unix em leitura. O serviço confere
-o UID do broker, e o cliente confere o UID do serviço antes de enviar pedidos.
+O overlay `compose.worker-admin.yaml` separa o acesso ao daemon do processo do
+broker. O administrador tem UID `12004`, grupo primário `10000` e acesso ao
+socket Docker. O broker tem UID `10000` e recebe o diretório do canal Unix
+somente em leitura. As duas pontas conferem o UID do peer. O broker recusa
+prontidão quando enxerga o socket administrativo nos caminhos padrão.
 
-O ensaio aceita criação, consulta e remoção por identificador de worker. O
-serviço recebe do operador o ID imutável da imagem e um escopo de instância
-exclusivo. A política existente do Kairos determina os argumentos Docker e os
-limites. O serviço atesta o AppArmor e os controles observados no kernel antes
-de reportar o worker como ativo. A cota do ensaio é de um worker por instância.
-Use um único serviço para o escopo, com o diretório do canal gravável apenas
-pelo UID do serviço.
+O protocolo aceita criação, consulta e remoção por identificador, além de
+operações fixas para app-server, relay e checkpoints. O serviço constrói os
+argumentos Docker, confere a política do worker e valida cada tar de entrada.
+Os fluxos usam pipes anônimos e só confirmam sucesso com o código de saída
+do executor. A criação atesta também o AppArmor e os controles do kernel. O
+broker mediado e o administrador usam cota de um worker por instância.
+Apenas uma importação pode consumir memória por vez, inclusive durante a
+reconciliação de workers de gerações distintas.
+
+Em uma composição isolada, provisione `KAIROS_WORKER_ADMIN_CHANNEL` com
+proprietário `12004:10000` e modo `2750`. Defina um identificador exclusivo
+de 32 dígitos hexadecimais em `KAIROS_WORKER_ADMIN_SCOPE`. Use o mesmo ID
+`sha256:` da imagem do worker em `KAIROS_WORKER_ADMIN_IMAGE` e no campo
+`agent_runtime.docker_image` do broker. Preserve o perfil de sandbox em ambos
+os componentes. O overlay usa a imagem local do broker, com o código do
+administrador presente.
 
 O registro de uma criação pendente fica ao lado do socket, em armazenamento
 persistente. Uma criação que perde a confirmação bloqueia outra admissão até
@@ -289,7 +298,14 @@ cliente Docker também pode refletir uma perda de resposta. Se a criação
 continuar incerta, pare o serviço de ensaio e preserve a reserva até que a
 administração confirme a ausência do worker e o encerramento dos pedidos
 anteriores pelo daemon.
+No reinício, o administrador mantém o lock exclusivo do canal e recupera
+o socket residual depois de conferir que o listener terminou. A checagem
+de saúde exige um listener ativo com o UID do administrador.
 
-A integração do runtime exige transportar a sessão Codex, os checkpoints e a
-recuperação pelo serviço, preservar a política dos workers e validar o corte
-com uma stack de ensaio. O Compose padrão continua usando o broker atual.
+Antes de mudar o transporte de uma instalação existente, drene o broker e
+confirme a remoção de todos os workers registrados na autoridade anterior.
+Preserve o estado e os checkpoints e configure um escopo novo para o
+administrador. No retorno ao transporte anterior, drene e confirme a remoção
+dos workers mediados antes de reaplicar a composição padrão. A recuperação
+mediada recusa workers de outra instância e retém a pendência quando a
+remoção não pode ser confirmada.

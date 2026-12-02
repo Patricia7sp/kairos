@@ -45,7 +45,13 @@ class DockerWorker:
     """Async context with explicit, cancellation-safe container ownership."""
 
     def __init__(
-        self, project: Path, *, image: str, writable: bool = False, sandbox: bool | None = None
+        self,
+        project: Path,
+        *,
+        image: str,
+        writable: bool = False,
+        sandbox: bool | None = None,
+        mediated: bool = False,
     ):
         if not image or image.startswith("-") or type(writable) is not bool:
             raise ValueError("imagem ou modo inválido")
@@ -59,16 +65,20 @@ class DockerWorker:
         self.sandbox = sandbox
         self.name = "kairos-worker-" + uuid.uuid4().hex
         self._config = tempfile.TemporaryDirectory(prefix="kairos-docker-client-")
-        docker = shutil.which("docker")
-        if docker is None:
+        docker = None if mediated else shutil.which("docker")
+        if docker is None and not mediated:
             self._config.cleanup()
             raise RuntimeError("Docker CLI não encontrado")
         self._docker = (
-            docker,
-            "--config",
-            self._config.name,
-            "--host",
-            "unix:///var/run/docker.sock",
+            None
+            if mediated
+            else (
+                docker,
+                "--config",
+                self._config.name,
+                "--host",
+                "unix:///var/run/docker.sock",
+            )
         )
         self._owned = False
         self._closed = False
@@ -140,16 +150,7 @@ class DockerWorker:
             raise ValueError("versão Codex incompatível")
 
     async def _start_server(self, args: list[str], *, experimental_api=False):
-        self._process = await self._spawn(
-            "exec",
-            "-i",
-            self.name,
-            "codex",
-            "app-server",
-            *args,
-            "--listen",
-            "stdio://",
-        )
+        self._process = await self._spawn_server(args)
         assert self._process.stdout is not None and self._process.stdin is not None
         assert self._process.stderr is not None
         self._stderr = asyncio.create_task(self._discard_stderr(self._process.stderr))
@@ -171,6 +172,11 @@ class DockerWorker:
         if initialized.get("platformOs") != "linux":
             raise ValueError("plataforma incompatível")
         await self._rpc.notify("initialized")
+
+    async def _spawn_server(self, args: list[str]):
+        return await self._spawn(
+            "exec", "-i", self.name, "codex", "app-server", *args, "--listen", "stdio://"
+        )
 
     async def _create(self):
         self._owned = True
@@ -342,6 +348,8 @@ class DockerWorker:
         self._owned = False
 
     async def _spawn(self, *args):
+        if self._docker is None:
+            raise RuntimeError("Docker direto indisponível no worker mediado.")
         return await asyncio.create_subprocess_exec(
             *self._docker,
             *args,
@@ -353,6 +361,10 @@ class DockerWorker:
 
     async def _run(self, *args, input_data=None, check=True):
         process = await self._spawn(*args)
+        return await self._collect(process, args[0], input_data=input_data, check=check)
+
+    @staticmethod
+    async def _collect(process, operation, *, input_data=None, check=True):
         try:
             async with asyncio.timeout(20):
                 stdout, stderr = await process.communicate(input_data)
@@ -366,7 +378,7 @@ class DockerWorker:
             raise
         if check and process.returncode:
             # Never interpolate daemon output; it may contain host metadata.
-            raise RuntimeError(f"Docker falhou na operação {args[0]} (rc={process.returncode})")
+            raise RuntimeError(f"Docker falhou na operação {operation} (rc={process.returncode})")
         return process.returncode, stdout, stderr
 
     @staticmethod
