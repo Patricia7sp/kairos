@@ -21,7 +21,7 @@ from ..codex_rpc import CodexRpc
 from ..execution import ExecutionLimits
 from ..supervisor import EXPECTED_CODEX_VERSION, CodexSupervisor
 from .snapshot import snapshot_project
-from .worker_policy import ENVIRONMENT, IMAGE_ENV_KEYS, LABEL, WorkerPolicy
+from .worker_policy import APPARMOR_PROTOTYPE, ENVIRONMENT, IMAGE_ENV_KEYS, LABEL, WorkerPolicy
 
 EXTERNAL_POLICY = {"type": "externalSandbox", "networkAccess": "restricted"}
 KERNEL_PROBE = """
@@ -190,7 +190,7 @@ class DockerWorker:
             raise outcome.cancellation
 
     @staticmethod
-    def _validate_kernel(evidence):
+    def _validate_kernel(evidence, *, apparmor_profile: str = APPARMOR_PROTOTYPE):
         expected = {
             "uid": 10000,
             "status": {
@@ -200,7 +200,7 @@ class DockerWorker:
                 "NoNewPrivs": "1",
                 "Seccomp": "2",
             },
-            "apparmor": "docker-default (enforce)",
+            "apparmor": f"{apparmor_profile} (enforce)",
             "memory": str(512 * 1024**2),
             "swap": "0",
             "pids": "128",

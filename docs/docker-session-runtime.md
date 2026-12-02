@@ -264,3 +264,32 @@ estado atual. Projetos sem manifesto têm `base_commit: null`. Pacotes maiores
 que 512 KiB retornam `review_too_large`, sem truncamento; a mensagem IPC continua
 limitada a 1 MiB. O pacote contém apenas arquivos do workspace, nunca o home ou
 a autenticação do worker.
+
+## Ensaio do administrador de workers
+
+O módulo `kairos_runtime.docker_backend.worker_admin` é um protótipo para separar
+o acesso ao daemon do processo do broker. Em uma stack descartável, execute o
+serviço com UID próprio e acesso ao socket do Docker. O processo com o UID do
+broker recebe somente o diretório do canal Unix em leitura. O serviço confere
+o UID do broker, e o cliente confere o UID do serviço antes de enviar pedidos.
+
+O ensaio aceita criação, consulta e remoção por identificador de worker. O
+serviço recebe do operador o ID imutável da imagem e um escopo de instância
+exclusivo. A política existente do Kairos determina os argumentos Docker e os
+limites. O serviço atesta o AppArmor e os controles observados no kernel antes
+de reportar o worker como ativo. A cota do ensaio é de um worker por instância.
+Use um único serviço para o escopo, com o diretório do canal gravável apenas
+pelo UID do serviço.
+
+O registro de uma criação pendente fica ao lado do socket, em armazenamento
+persistente. Uma criação que perde a confirmação bloqueia outra admissão até
+que o serviço observe o worker próprio. Mantenha a reserva, inclusive após
+reiniciar, enquanto o daemon puder concluir o pedido. O código de saída do
+cliente Docker também pode refletir uma perda de resposta. Se a criação
+continuar incerta, pare o serviço de ensaio e preserve a reserva até que a
+administração confirme a ausência do worker e o encerramento dos pedidos
+anteriores pelo daemon.
+
+A integração do runtime exige transportar a sessão Codex, os checkpoints e a
+recuperação pelo serviço, preservar a política dos workers e validar o corte
+com uma stack de ensaio. O Compose padrão continua usando o broker atual.
