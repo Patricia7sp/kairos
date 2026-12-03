@@ -356,10 +356,10 @@ identidades de todos os escritores do destino. [Critérios de aceite da E1.4b](s
 
 `compose.protected-chat.yaml` descreve uma instância separada para um destino
 de catálogo. Use o arquivo sozinho, em host ou VM cujo Docker, filesystem e
-credenciais administrativas estejam fora do alcance do broker legado. O
-broker atual recebe o socket do Docker. Uma segunda stack no mesmo daemon
-serve para ensaios de processo com dados sintéticos. O isolamento para
-habilitação depende do destino separado.
+credenciais administrativas estejam fora do alcance do runtime legado. O
+administrador de workers do runtime mediado tem acesso ao daemon legado.
+Uma segunda stack nesse daemon serve para ensaios de processo com dados
+sintéticos. O isolamento para habilitação depende do destino separado.
 
 Provisione `KAIROS_E14B_DIRECTORY` fora de mounts legados, em filesystem
 local. Restrinja a pasta-base à administração. Os binds exigem os diretórios
@@ -382,10 +382,12 @@ catálogo. Configure `KAIROS_E14B_PROVIDER` e `KAIROS_E14B_MODEL` com um
 modelo habilitado para ferramentas e credenciais próprias da instância.
 O acesso de saída do coordenador atende ao provider. O executor roda sem rede.
 
-Anexe o proxy à bridge de backend com IPv4 privativo reservado. Forneça
-`KAIROS_E14B_NETWORK`, `KAIROS_E14B_ORIGIN` e o IP exato
-`KAIROS_WEB_PROTECTED_PROXY_IP`. O Service privado encaminha para
-`http://kairos-protected-web.invalid:8443`. Depois do login, a SPA abre a
+Provisione a bridge externa do backend com uma sub-rede IPv4 privada.
+Reserve dois endereços distintos nela e passe o do proxy em
+`KAIROS_WEB_PROTECTED_PROXY_IP` e o do coordenador em `KAIROS_E14B_BIND_IP`.
+Forneça `KAIROS_E14B_NETWORK` e `KAIROS_E14B_ORIGIN`. O coordenador e seu
+healthcheck usam apenas o endereço reservado na bridge. O Service privado
+encaminha para `http://kairos-protected-web.invalid:8443`. Depois do login, a SPA abre a
 sessão protegida informada pelo coordenador. O dashboard serve a SPA, a
 autenticação, o WSS protegido e a consulta e decisão de pedidos.
 

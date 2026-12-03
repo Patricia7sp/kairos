@@ -34,14 +34,15 @@ from kairos_providers.contracts import ProviderModelRef
 from kairos_state.connection import connect
 from kairos_state.repositories import MessageRepository, SessionRepository
 from kairos_state.repositories.chat_approvals import ChatApprovalLedger
-from kairos_web.dashboard_transport import DashboardTransport, protected_scheme
+from kairos_web.dashboard_transport import DashboardTransport, private_ipv4, protected_scheme
 from kairos_web.protected_chat import ProtectedChatWeb, protected_approval_http, protected_websocket
 
 logger = logging.getLogger(__name__)
+WEB_HOME = Path("/opt/data")
 
 
 def _home() -> Path:
-    home = Path("/opt/data")
+    home = WEB_HOME
     observed = (home / "web-token").lstat()
     if (
         os.environ.get("KAIROS_HOME") != str(home)
@@ -162,9 +163,11 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO)
     os.umask(0o007)
     try:
+        bind_ip = private_ipv4(os.environ["KAIROS_E14B_BIND_IP"], "KAIROS_E14B_BIND_IP")
+        if bind_ip == os.environ["KAIROS_WEB_PROTECTED_PROXY_IP"]:
+            raise ValueError("Coordenador e proxy exigem endereços distintos.")
         dashboard = protected_dashboard()
-        # O Compose não publica portas. Atestação do proxy governa o ingresso.
-        uvicorn.run(dashboard, host="0.0.0.0", port=8443, proxy_headers=False)  # noqa: S104
+        uvicorn.run(dashboard, host=bind_ip, port=8443, proxy_headers=False)
     except (OSError, KeyError, ValueError, sqlite3.Error) as exc:
         logger.error("protected_coordinator_unavailable type=%s", type(exc).__name__)
         return 1

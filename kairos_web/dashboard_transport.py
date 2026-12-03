@@ -8,10 +8,8 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 _PROTECTED_SCHEME = "kairos.protected_scheme"
 
 
-def _proxy_ip(value: str) -> str | None:
-    if not value:
-        return None
-    error = "KAIROS_WEB_PROTECTED_PROXY_IP exige um único endereço IPv4 privado do proxy."
+def private_ipv4(value: str, setting: str) -> str:
+    error = f"{setting} exige um único endereço IPv4 privado."
     try:
         address = IPv4Address(value)
     except AddressValueError:
@@ -29,7 +27,11 @@ def protected_scheme(scope: Scope) -> str | None:
 
 class DashboardTransport:
     def __init__(self, app: ASGIApp, *, protected_proxy: str, legacy_proxies: str) -> None:
-        self._proxy = _proxy_ip(protected_proxy)
+        self._proxy = (
+            private_ipv4(protected_proxy, "KAIROS_WEB_PROTECTED_PROXY_IP")
+            if protected_proxy
+            else None
+        )
         self._legacy = ProxyHeadersMiddleware(app, trusted_hosts=legacy_proxies)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

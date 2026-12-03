@@ -94,6 +94,7 @@ services:
       KAIROS_VAULT_PASSPHRASE_FILE: /protected-web-secrets/vault-passphrase
       KAIROS_WEB_HTTP_COOKIE_HOST: "none"
       KAIROS_E14B_ORIGIN: "${KAIROS_E14B_ORIGIN:?Informe a origem HTTPS do Service protegido}"
+      KAIROS_E14B_BIND_IP: "${KAIROS_E14B_BIND_IP:?Informe o IPv4 do coordenador na bridge do proxy}"
       KAIROS_WEB_PROTECTED_PROXY_IP: "${KAIROS_WEB_PROTECTED_PROXY_IP:?Informe o IPv4 da bridge do proxy}"
       KAIROS_E14B_PROVIDER: "${KAIROS_E14B_PROVIDER:?Informe o provider do catálogo}"
       KAIROS_E14B_MODEL: "${KAIROS_E14B_MODEL:?Informe o modelo do catálogo}"
@@ -119,8 +120,9 @@ services:
       default: {}
       protected-proxy:
         aliases: [kairos-protected-web.invalid]
+        ipv4_address: "${KAIROS_E14B_BIND_IP:?Informe o IPv4 do coordenador na bridge do proxy}"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8443/api/health"]
+      test: ["CMD", "curl", "-fsS", "http://${KAIROS_E14B_BIND_IP:?Informe o IPv4 do coordenador na bridge do proxy}:8443/api/health"]
       interval: 30s
       start_period: 10s
       start_interval: 1s

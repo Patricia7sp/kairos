@@ -3,6 +3,7 @@ import socket
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from ipaddress import IPv4Address
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ def test_compose_protegido_isola_ledger_canal_catalogo_e_perfis_legados(tmp_path
             "KAIROS_E14B_NETWORK": "fixture",
             "KAIROS_E14B_ORIGIN": "https://fixture.invalid",
             "KAIROS_WEB_PROTECTED_PROXY_IP": "172.30.0.2",
+            "KAIROS_E14B_BIND_IP": "172.30.0.3",
             "KAIROS_E14B_SESSION": "protected_" + "a" * 32,
             "KAIROS_E14B_FILENAME": "notes.txt",
             "KAIROS_E14B_PROVIDER": "openrouter",
@@ -40,6 +42,9 @@ def test_compose_protegido_isola_ledger_canal_catalogo_e_perfis_legados(tmp_path
         assert all(Path(mount["source"]).parent == tmp_path for mount in service["volumes"])
     assert web["user"] != executor["user"]
     assert executor["network_mode"] == "none"
+    assert web["networks"]["protected-proxy"]["ipv4_address"] == "172.30.0.3"
+    assert web["environment"]["KAIROS_E14B_BIND_IP"] == "172.30.0.3"
+    assert web["healthcheck"]["test"][-1] == "http://172.30.0.3:8443/api/health"
     web_mounts = {mount["target"]: mount for mount in web["volumes"]}
     executor_mounts = {mount["target"]: mount for mount in executor["volumes"]}
     assert "/catalog" not in web_mounts and "/catalog" in executor_mounts
@@ -48,6 +53,53 @@ def test_compose_protegido_isola_ledger_canal_catalogo_e_perfis_legados(tmp_path
     assert all(
         table["/protected-inventory"]["read_only"] for table in (web_mounts, executor_mounts)
     )
+
+
+@pytest.fixture
+def preserve_umask():
+    previous = os.umask(0o007)
+    try:
+        yield
+    finally:
+        os.umask(previous)
+
+
+def test_coordenador_escuta_apenas_no_ipv4_da_bridge(monkeypatch, preserve_umask):
+    from kairos_web import protected_deployment
+
+    monkeypatch.setenv("KAIROS_WEB_PROTECTED_PROXY_IP", "172.30.0.2")
+    monkeypatch.setenv("KAIROS_E14B_BIND_IP", "172.30.0.3")
+    dashboard = object()
+    monkeypatch.setattr(protected_deployment, "protected_dashboard", lambda: dashboard)
+    launches = []
+    monkeypatch.setattr(
+        protected_deployment.uvicorn,
+        "run",
+        lambda app, **settings: launches.append((app, settings)),
+    )
+
+    assert protected_deployment.main() == 0
+    assert launches == [(dashboard, {"host": "172.30.0.3", "port": 8443, "proxy_headers": False})]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [None, str(IPv4Address(socket.INADDR_ANY)), "127.0.0.1", "::", "172.30.0.2", "8.8.8.8"],
+)
+def test_coordenador_recusa_bind_invalido_antes_de_iniciar(monkeypatch, preserve_umask, address):
+    from kairos_web import protected_deployment
+
+    monkeypatch.setenv("KAIROS_WEB_PROTECTED_PROXY_IP", "172.30.0.2")
+    if address is None:
+        monkeypatch.delenv("KAIROS_E14B_BIND_IP", raising=False)
+    else:
+        monkeypatch.setenv("KAIROS_E14B_BIND_IP", address)
+
+    def unexpected_launch():
+        pytest.fail("Bind inválido chegou à inicialização do dashboard")
+
+    monkeypatch.setattr(protected_deployment, "protected_dashboard", unexpected_launch)
+    assert protected_deployment.main() == 1
 
 
 def test_peer_incorreto_recusado_antes_de_ler_o_pedido():
@@ -149,3 +201,142 @@ def test_cadastro_e_grant_sao_distintos_e_geracao_antiga_e_recusada(tmp_path):
     assert ledger.catalog(session).generation != original
     with pytest.raises(ChatApprovalDenied):
         ledger.verify_catalog(session, registered, original)
+
+
+@pytest.fixture
+def deployed_catalog(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from test_chat_search_loop import RoundGateway
+    from test_web_protected_chat import FILE, ORIGIN, SESSION, round_for
+
+    from kairos_state.connection import connect, initialize_schema
+    from kairos_state.repositories.chat_approvals import ChatApprovalLedger
+    from kairos_tools.protected_chat_create import ProtectedChatCreate
+    from kairos_web import protected_deployment, server
+
+    class Gateway(RoundGateway):
+        closed = False
+
+        async def aclose(self):
+            self.closed = True
+
+    database = tmp_path / "chat.db"
+    channel = tmp_path / "executor.sock"
+    home = tmp_path / "web-home"
+    home.mkdir()
+    token = "t" * 64
+    token_file = home / "web-token"
+    token_file.write_text(token)
+    token_file.chmod(0o600)
+    monkeypatch.setattr(server, "SESSION_TOKEN", token)
+    monkeypatch.setattr(protected_deployment, "WEB_HOME", home)
+    monkeypatch.setattr(protected_deployment, "DATABASE", database)
+    monkeypatch.setattr(protected_deployment, "CHANNEL", channel)
+    monkeypatch.setattr(protected_deployment, "COORDINATOR_UID", os.getuid())
+    monkeypatch.setattr(protected_deployment, "EXECUTOR_UID", os.getuid())
+    # A composição Docker atesta as montagens. O ensaio abaixo usa o socket e o banco reais.
+    monkeypatch.setattr(protected_deployment, "environment", lambda uid: (SESSION, FILE))
+    proxy = "172.30.0.2"
+    for name, value in {
+        "KAIROS_HOME": str(home),
+        "KAIROS_WEB_HTTP_COOKIE_HOST": "none",
+        "KAIROS_WEB_PROTECTED_PROXY_IP": proxy,
+        "KAIROS_E14B_ORIGIN": ORIGIN,
+        "KAIROS_E14B_PROVIDER": "openrouter",
+        "KAIROS_E14B_MODEL": "test/model",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("KAIROS_WEB_TOKEN", raising=False)
+    monkeypatch.delenv("KAIROS_PROTECTED_WORKSPACE_INVENTORY", raising=False)
+
+    with closing(connect(database)) as connection:
+        initialize_schema(connection)
+    ledger = ChatApprovalLedger(database)
+    ledger.initialize()
+    catalog = tmp_path / "catalog"
+    catalog.mkdir(mode=0o700)
+    writer = ProtectedChatCreate(ledger, b"test catalog key" * 2)
+    target = writer.observe(catalog, FILE)
+    writer.register_catalog(SESSION, target, "Projeto", "Catálogo privado")
+    writer.grant_catalog(SESSION, target, expires_at=time.time() + 120)
+    gateway = Gateway([round_for()])
+    return (
+        protected_deployment.protected_dashboard(gateway=gateway),
+        gateway,
+        channel,
+        writer,
+        target,
+        proxy,
+        token,
+    )
+
+
+@pytest.fixture
+def catalog_server(deployed_catalog):
+    from threading import Event
+
+    from test_web_protected_chat import SESSION
+
+    from kairos_integration.protected_channel import handle_executor_connection
+
+    app, gateway, channel, writer, target, proxy, token = deployed_catalog
+    stopping = Event()
+    with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor(max_workers=1) as pool:
+        listener.bind(str(channel))
+        listener.listen()
+        listener.settimeout(0.1)
+
+        def serve():
+            while not stopping.is_set():
+                try:
+                    connection, _ = listener.accept()
+                except TimeoutError:
+                    continue
+                with connection:
+                    connection.settimeout(2)
+                    handle_executor_connection(connection, os.getuid(), writer, SESSION, target)
+
+        worker = pool.submit(serve)
+        try:
+            yield app, gateway, target.root / target.relative, proxy, token
+        finally:
+            stopping.set()
+            worker.result(timeout=3)
+
+
+def test_coordenador_autentica_e_executa_catalogo_pelo_socket_local(catalog_server):
+    from starlette.testclient import TestClient
+    from test_web_protected_chat import ORIGIN, SESSION, _message, _path, _receive_until
+
+    from kairos_tools.protected_chat_create import TEMPLATE
+    from kairos_web import server
+    from kairos_web.protected_chat import SUBPROTOCOL
+
+    app, gateway, destination, proxy, token = catalog_server
+    with TestClient(app, base_url="http://example.test", client=(proxy, 12000)) as client:
+        assert client.get("/api/health").json() == {"status": "ok"}
+        assert client.get("/").status_code == 403
+        client.headers.update({"Origin": ORIGIN, "X-Forwarded-Proto": "https"})
+        assert client.get("/").status_code == 200
+        assert not client.get("/api/auth/me").json()["authenticated"]
+        response = client.post("/api/auth/login", json={"token": token})
+        assert response.status_code == 200
+        assert "Secure" in response.headers["set-cookie"]
+        client.headers["Cookie"] = f"{server.SESSION_COOKIE}={token}"
+        assert client.get("/api/auth/me").json()["protected_session"] == SESSION
+        assert client.get("/api/runtime/status").status_code == 404
+        with client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws:
+            assert ws.accepted_subprotocol == SUBPROTOCOL
+            _message(ws)
+            approval = _receive_until(ws, "tool_approval_request")[-1]
+            path = _path(approval["approval_id"])
+            assert client.post(path + "/status", json={}).json()["state"] == "pending"
+            assert not destination.exists()
+            assert client.post(path, json={"decision": "allow"}).status_code == 200
+            _receive_until(ws, "turn_end")
+            assert client.post(path + "/status", json={}).json()["state"] == "succeeded"
+            assert destination.read_bytes() == TEMPLATE
+        assert client.post("/api/auth/logout").status_code == 200
+    assert gateway.closed
+    assert len(gateway.requests) == 1
