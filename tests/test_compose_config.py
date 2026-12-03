@@ -251,6 +251,29 @@ def test_proxy_https_tem_identidade_propria_e_alcanca_apenas_a_web_na_bridge_com
     assert "kairos-web.invalid" in attachment["aliases"]
 
 
+def test_proxy_protegido_reserva_ipv4_na_bridge_interna():
+    flags = ("-f", "compose.https-proxy.yaml", "-f", "compose.https-proxy-protected.yaml")
+    result = subprocess.run(
+        ["docker", "compose", *flags, "config"],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "KAIROS_WEB_PROTECTED_PROXY_IP": "172.30.30.2",
+            "KAIROS_WEB_PROTECTED_PROXY_SUBNET": "172.30.30.0/24",
+        },
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    config = yaml.safe_load(result.stdout)
+    proxy_networks = config["services"]["proxy"]["networks"]
+    assert proxy_networks["backend"]["ipv4_address"] == "172.30.30.2"
+    assert "egress" in proxy_networks
+    backend = config["networks"]["backend"]
+    assert backend["internal"] is True
+    assert backend["ipam"]["config"] == [{"subnet": "172.30.30.0/24"}]
+
+
 def test_config_semeada_desabilita_runtime_com_codex_pinned():
     config = yaml.safe_load((ROOT / "docker/config.default.yaml").read_text(encoding="utf-8"))
 
