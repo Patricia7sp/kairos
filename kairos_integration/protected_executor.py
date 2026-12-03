@@ -11,6 +11,8 @@ import sqlite3
 import stat
 from contextlib import closing
 
+from kairos_filesystem.contract import FilesystemError
+from kairos_filesystem.lock import filesystem_lock
 from kairos_integration.protected_channel import handle_executor_connection
 from kairos_integration.protected_deployment import (
     CATALOG,
@@ -80,8 +82,39 @@ def _initialize(session: str, ledger: ChatApprovalLedger):
     ledger.reconcile()
 
 
+def _remove_stale_socket() -> None:
+    try:
+        observed = CHANNEL.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(observed.st_mode) or (observed.st_uid, observed.st_gid) != (
+        EXECUTOR_UID,
+        PROTECTED_GID,
+    ):
+        raise PermissionError("Socket existente sem autoridade do executor.")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(str(CHANNEL))
+        except ConnectionRefusedError:
+            if not os.path.samestat(observed, CHANNEL.lstat()):
+                raise PermissionError(
+                    "Socket do executor substituído durante a verificação."
+                ) from None
+            CHANNEL.unlink()
+        else:
+            raise BlockingIOError("Canal do executor já ativo.")
+
+
 def _serve(writer: ProtectedChatCreate, session: str, target: CreateTarget) -> None:
     _directory(CHANNEL.parent, 0o2750)
+    with filesystem_lock(CHANNEL.parent, "executor.lock", timeout=0):
+        _remove_stale_socket()
+        _initialize(session, writer.ledger)
+        _listen(writer, session, target)
+
+
+def _listen(writer: ProtectedChatCreate, session: str, target: CreateTarget) -> None:
     stopping = False
 
     def stop(*_):
@@ -92,6 +125,7 @@ def _serve(writer: ProtectedChatCreate, session: str, target: CreateTarget) -> N
     signal.signal(signal.SIGINT, stop)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(CHANNEL))
+        observed = CHANNEL.lstat()
         try:
             CHANNEL.chmod(0o660)
             listener.listen(8)
@@ -113,7 +147,8 @@ def _serve(writer: ProtectedChatCreate, session: str, target: CreateTarget) -> N
                             "protected_executor_transport_error type=%s", type(exc).__name__
                         )
         finally:
-            CHANNEL.unlink()
+            if os.path.samestat(observed, CHANNEL.lstat()):
+                CHANNEL.unlink()
 
 
 def main() -> int:
@@ -145,9 +180,8 @@ def main() -> int:
         elif args.command == "grant":
             writer.grant_catalog(session, target, expires_at=args.expires_at)
         else:
-            _initialize(session, ledger)
             _serve(writer, session, target)
-    except (OSError, ValueError, sqlite3.Error) as exc:
+    except (FilesystemError, OSError, ValueError, sqlite3.Error) as exc:
         logger.error("protected_executor_unavailable type=%s", type(exc).__name__)
         return 1
     return 0

@@ -368,7 +368,7 @@ abaixo já existentes, sem links simbólicos.
 | Diretório | Dono, grupo e modo | Conteúdo |
 | --- | --- | --- |
 | `catalog` | `12001:12003`, `0700` | Diretório exclusivo de escrita do executor. |
-| `channel` | `12001:12003`, `2750` | Socket privado criado pelo executor. |
+| `channel` | `12001:12003`, `2750` | Socket privado e lock de exclusão administrados pelo executor. |
 | `state` | `12001:12003`, `2770` | SQLite em WAL, compartilhado com o coordenador. |
 | `inventory` | Administração, `0755` | `workspaces.json` modo `0444`, com dispositivo e inode de `/catalog`. |
 | `key` | `12001:12003`, `0700` | Arquivo `key` de 32 bytes aleatórios, modo `0400`. Preserve-o na recuperação do mesmo deployment. |
@@ -381,6 +381,8 @@ hexadecimais minúsculos e `KAIROS_E14B_FILENAME` para o nome simples no
 catálogo. Configure `KAIROS_E14B_PROVIDER` e `KAIROS_E14B_MODEL` com um
 modelo habilitado para ferramentas e credenciais próprias da instância.
 O acesso de saída do coordenador atende ao provider. O executor roda sem rede.
+No reinício, o executor obtém o lock e verifica que não há listener antigo
+antes de substituir um socket residual e revogar a concessão anterior.
 
 Provisione a bridge externa do backend com uma sub-rede IPv4 privada.
 Reserve dois endereços distintos nela e passe o do proxy em

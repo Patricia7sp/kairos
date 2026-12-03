@@ -71,7 +71,18 @@ services:
         bind:
           create_host_path: false
     healthcheck:
-      test: ["CMD", "/opt/kairos/.venv/bin/python", "-I", "-B", "-c", "from pathlib import Path; raise SystemExit(not Path('/protected-channel/executor.sock').is_socket())"]
+      test:
+        - CMD
+        - /opt/kairos/.venv/bin/python
+        - "-I"
+        - "-B"
+        - "-c"
+        - |
+          from socket import AF_UNIX, socket
+          with socket(AF_UNIX) as peer:
+              peer.settimeout(1)
+              peer.connect("/protected-channel/executor.sock")
+              raise SystemExit(not peer.recv(1))
       interval: 30s
       start_period: 10s
       start_interval: 1s

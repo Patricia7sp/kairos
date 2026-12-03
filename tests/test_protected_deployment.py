@@ -340,3 +340,125 @@ def test_coordenador_autentica_e_executa_catalogo_pelo_socket_local(catalog_serv
         assert client.post("/api/auth/logout").status_code == 200
     assert gateway.closed
     assert len(gateway.requests) == 1
+
+
+@pytest.fixture
+def restartable_executor(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from kairos_integration import protected_executor
+    from kairos_integration.protected_channel import CatalogDestination, SocketProtectedWriter
+    from kairos_state.connection import connect, initialize_schema
+    from kairos_state.repositories.chat_approvals import ChatApprovalLedger
+    from kairos_tools.protected_chat_create import ProtectedChatCreate
+
+    session = "protected_" + "a" * 32
+    channel = tmp_path / "ch"
+    channel.mkdir()
+    channel.chmod(0o2750)
+    state = tmp_path / "state"
+    state.mkdir()
+    state.chmod(0o2770)
+    database = state / "chat.db"
+    database.touch()
+    database.chmod(0o660)
+    endpoint = channel / "executor.sock"
+    for name, value in {
+        "EXECUTOR_UID": os.getuid(),
+        "COORDINATOR_UID": os.getuid(),
+        "PROTECTED_GID": os.getgid(),
+        "CHANNEL": endpoint,
+        "DATABASE": database,
+    }.items():
+        monkeypatch.setattr(protected_executor, name, value)
+    monkeypatch.delenv("KAIROS_PROTECTED_WORKSPACE_INVENTORY", raising=False)
+    catalog = tmp_path / "catalog"
+    catalog.mkdir(mode=0o700)
+    with closing(connect(database)) as db:
+        initialize_schema(db)
+    ledger = ChatApprovalLedger(database)
+    ledger.initialize()
+    writer = ProtectedChatCreate(ledger, b"testing executor channel key" * 2)
+    target = writer.observe(catalog, "note.txt")
+    writer.register_catalog(session, target, "Projeto", "Catálogo")
+    remote = SocketProtectedWriter(
+        endpoint,
+        os.getuid(),
+        ledger,
+        CatalogDestination(target.relative, ledger.catalog(session).generation),
+    )
+    return protected_executor._serve, writer, session, target, remote, endpoint
+
+
+def test_executor_recupera_socket_apos_sigkill_sem_substituir_listener_vivo(restartable_executor):
+    from multiprocessing import get_context
+
+    from kairos_state.repositories.chat_approvals import ChatApprovalDenied
+
+    serve, writer, session, target, remote, endpoint = restartable_executor
+    ledger = writer.ledger
+    context = get_context("fork")
+    processes = []
+
+    def start():
+        process = context.Process(target=serve, args=(writer, session, target))
+        process.start()
+        processes.append(process)
+        return process
+
+    def wait_ready(process):
+        deadline = time.monotonic() + 5
+        while not remote.ready():
+            assert process.is_alive(), "O executor encerrou antes de reabrir o socket"
+            assert time.monotonic() < deadline, "O executor não ficou disponível no socket"
+            time.sleep(0.05)
+
+    try:
+        first = start()
+        wait_ready(first)
+        writer.grant_catalog(session, target, expires_at=time.time() + 120)
+        live_generation = ledger.scope_generation(session)
+        duplicate = start()
+        duplicate.join(3)
+        assert duplicate.exitcode == 1
+        assert remote.ready()
+        assert ledger.scope_generation(session) == live_generation
+
+        first.kill()
+        first.join(3)
+        assert first.exitcode == -9 and endpoint.is_socket()
+        replacement = start()
+        wait_ready(replacement)
+        with pytest.raises(ChatApprovalDenied):
+            ledger.scope_generation(session)
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(4)
+            if process.is_alive():
+                process.kill()
+                process.join(2)
+    assert replacement.exitcode == 0
+    assert not endpoint.exists()
+
+
+def test_executor_preserva_listener_legado_que_nao_usa_o_lock(restartable_executor):
+    serve, writer, session, target, _, endpoint = restartable_executor
+    writer.grant_catalog(session, target, expires_at=time.time() + 120)
+    generation = writer.ledger.scope_generation(session)
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(endpoint))
+        listener.listen()
+        with pytest.raises(BlockingIOError):
+            serve(writer, session, target)
+        assert endpoint.is_socket()
+        assert writer.ledger.scope_generation(session) == generation
+
+
+def test_executor_preserva_entrada_inesperada_no_lugar_do_socket(restartable_executor):
+    serve, writer, session, target, _, endpoint = restartable_executor
+    endpoint.write_text("controle")
+    with pytest.raises(PermissionError):
+        serve(writer, session, target)
+    assert endpoint.read_text() == "controle"
