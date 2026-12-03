@@ -329,6 +329,108 @@ com a mesma solicitação vinda de um peer distinto. Submeta as recusas sempre
 com dados de teste. Para retirar a delegação antes de mudar a rede, esvazie
 a variável no ambiente da stack e reaplique a configuração do dashboard.
 
+### Inventário de bloqueio de workspaces protegidos
+
+Em uma composição isolada para a E1.4b, a administração entrega o mesmo
+inventário ao executor e aos processos que usam o workspace legado. Configure
+`KAIROS_PROTECTED_WORKSPACE_INVENTORY` com o caminho absoluto do JSON, em um
+mount somente leitura. O arquivo regular deve ter um único link e ser
+gravável apenas pela administração na origem. A ausência ou invalidade do
+arquivo, com a variável definida, recusa as operações que dependem do
+inventário.
+
+```json
+{"version":1,"directories":[{"path":"/catalog","device":42,"inode":1001}]}
+```
+
+Registre o caminho absoluto canônico e os valores de dispositivo e inode
+observados pelo executor para cada raiz e cada diretório intermediário até
+o pai autorizado a receber o arquivo. Confira as identidades nas montagens
+do destino. O guard legado recusa esses caminhos e identidades durante a
+abertura por descritor. O executor exige a correspondência entre caminho e
+identidade ao cadastrar, preparar e executar. Sessão, destino e grant continuam
+sujeitos ao repositório protegido.
+
+Antes de mudar raízes, mounts ou o inventário, drene os produtores e encerre
+os processos que usam a revisão anterior. Revogue os vínculos afetados e
+recrie a composição com o inventário atualizado antes de cadastrar os
+destinos. Confira que o executor tem o único mount gravável e que os
+processos legados não alcançam a raiz por outro mount, descritor ou pelo
+daemon Docker. O ensaio de habilitação precisa provar essa barreira sob as
+identidades de todos os escritores do destino. [Critérios de aceite da E1.4b](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#critérios-de-implementação-e-revisão)
+
+### Composição dedicada da E1.4b
+
+`compose.protected-chat.yaml` descreve uma instância separada para um destino
+de catálogo. Use o arquivo sozinho, em host ou VM cujo Docker, filesystem e
+credenciais administrativas estejam fora do alcance do runtime legado. O
+administrador de workers do runtime mediado tem acesso ao daemon legado.
+Uma segunda stack nesse daemon serve para ensaios de processo com dados
+sintéticos. O isolamento para habilitação depende do destino separado.
+
+Provisione `KAIROS_E14B_DIRECTORY` fora de mounts legados, em filesystem
+local. Restrinja a pasta-base à administração. Os binds exigem os diretórios
+abaixo já existentes, sem links simbólicos.
+
+| Diretório | Dono, grupo e modo | Conteúdo |
+| --- | --- | --- |
+| `catalog` | `12001:12003`, `0700` | Diretório exclusivo de escrita do executor. |
+| `channel` | `12001:12003`, `2750` | Socket privado e lock de exclusão administrados pelo executor. |
+| `state` | `12001:12003`, `2770` | SQLite em WAL, compartilhado com o coordenador. |
+| `inventory` | Administração, `0755` | `workspaces.json` modo `0444`, com dispositivo e inode de `/catalog`. |
+| `key` | `12001:12003`, `0700` | Arquivo `key` de 32 bytes aleatórios, modo `0400`. Preserve-o na recuperação do mesmo deployment. |
+| `home` | `12002:12003`, `0700` | `web-token` aleatório, modo `0600`, e configuração privada do provider. |
+| `web-secrets` | `12002:12003`, `0700` | `vault-passphrase` modo `0600` para o cofre do coordenador. |
+
+Selecione a imagem local da revisão aprovada com `KAIROS_E14B_IMAGE`. Use
+`KAIROS_E14B_SESSION` para a sessão `protected_` seguida de 32 dígitos
+hexadecimais minúsculos e `KAIROS_E14B_FILENAME` para o nome simples no
+catálogo. Configure `KAIROS_E14B_PROVIDER` e `KAIROS_E14B_MODEL` com um
+modelo habilitado para ferramentas e credenciais próprias da instância.
+O acesso de saída do coordenador atende ao provider. O executor roda sem rede.
+No reinício, o executor obtém o lock e verifica que não há listener antigo
+antes de substituir um socket residual e revogar a concessão anterior.
+
+Provisione a bridge externa do backend com uma sub-rede IPv4 privada.
+Reserve dois endereços distintos nela e passe o do proxy em
+`KAIROS_WEB_PROTECTED_PROXY_IP` e o do coordenador em `KAIROS_E14B_BIND_IP`.
+Forneça `KAIROS_E14B_NETWORK` e `KAIROS_E14B_ORIGIN`. O coordenador e seu
+healthcheck usam apenas o endereço reservado na bridge. O Service privado
+encaminha para `http://kairos-protected-web.invalid:8443`. Depois do login, a SPA abre a
+sessão protegida informada pelo coordenador. O dashboard serve a SPA, a
+autenticação, o WSS protegido e a consulta e decisão de pedidos.
+
+No primeiro provisionamento, suba apenas `protected-executor` e execute o
+cadastro no namespace dele. O comando cria e vincula a sessão ao catálogo
+atestado no SQLite com os rótulos usados no pedido. A inicialização apenas
+prepara o SQLite e desativa concessões anteriores da sessão configurada.
+Suba `protected-web` depois do cadastro para que ele fixe a geração do catálogo.
+
+```sh
+docker compose -f compose.protected-chat.yaml up -d --wait protected-executor
+docker compose -f compose.protected-chat.yaml exec -T protected-executor \
+  /opt/kairos/.venv/bin/python -I -B -m kairos_integration.protected_executor \
+  register --project "Projeto" --label "Catálogo"
+docker compose -f compose.protected-chat.yaml up -d --wait protected-web
+```
+
+Para conceder acesso após o aceite, execute o comando administrativo separado.
+Defina `KAIROS_E14B_EXPIRES_AT` com o prazo UTC em segundos Unix.
+
+```sh
+docker compose -f compose.protected-chat.yaml exec -T protected-executor \
+  /opt/kairos/.venv/bin/python -I -B -m kairos_integration.protected_executor \
+  grant --expires-at "${KAIROS_E14B_EXPIRES_AT:?Informe o prazo em segundos Unix}"
+```
+
+Use `revoke` no lugar dos argumentos de `grant` para retirar a concessão.
+Use `retire` para retirar o cadastro e invalidar sua geração. Depois de um
+novo cadastro, reinicie o coordenador para carregar a geração atual. Drene
+o WSS e pare os dois serviços antes de alterar mounts ou restaurar o banco.
+A troca de mount exige nova atestação e nova concessão. Na restauração,
+aplique o procedimento offline do ledger e suba com o escopo desativado.
+[Preparação offline de uma cópia SQLite](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#preparação-offline-de-uma-cópia-sqlite)
+
 ## Estado verificado (2026-09-20)
 
 - A stack `kairos` é recurso registrado (server `hermesserver`, repo

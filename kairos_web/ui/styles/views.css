@@ -407,3 +407,5 @@
 
 /* Os controles de agenda inativos devem ficar fora do layout e da navegação. */
 [data-timing][hidden], [data-job-history][hidden] { display: none; }
+.k-chat--protected { grid-template-columns: minmax(0, 1fr); }
+.k-chat--protected [hidden] { display: none; }

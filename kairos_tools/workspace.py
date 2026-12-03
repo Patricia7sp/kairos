@@ -10,9 +10,15 @@ import errno
 import os
 import stat as stat_module
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+
+from kairos_filesystem.protected_workspaces import (
+    INVENTORY_ENV,
+    ProtectedWorkspaceInventory,
+    load_protected_inventory,
+)
 
 
 class WorkspaceDenied(PermissionError):
@@ -29,14 +35,12 @@ _DIRECTORY = (
     | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_CLOEXEC", 0)
 )
-_WORKSPACE_TOOLS = frozenset(
+_WORKSPACE_WRITERS = frozenset({"write_file", "edit_file", "patch"})
+_WORKSPACE_TOOLS = _WORKSPACE_WRITERS | frozenset(
     {
         "read_file",
-        "write_file",
-        "edit_file",
         "list_dir",
         "search_files",
-        "patch",
         "web_search",
         "web_extract",
     }
@@ -44,25 +48,43 @@ _WORKSPACE_TOOLS = frozenset(
 
 
 class Workspace:
-    def __init__(self, root: str | Path) -> None:
+    def __init__(
+        self, root: str | Path, *, inventory: ProtectedWorkspaceInventory | None = None
+    ) -> None:
         if not all(hasattr(os, name) for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_CLOEXEC")):
             raise WorkspaceDenied()
         if os.open not in os.supports_dir_fd or os.listdir not in os.supports_fd:
             raise WorkspaceDenied()
         self._lock = threading.Lock()
+        self._inventory = inventory if inventory is not None else load_protected_inventory()
         self.root = Path(os.path.normpath(Path(root).expanduser()))
         if not self.root.is_absolute():
             raise WorkspaceDenied()
-        descriptor = os.open("/", _DIRECTORY)
+        self._check_path(self.root)
+        descriptor = self._open_directory("/")
         try:
             for component in self.root.parts[1:]:
-                child = os.open(component, _DIRECTORY, dir_fd=descriptor)
+                child = self._open_directory(component, parent=descriptor)
                 os.close(descriptor)
                 descriptor = child
         except BaseException:
             os.close(descriptor)
             raise
         self.fd = descriptor
+
+    def _check_path(self, path: Path) -> None:
+        if self._inventory is not None and self._inventory.blocks_path(path):
+            raise WorkspaceDenied()
+
+    def _open_directory(self, name: str, *, parent: int | None = None) -> int:
+        fd = os.open(name, _DIRECTORY, dir_fd=parent)
+        try:
+            if self._inventory is not None and self._inventory.blocks_directory(fd):
+                raise WorkspaceDenied()
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
 
     def close(self) -> None:
         with self._lock:
@@ -77,6 +99,7 @@ class Workspace:
         normalized = Path(os.path.normpath(requested))
         if not normalized.is_relative_to(self.root):
             raise WorkspaceDenied()
+        self._check_path(normalized)
         return normalized
 
     @contextmanager
@@ -94,7 +117,7 @@ class Workspace:
                     except FileExistsError:
                         pass
                 try:
-                    child = os.open(component, _DIRECTORY, dir_fd=descriptor)
+                    child = self._open_directory(component, parent=descriptor)
                 except (NotADirectoryError, PermissionError):
                     raise WorkspaceDenied() from None
                 os.close(descriptor)
@@ -104,8 +127,15 @@ class Workspace:
             os.close(descriptor)
 
     @contextmanager
-    def open(self, value: str | Path, *, directory: bool = False, write: bool = False):
-        with self.parent(value, create=write) as (parent, name):
+    def open(
+        self,
+        value: str | Path,
+        *,
+        directory: bool = False,
+        write: bool = False,
+        create_parents: bool = True,
+    ):
+        with self.parent(value, create=write and create_parents) as (parent, name):
             flags = _DIRECTORY if directory else os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
             if not directory:
                 flags |= os.O_WRONLY | os.O_CREAT if write else os.O_RDONLY
@@ -117,6 +147,12 @@ class Workspace:
                 raise
             try:
                 observed = os.fstat(descriptor)
+                if (
+                    directory
+                    and self._inventory is not None
+                    and self._inventory.blocks_stat(observed)
+                ):
+                    raise WorkspaceDenied()
                 if not directory and (
                     not stat_module.S_ISREG(observed.st_mode) or observed.st_nlink != 1
                 ):
@@ -124,6 +160,21 @@ class Workspace:
                 yield descriptor
             finally:
                 os.close(descriptor)
+
+    def stat(self, value: str | Path) -> os.stat_result:
+        with self.parent(value) as (parent, name):
+            observed = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if stat_module.S_ISLNK(observed.st_mode) or (
+                stat_module.S_ISREG(observed.st_mode) and observed.st_nlink != 1
+            ):
+                raise WorkspaceDenied()
+            if (
+                self._inventory is not None
+                and stat_module.S_ISDIR(observed.st_mode)
+                and self._inventory.blocks_stat(observed)
+            ):
+                raise WorkspaceDenied()
+            return observed
 
 
 @contextmanager
@@ -152,7 +203,7 @@ def tool_allowed(name: str, *, override: bool = False) -> bool:
 
         return not override and skill_catalog_available()
     if not restricted():
-        return True
+        return not (override and name in _WORKSPACE_WRITERS and INVENTORY_ENV in os.environ)
     return not override and name in _WORKSPACE_TOOLS
 
 
@@ -161,39 +212,51 @@ def file_path(value: str | Path) -> Path:
     return workspace.path(value) if workspace else Path(value).expanduser()
 
 
-def read_text(value: str | Path, *, encoding="utf-8", errors="strict") -> str:
+@contextmanager
+def _path_workspace(value: str | Path):
     workspace = _active.get()
-    if workspace is None:
-        return Path(value).read_text(encoding=encoding, errors=errors)
-    with (
-        workspace.open(value) as descriptor,
-        os.fdopen(os.dup(descriptor), encoding=encoding, errors=errors) as stream,
-    ):
-        return stream.read()
-
-
-def write_text(value: str | Path, content: str, *, encoding="utf-8") -> None:
-    workspace = _active.get()
-    if workspace is None:
-        Path(value).write_text(content, encoding=encoding)
+    if workspace is not None:
+        yield workspace, value
         return
-    with workspace.open(value, write=True) as descriptor:
-        os.ftruncate(descriptor, 0)
-        with os.fdopen(os.dup(descriptor), "w", encoding=encoding) as stream:
-            stream.write(content)
+    inventory = load_protected_inventory()
+    if inventory is None:
+        yield None, Path(value)
+        return
+    with closing(Workspace("/", inventory=inventory)) as anchor:
+        yield anchor, Path(value).expanduser().absolute()
+
+
+def read_text(value: str | Path, *, encoding="utf-8", errors="strict") -> str:
+    with _path_workspace(value) as (workspace, path):
+        if workspace is None:
+            return path.read_text(encoding=encoding, errors=errors)
+        with (
+            workspace.open(path) as descriptor,
+            os.fdopen(os.dup(descriptor), encoding=encoding, errors=errors) as stream,
+        ):
+            return stream.read()
+
+
+def write_text(value: str | Path, content: str, *, encoding="utf-8", create_parents=False) -> None:
+    with _path_workspace(value) as (workspace, path):
+        if workspace is None:
+            if create_parents:
+                path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding=encoding)
+            return
+        with workspace.open(
+            path, write=True, create_parents=create_parents or restricted()
+        ) as descriptor:
+            os.ftruncate(descriptor, 0)
+            with os.fdopen(os.dup(descriptor), "w", encoding=encoding) as stream:
+                stream.write(content)
 
 
 def file_stat(value: str | Path):
-    workspace = _active.get()
-    if workspace is None:
-        return Path(value).stat()
-    with workspace.parent(value) as (parent, name):
-        observed = os.stat(name, dir_fd=parent, follow_symlinks=False)
-        if stat_module.S_ISLNK(observed.st_mode) or (
-            stat_module.S_ISREG(observed.st_mode) and observed.st_nlink != 1
-        ):
-            raise WorkspaceDenied()
-        return observed
+    with _path_workspace(value) as (workspace, path):
+        if workspace is None:
+            return path.stat()
+        return workspace.stat(path)
 
 
 def is_file(value: str | Path) -> bool:
@@ -219,16 +282,16 @@ def exists(value: str | Path) -> bool:
 
 
 def entries(value: str | Path) -> list[Path]:
-    workspace = _active.get()
-    if workspace is None:
-        return list(Path(value).iterdir())
-    path = workspace.path(value)
-    with workspace.open(value, directory=True) as descriptor:
-        return [path / name for name in os.listdir(descriptor)]
+    with _path_workspace(value) as (workspace, path):
+        if workspace is None:
+            return list(path.iterdir())
+        normalized = workspace.path(path)
+        with workspace.open(path, directory=True) as descriptor:
+            return [normalized / name for name in os.listdir(descriptor)]
 
 
 def validate_file(value: str | Path) -> None:
-    workspace = _active.get()
-    if workspace is not None:
-        with workspace.open(value):
-            pass
+    with _path_workspace(value) as (workspace, path):
+        if workspace is not None:
+            with workspace.open(path):
+                pass

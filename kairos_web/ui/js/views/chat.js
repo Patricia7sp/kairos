@@ -150,20 +150,22 @@ const sessionsNavMarkup = (sessions) => `${sessions.map((session) => session.exe
 ).join("") || "<p>Nenhuma conversa ainda.</p>"}`;
 
 export function chatShellMarkup({
-  providers = [], sessions = [], models = [], selection = {}, connected = false,
+  providers = [], sessions = [], models = [], selection = {}, connected = false, protectedMode = false,
 }) {
   const selected = models.find((model) =>
     model.provider === selection.provider && model.id === selection.model);
   const provider = selectedProvider(providers, selection);
-  const disabled = provider?.configured !== true || !connected;
-  return `<div class="k-chat" data-chat>
-    <aside class="k-chat__sessions" aria-label="Conversas">
+  const disabled = !connected || (!protectedMode && provider?.configured !== true);
+  return `<div class="k-chat${protectedMode ? " k-chat--protected" : ""}" data-chat>
+    <aside class="k-chat__sessions" aria-label="Conversas"${protectedMode ? " hidden" : ""}>
       <button class="k-btn k-btn--primary" type="button" data-new-chat>Nova conversa</button>
       <nav data-session-list>${sessionsNavMarkup(sessions)}</nav>
     </aside>
     <section class="k-chat__conversation" aria-label="Conversa">
       <div class="k-chat__messages" data-chat-messages aria-live="polite"></div>
-      <div class="k-chat__blocked" role="status" data-chat-readiness>${provider?.configured === true
+      <div class="k-chat__blocked" role="status" data-chat-readiness>${protectedMode
+        ? "O servidor define o modelo desta conversa."
+        : provider?.configured === true
         ? "Aguardando conexão do Chat."
         : `O provider ${esc(selection.provider || "selecionado")} não está configurado.
           <a href="#/provedores">Configurar um provedor</a>`}</div>
@@ -172,7 +174,7 @@ export function chatShellMarkup({
         <textarea ${disabled ? "disabled" : ""} id="chat-message" name="content" rows="3"
           placeholder="Escreva uma mensagem"></textarea>
         <button class="k-btn k-btn--primary" ${disabled ? "disabled" : ""} type="submit">Enviar</button>
-        <div class="k-chat__search">
+        <div class="k-chat__search"${protectedMode ? " hidden" : ""}>
           <label><input type="checkbox" name="web_search" ${disabled ? "disabled" : ""}
             aria-describedby="chat-search-notice"> Buscar na web</label>
           <small id="chat-search-notice">A consulta será enviada a um buscador externo.
@@ -181,7 +183,7 @@ export function chatShellMarkup({
       </form>
       <p class="k-chat__live" aria-live="polite" data-chat-status></p>
     </section>
-    <aside class="k-chat__context" aria-label="Contexto do modelo">
+    <aside class="k-chat__context" aria-label="Contexto do modelo"${protectedMode ? " hidden" : ""}>
       <h2>Contexto</h2>
       <dl><dt>Provider</dt><dd data-context-provider>${esc(selection.provider || "—")}</dd>
         <dt>Modelo</dt><dd data-context-model>${esc(selected?.name || selection.model || "—")}</dd>
@@ -240,7 +242,8 @@ const approvalMarkup = (tool) => {
     const summary = tool.summary;
     const detail = summary ? `<p><strong>Criar arquivo sem sobrescrever</strong> · ${esc(summary.project)} / ${esc(summary.workspace)} / <code>${esc(summary.destination)}</code></p>
       <p>${esc(summary.template)} · ${summary.bytes} bytes · UTF-8 · expira ${esc(quandoRelogio(summary.expires_at))}</p>
-      <pre class="k-chat-tool__args">${esc(JSON.stringify(summary.content))}</pre>`
+      <pre class="k-chat-tool__args"><code>${esc(summary.content)}</code></pre>
+      ${summary.content.endsWith("\n") ? "<small>Termina com quebra de linha.</small>" : ""}`
       : '<p>Resumo protegido indisponível ou incompatível. Só é possível recusar.</p>';
     return `<div class="k-chat-tool__approval" data-approval-id="${esc(tool.approvalId)}" data-tool="${esc(tool.id)}">${detail}${pending}</div>`;
   }
@@ -342,17 +345,19 @@ export async function chatView(root, _route, { signal } = {}) {
   }
 
   const route = parsedChatRoute();
-  root.innerHTML = `<div class="k-page-head"><h1>Chat</h1><p>Conversas sobre o mesmo serviço usado pelo terminal.</p></div>
+  const protectedMode = isProtectedChat(route.sessionId);
+  root.innerHTML = `<div class="k-page-head"><h1>${protectedMode ? "Chat protegido" : "Chat"}</h1>
+    ${protectedMode ? "" : "<p>Conversas sobre o mesmo serviço usado pelo terminal.</p>"}</div>
     <div data-chat-load><div class="k-skeleton" style="height:60vh"></div></div>`;
   const load = root.querySelector("[data-chat-load]");
-  const [providerPayload, modelPayload, sessionPayload] = await Promise.all([
-    api.provedores(), api.modelos(), api.sessoes({ status: "abertas", limit: 50 }),
-  ]);
+  const [providerPayload, modelPayload, sessionPayload] = protectedMode
+    ? [{}, {}, {}]
+    : await Promise.all([api.provedores(), api.modelos(), api.sessoes({ status: "abertas", limit: 50 })]);
   if (disposed || signal?.aborted) return dispose;
-  let selection = newSelection(route.wantsNew ? route : {}, modelPayload);
+  let selection = protectedMode ? {} : newSelection(route.wantsNew ? route : {}, modelPayload);
   load.innerHTML = chatShellMarkup({
     providers: providerPayload.providers || [], sessions: sessionPayload.sessions || [],
-    models: modelPayload.models || [], selection,
+    models: modelPayload.models || [], selection, protectedMode,
   });
   const chat = load.querySelector("[data-chat]");
   const messages = chat.querySelector("[data-chat-messages]");
@@ -364,8 +369,8 @@ export async function chatView(root, _route, { signal } = {}) {
   let sessionId = route.wantsNew
     ? (route.sessionId || newConversationId())
     : (route.sessionId || firstModelSession?.id || newConversationId());
-  let persisted = !route.wantsNew && Boolean(route.sessionId || firstModelSession);
-  let webSearch = loadSearch(sessionId);
+  let persisted = protectedMode || (!route.wantsNew && Boolean(route.sessionId || firstModelSession));
+  let webSearch = !protectedMode && loadSearch(sessionId);
   const searchControl = form.elements.web_search;
   let turn = initialTurnState();
   let socketConnected = false;
@@ -391,7 +396,7 @@ export async function chatView(root, _route, { signal } = {}) {
   const updateComposer = () => {
     const disabled = !socketConnected || !ready || busy || sessionLoading || blockingLoadError;
     form.elements.content.disabled = disabled;
-    searchControl.disabled = disabled;
+    searchControl.disabled = protectedMode || disabled;
     searchControl.checked = webSearch;
     form.querySelector('button[type="submit"]').disabled = disabled;
     updateNavigation();
@@ -701,7 +706,6 @@ export async function chatView(root, _route, { signal } = {}) {
 
   if (isProtectedChat(sessionId)) {
     ready = true;
-    status.textContent = "Conversa protegida: a seleção do modelo vem do servidor.";
     updateComposer();
   } else if (persisted) {
     await loadSession(sessionId);

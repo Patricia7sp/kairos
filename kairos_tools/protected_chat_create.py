@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from kairos_filesystem.contract import FilesystemError
 from kairos_filesystem.descriptors import check_chain, open_directory, open_fd, same_entry
+from kairos_filesystem.protected_workspaces import load_protected_inventory
 from kairos_filesystem.tree import observed_mount_id
 from kairos_state.repositories.chat_approvals import (
     ChatApprovalDenied,
@@ -61,13 +62,20 @@ def _open_target(root: Path, relative: str):
         raise ChatApprovalDenied()
     with ExitStack() as stack:
         try:
+            inventory = load_protected_inventory()
             current, chain = open_directory(stack, root)
             root_id = _directory_identity(current)
+            location = root
+            if inventory is not None and not inventory.contains(location, root_id[:2]):
+                raise ChatApprovalDenied()
             parent_id = root_id
             for part in path.parts[:-1]:
                 child = open_fd(stack, part, _DIRECTORY, parent=current)
                 parent_id = _directory_identity(child)
                 if parent_id[2] != root_id[2]:
+                    raise ChatApprovalDenied()
+                location /= part
+                if inventory is not None and not inventory.contains(location, parent_id[:2]):
                     raise ChatApprovalDenied()
                 chain.append((current, part, child))
                 current = child
@@ -142,6 +150,35 @@ class ProtectedChatCreate:
 
     def _plan(self, target: CreateTarget) -> bytes:
         return self._digest(b"chat-create-v1", (self._destination(target).hex(), TEMPLATE.hex()))
+
+    def _catalog_destination(self, target: CreateTarget) -> bytes:
+        return self._digest(
+            b"chat-catalog-v1",
+            (str(target.root), target.relative, target.directory[:2], target.parent[:2]),
+        )
+
+    def register_catalog(
+        self, session: str, target: CreateTarget, project: str, label: str
+    ) -> None:
+        self._ledger.register_catalog(
+            session, self._catalog_destination(target), target.relative, project, label
+        )
+
+    def grant_catalog(self, session: str, target: CreateTarget, *, expires_at: float) -> None:
+        self._ledger.grant_catalog(
+            session,
+            self._catalog_destination(target),
+            self._destination(target),
+            expires_at=expires_at,
+        )
+
+    def verify_catalog(self, session: str, target: CreateTarget, generation: str) -> None:
+        self._ledger.verify_catalog(session, self._catalog_destination(target), generation)
+
+    def observe(self, root: Path, relative: str) -> CreateTarget:
+        """Observa o destino no namespace do executor, sem alterar a autoridade."""
+        with _open_target(root, relative) as (target, _, _, _):
+            return target
 
     def register(
         self, session: str, root: Path, relative: str, *, expires_at: float

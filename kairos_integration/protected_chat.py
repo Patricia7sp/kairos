@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import TypeVar
 
 from kairos_integration.chat_tools import _body_arguments
+from kairos_integration.protected_channel import CatalogDestination, SocketProtectedWriter
 from kairos_providers import ProviderModelRef
 from kairos_providers._async_cleanup import run_persistent_cleanup
 from kairos_state.repositories.chat_approvals import ChatApprovalDenied, protected_chat_session
@@ -50,7 +51,7 @@ async def protected_io(operation: Callable[..., T], *args: object) -> T:
 class ProtectedBinding:
     project: str
     workspace: str
-    target: CreateTarget
+    target: CreateTarget | CatalogDestination
     model: ProviderModelRef
 
     def __post_init__(self):
@@ -95,7 +96,11 @@ class ProtectedBinding:
 class ProtectedChatFlow:
     """Montado somente por composição confiável; não lê configuração nem payload de autoridade."""
 
-    def __init__(self, writer: ProtectedChatCreate, bindings: Mapping[str, ProtectedBinding]):
+    def __init__(
+        self,
+        writer: ProtectedChatCreate | SocketProtectedWriter,
+        bindings: Mapping[str, ProtectedBinding],
+    ):
         if not all(valid_session(session) for session in bindings):
             raise ChatApprovalDenied()
         self.writer = writer
