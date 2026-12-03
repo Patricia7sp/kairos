@@ -110,8 +110,8 @@ class WorkerPolicy:
             args.extend(["--tmpfs", f"{path}:{options}"])
         return [*args, self.image_id, "infinity"]
 
-    def validate(self, inspected: dict[str, Any]) -> None:
-        """Attest the local daemon's result before opting out of inner sandbox."""
+    def validate(self, inspected: dict[str, Any], *, require_running: bool = True) -> None:
+        """Confere a configuração e, por padrão, o estado observado do worker ativo."""
 
         def require(condition):
             if not condition:
@@ -119,9 +119,10 @@ class WorkerPolicy:
 
         require(inspected.get("Image") == self.image_id)
         require(inspected.get("Name") == "/" + self.name)
-        expected_apparmor = SANDBOX_APPARMOR if self.sandbox else APPARMOR_PROTOTYPE
-        require(inspected.get("AppArmorProfile") == expected_apparmor)
-        require(inspected.get("State", {}).get("Running") is True)
+        if require_running:
+            expected_apparmor = SANDBOX_APPARMOR if self.sandbox else APPARMOR_PROTOTYPE
+            require(inspected.get("AppArmorProfile") == expected_apparmor)
+            require(inspected.get("State", {}).get("Running") is True)
         require(inspected.get("Mounts") == [])
         config = inspected.get("Config", {})
         for key, expected in {
@@ -187,4 +188,5 @@ class WorkerPolicy:
             "Sysctls",
         ):
             require(not host.get(key))
-        require(set(inspected.get("NetworkSettings", {}).get("Networks", {})) == {"none"})
+        if require_running:
+            require(set(inspected.get("NetworkSettings", {}).get("Networks", {})) == {"none"})

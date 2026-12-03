@@ -8,6 +8,52 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_worker_admin_overlay_move_apenas_o_socket_e_preserva_projetos_do_broker(tmp_path):
+    env = {
+        **os.environ,
+        "KAIROS_WORKER_ADMIN_CHANNEL": str(tmp_path),
+        "KAIROS_WORKER_ADMIN_IMAGE": "sha256:" + "a" * 64,
+        "KAIROS_WORKER_ADMIN_BROKER_IMAGE": "sha256:" + "c" * 64,
+        "KAIROS_WORKER_ADMIN_SCOPE": "b" * 32,
+    }
+    base = ["docker", "compose", "-f", "compose.yaml"]
+    original = subprocess.run(
+        [*base, "--profile", "agent-runtime", "config"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    merged = subprocess.run(
+        [*base, "-f", "compose.worker-admin.yaml", "--profile", "agent-runtime", "config"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    services = yaml.safe_load(merged.stdout)["services"]
+    old_broker = yaml.safe_load(original.stdout)["services"]["runtime-broker"]
+    broker, admin = services["runtime-broker"], services["runtime-worker-admin"]
+    mounts = {entry["target"]: entry for entry in broker["volumes"]}
+    previous = {entry["target"]: entry for entry in old_broker["volumes"]}
+    del previous["/var/run/docker.sock"]
+    assert mounts.pop("/worker-admin")["read_only"]
+    assert mounts == previous
+    assert not broker.get("group_add")
+    assert broker["depends_on"]["runtime-worker-admin"]["condition"] == "service_healthy"
+    assert admin["restart"] == broker["restart"] == "unless-stopped"
+    assert admin["image"] == env["KAIROS_WORKER_ADMIN_BROKER_IMAGE"]
+    assert admin["pull_policy"] == "never"
+    assert admin["network_mode"] == "none"
+    assert admin["user"].split(":")[0] == broker["environment"]["KAIROS_WORKER_ADMIN_UID"]
+    assert {entry["target"] for entry in admin["volumes"]} == {
+        "/worker-admin",
+        "/var/run/docker.sock",
+    }
+
+
 @pytest.mark.parametrize("repository", [None, "/srv/projects/kairos"])
 def test_broker_mounts_real_repository_readonly_without_expanding_web_access(repository):
     env = {**os.environ, "KAIROS_RUNTIME_PROJECT": "/srv/projects/synthetic"}
