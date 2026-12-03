@@ -1,0 +1,96 @@
+# Overlay explícito para o runtime Docker mediado.
+services:
+  runtime-broker:
+    group_add: !reset []
+    environment:
+      KAIROS_WORKER_ADMIN_SOCKET: /worker-admin/worker.sock
+      KAIROS_WORKER_ADMIN_UID: "12004"
+      KAIROS_WORKER_SANDBOX: "${KAIROS_WORKER_SANDBOX:-0}"
+    depends_on:
+      runtime-worker-admin:
+        condition: service_healthy
+    volumes: !override
+      - kairos-data:/opt/data
+      - type: bind
+        source: "${KAIROS_RUNTIME_PROJECT:-/srv/kairos-runtime-project}"
+        target: /projects/current
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${KAIROS_RUNTIME_PROJECT_CATALOG:-${KAIROS_RUNTIME_PROJECT:-/srv/kairos-runtime-project}}"
+        target: /projects/versions
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${KAIROS_RUNTIME_KAIROS_PROJECT:-${KAIROS_RUNTIME_PROJECT:-/srv/kairos-runtime-project}}"
+        target: /projects/kairos
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${KAIROS_WORKER_ADMIN_CHANNEL:?Informe o diretório do canal}"
+        target: /worker-admin
+        read_only: true
+        bind:
+          create_host_path: false
+
+  runtime-worker-admin:
+    profiles: [agent-runtime]
+    image: "${KAIROS_WORKER_ADMIN_BROKER_IMAGE:?Informe o ID imutável da imagem do administrador}"
+    pull_policy: never
+    restart: unless-stopped
+    user: "12004:10000"
+    group_add:
+      - "${KAIROS_DOCKER_GID:-983}"
+    entrypoint: ["/opt/kairos/.venv/bin/python", "-I", "-B", "-m", "kairos_runtime.docker_backend.worker_admin"]
+    command:
+      - --socket
+      - /worker-admin/worker.sock
+      - --broker-uid
+      - "10000"
+      - --image-id
+      - "${KAIROS_WORKER_ADMIN_IMAGE:?Informe o ID imutável da imagem do worker}"
+      - --scope
+      - "${KAIROS_WORKER_ADMIN_SCOPE:?Informe o identificador exclusivo da instância}"
+    environment:
+      KAIROS_WORKER_SANDBOX: "${KAIROS_WORKER_SANDBOX:-0}"
+    network_mode: none
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 288m
+    memswap_limit: 288m
+    cpus: 0.40
+    stop_grace_period: 45s
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+      - /opt/data:ro,nosuid,nodev,noexec,size=1m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: "${KAIROS_WORKER_ADMIN_CHANNEL:?Informe o diretório do canal}"
+        target: /worker-admin
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD
+        - /opt/kairos/.venv/bin/python
+        - "-I"
+        - "-B"
+        - "-c"
+        - "from pathlib import Path; from kairos_runtime.docker_backend.worker_admin import listener_ready; raise SystemExit(not listener_ready(Path('/worker-admin/worker.sock')))"
+      interval: 15s
+      start_period: 30s
+      start_interval: 1s
+      timeout: 12s
+      retries: 2
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"

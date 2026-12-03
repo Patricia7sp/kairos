@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from pathlib import Path
 
@@ -12,10 +13,11 @@ from kairos_providers._async_cleanup import run_persistent_cleanup
 from ..codex_rpc import CodexRpc
 from ..experimental.docker_worker import DockerWorker
 from ..experimental.snapshot import snapshot_project
-from ..experimental.worker_policy import ENVIRONMENT
+from ..experimental.worker_policy import APPARMOR_PROTOTYPE, ENVIRONMENT, SANDBOX_APPARMOR
 from ..supervisor import CodexSupervisor
 from .archives import MAX_ARCHIVE_BYTES, validate_archive
 from .model_relay import BRIDGE_HOST, BRIDGE_PORT, ModelRelay, Transport
+from .worker_stream import WorkerAdminClient
 
 SHUTDOWN_TIMEOUT = 15.0
 EXPORT_TIMEOUT = 30.0
@@ -51,6 +53,40 @@ else:
 """
 
 
+def server_args(model: str) -> list[str]:
+    # Pin the entire provider table, including empty header maps. A restored
+    # worker config cannot substitute host credentials or an upstream route.
+    provider = (
+        '{name="Kairos broker",base_url="http://'
+        + BRIDGE_HOST
+        + ":"
+        + str(BRIDGE_PORT)
+        + '",wire_api="responses",requires_openai_auth=false,supports_websockets=false,'
+        "http_headers={},env_http_headers={},request_max_retries=0,stream_max_retries=0}"
+    )
+    config = [
+        'model_provider="kairos"',
+        f"model={json.dumps(model)}",
+        f"model_providers.kairos={provider}",
+        'web_search="disabled"',
+        "features.image_generation=false",
+        "features.image_generation_tool=false",
+        "features.responses_websockets=false",
+        "features.responses_websockets_v2=false",
+        "features.remote_compaction=false",
+        "features.remote_compaction_v2=false",
+        "features.apps=false",
+        "features.plugins=false",
+        "features.remote_plugin=false",
+        "features.skill_search=false",
+        "features.browser_use=false",
+        "features.computer_use=false",
+        "features.multi_agent=false",
+        "features.tool_suggest=false",
+    ]
+    return [part for setting in config for part in ("-c", setting)]
+
+
 class SessionWorker(DockerWorker):
     def __init__(
         self,
@@ -68,7 +104,8 @@ class SessionWorker(DockerWorker):
         for archive in (workspace_archive, home_archive):
             if archive is not None:
                 validate_archive(archive)
-        super().__init__(project, image=image, writable=writable)
+        self._admin = WorkerAdminClient.from_environment()
+        super().__init__(project, image=image, writable=writable, mediated=self._admin is not None)
         self._workspace_archive = workspace_archive
         self._home_archive = home_archive
         self._transport = transport
@@ -96,37 +133,54 @@ class SessionWorker(DockerWorker):
         return self._relay
 
     def _server_args(self) -> list[str]:
-        # Pin the entire provider table, including empty header maps. A restored
-        # worker config cannot substitute host credentials or an upstream route.
-        provider = (
-            '{name="Kairos broker",base_url="http://'
-            + BRIDGE_HOST
-            + ":"
-            + str(BRIDGE_PORT)
-            + '",wire_api="responses",requires_openai_auth=false,supports_websockets=false,'
-            "http_headers={},env_http_headers={},request_max_retries=0,stream_max_retries=0}"
+        return server_args(self._model)
+
+    @property
+    def _worker_id(self) -> str:
+        return self.name.removeprefix("kairos-worker-")
+
+    async def _spawn_admin(self, operation: str, *, model: str | None = None):
+        assert self._admin is not None
+        return await asyncio.create_subprocess_exec(
+            *self._admin.command(self._worker_id, operation, model=model),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env={"PATH": os.defpath, "LANG": "C.UTF-8"},
         )
-        config = [
-            'model_provider="kairos"',
-            f"model={json.dumps(self._model)}",
-            f"model_providers.kairos={provider}",
-            'web_search="disabled"',
-            "features.image_generation=false",
-            "features.image_generation_tool=false",
-            "features.responses_websockets=false",
-            "features.responses_websockets_v2=false",
-            "features.remote_compaction=false",
-            "features.remote_compaction_v2=false",
-            "features.apps=false",
-            "features.plugins=false",
-            "features.remote_plugin=false",
-            "features.skill_search=false",
-            "features.browser_use=false",
-            "features.computer_use=false",
-            "features.multi_agent=false",
-            "features.tool_suggest=false",
-        ]
-        return [part for setting in config for part in ("-c", setting)]
+
+    async def _run_admin(self, operation: str, *, input_data: bytes | None = None):
+        process = await self._spawn_admin(operation)
+        return await self._collect(process, operation, input_data=input_data)
+
+    async def _prepare(self, archive: bytes):
+        if self._admin is None:
+            await super()._prepare(archive)
+            return
+        await asyncio.to_thread(self._admin.ready, self.image)
+        self._owned = self._creation_uncertain = True
+
+        async def create():
+            result = await asyncio.to_thread(
+                self._admin.control, "create", self._worker_id, writable=self.writable
+            )
+            expected = SANDBOX_APPARMOR if self.sandbox else APPARMOR_PROTOTYPE
+            if result["apparmor"] != expected:
+                raise RuntimeError("AppArmor divergente no administrador.")
+            self._creation_uncertain = False
+
+        outcome = await run_persistent_cleanup(create, task_name="mediated-worker-create")
+        if outcome.error is not None:
+            raise outcome.error
+        if outcome.cancellation is not None:
+            raise outcome.cancellation
+        await self._run_admin("initialize-home")
+        await self._run_admin("import-workspace", input_data=archive)
+
+    async def _spawn_server(self, args: list[str]):
+        if self._admin is not None:
+            return await self._spawn_admin("app-server", model=self._model)
+        return await super()._spawn_server(args)
 
     async def _start(self):
         archive = self._workspace_archive
@@ -134,6 +188,32 @@ class SessionWorker(DockerWorker):
             archive = snapshot_project(self.project)
         await self._prepare(validate_archive(archive))
         if self._home_archive is not None:
+            await self._restore_home()
+        if self._admin is not None:
+            self._bridge = await self._spawn_admin("bridge")
+        else:
+            self._bridge = await self._spawn(
+                "exec",
+                "-i",
+                self.name,
+                "/usr/local/bin/python",
+                "-I",
+                "-u",
+                f"{_TRUSTED_ROOT}/model_bridge.py",
+            )
+        assert self._bridge.stdout is not None and self._bridge.stdin is not None
+        assert self._bridge.stderr is not None
+        self._bridge_stderr = asyncio.create_task(self._discard_stderr(self._bridge.stderr))
+        self._relay = ModelRelay(
+            self._bridge.stdout, self._bridge.stdin, self._transport, self._model
+        )
+        await self._relay.start()
+        await self._start_server(self._server_args(), experimental_api=True)
+
+    async def _restore_home(self):
+        if self._admin is not None:
+            await self._run_admin("restore-home", input_data=self._home_archive)
+        else:
             await self._run(
                 "exec",
                 "-i",
@@ -146,23 +226,6 @@ class SessionWorker(DockerWorker):
                 ENVIRONMENT["CODEX_HOME"],
                 input_data=self._home_archive,
             )
-        self._bridge = await self._spawn(
-            "exec",
-            "-i",
-            self.name,
-            "/usr/local/bin/python",
-            "-I",
-            "-u",
-            f"{_TRUSTED_ROOT}/model_bridge.py",
-        )
-        assert self._bridge.stdout is not None and self._bridge.stdin is not None
-        assert self._bridge.stderr is not None
-        self._bridge_stderr = asyncio.create_task(self._discard_stderr(self._bridge.stderr))
-        self._relay = ModelRelay(
-            self._bridge.stdout, self._bridge.stdin, self._transport, self._model
-        )
-        await self._relay.start()
-        await self._start_server(self._server_args(), experimental_api=True)
 
     async def _stop_server(self):
         if self._rpc is None or self._process is None:
@@ -208,14 +271,22 @@ class SessionWorker(DockerWorker):
         # Detached tool descendants must not write across the two exports. PID1
         # is the attested Docker init; every other pre-existing process is stopped.
         # Fresh exporter execs run trusted Python from the read-only image only.
-        await self._run("exec", self.name, "/usr/local/bin/python", "-I", "-c", _QUIESCE)
+        if self._admin is not None:
+            await self._run_admin("quiesce")
+        else:
+            await self._run("exec", self.name, "/usr/local/bin/python", "-I", "-c", _QUIESCE)
 
     async def _export(self, path: str) -> bytes:
         if path not in {"/workspace", ENVIRONMENT["CODEX_HOME"]}:
             raise ValueError("invalid export root")
-        process = await self._spawn(
-            "exec", self.name, "/usr/local/bin/python", "-I", "-u", "-c", _EXPORT, path
-        )
+        if self._admin is not None:
+            process = await self._spawn_admin(
+                "export-workspace" if path == "/workspace" else "export-home"
+            )
+        else:
+            process = await self._spawn(
+                "exec", self.name, "/usr/local/bin/python", "-I", "-u", "-c", _EXPORT, path
+            )
         assert process.stdout is not None and process.stderr is not None
         stderr = asyncio.create_task(self._discard_stderr(process.stderr))
         try:
@@ -239,6 +310,13 @@ class SessionWorker(DockerWorker):
         finally:
             stderr.cancel()
             await asyncio.gather(stderr, return_exceptions=True)
+
+    async def _remove(self):
+        if self._admin is None:
+            await super()._remove()
+            return
+        await asyncio.to_thread(self._admin.control, "remove", self._worker_id)
+        self._owned = self._creation_uncertain = False
 
     async def _cleanup(self):
         errors = []
@@ -279,6 +357,12 @@ async def remove_recorded_worker(name: str, *, confirmed: bool = False) -> None:
         or type(confirmed) is not bool
     ):
         raise ValueError("invalid recorded worker name")
+    administrator = WorkerAdminClient.from_environment()
+    if administrator is not None:
+        await asyncio.to_thread(
+            administrator.control, "remove", name.removeprefix("kairos-worker-")
+        )
+        return
     worker = DockerWorker(Path("/"), image="recovery-unused")
     worker.name = name
     worker._owned = True

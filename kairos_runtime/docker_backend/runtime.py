@@ -120,6 +120,9 @@ class DockerSessionRuntime:
     ):
         if type(max_workers) is not int or max_workers < 1:
             raise ValueError("max_workers must be positive")
+        from .worker_stream import WorkerAdminClient
+
+        self._administrator = WorkerAdminClient.from_environment()
         self.registry = registry
         self.image = image
         self.transport = transport
@@ -130,7 +133,7 @@ class DockerSessionRuntime:
         self._recovered = False
         self._blocked = False
         self._closed = False
-        self._slots = asyncio.Semaphore(max_workers)
+        self._slots = asyncio.Semaphore(1 if self._administrator is not None else max_workers)
         self._entries: dict[str, _Entry] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._opening: set[asyncio.Task] = set()
@@ -174,6 +177,23 @@ class DockerSessionRuntime:
             raise _unavailable()
         self._recovered = False
         try:
+            if self._administrator is not None:
+                from .worker_admin import WorkerAdminNotReady
+
+                # No boot do daemon, o Compose não ordena os reinícios automáticos.
+                async with asyncio.timeout(30):
+                    while True:
+                        try:
+                            await asyncio.to_thread(self._administrator.ready, self.image)
+                        except (
+                            FileNotFoundError,
+                            ConnectionError,
+                            TimeoutError,
+                            WorkerAdminNotReady,
+                        ):
+                            await asyncio.sleep(0.25)
+                        else:
+                            break
             if self._remover is None:
                 from .worker import remove_recorded_worker
 
