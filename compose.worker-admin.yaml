@@ -85,9 +85,9 @@ services:
         - "-c"
         - "from pathlib import Path; from kairos_runtime.docker_backend.worker_admin import listener_ready; raise SystemExit(not listener_ready(Path('/worker-admin/worker.sock')))"
       interval: 15s
-      start_period: 10s
+      start_period: 30s
       start_interval: 1s
-      timeout: 3s
+      timeout: 12s
       retries: 2
     logging:
       driver: json-file
