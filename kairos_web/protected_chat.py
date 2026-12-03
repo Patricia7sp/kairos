@@ -16,6 +16,7 @@ from kairos_integration.protected_chat import ProtectedChatFlow, protected_io, v
 from kairos_providers._async_cleanup import run_persistent_cleanup
 from kairos_state.repositories.chat_approvals import ChatApprovalDecided, ChatApprovalDenied
 from kairos_web.chat_transport import interaction_envelope_from_json, interaction_event_to_json
+from kairos_web.dashboard_transport import protected_scheme
 
 SUBPROTOCOL = "kairos.chat.v1.protected"
 _ROUTE = re.compile(r"/api/chat/sessions/(protected_[^/]*)/tool-approvals/([^/]+)(/status)?")
@@ -53,7 +54,7 @@ def _ingress(request, *, scheme: str):
         return 401, "invalid_session_token"
     control = getattr(request.app.state, "protected_chat", None)
     if (
-        request.scope.get("scheme") != scheme
+        protected_scheme(request.scope) != scheme
         or request.headers.getlist(TOKEN_HEADER)
         or "token" in request.query_params
     ):
