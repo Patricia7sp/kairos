@@ -57,6 +57,6 @@ chown "$TARGET_UID:$TARGET_GID" "$KAIROS_HOME/.container-mode"
 # --- 5. sync de skills -------------------------------------------------------
 if [ -d /opt/kairos/skills ]; then
   mkdir -p "$KAIROS_HOME/skills"
-  cp -rn /opt/kairos/skills/. "$KAIROS_HOME/skills/" 2>/dev/null || true
+  cp -RPn /opt/kairos/skills/. "$KAIROS_HOME/skills/" 2>/dev/null || true
   chown -R "$TARGET_UID:$TARGET_GID" "$KAIROS_HOME/skills"
 fi
