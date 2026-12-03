@@ -67,7 +67,7 @@ async def serve(home: Path, project: Path, restore: bool):
         registry = SessionRegistry(home / "sandbox-state")
         runtime = DockerSessionRuntime(
             registry,
-            image="kairos:external-sandbox",
+            image=os.environ.get("KAIROS_TEST_WORKER_IMAGE", "kairos:external-sandbox"),
             model="gpt-5.5",
             transport=RecoveryModel(home, restore),
         )

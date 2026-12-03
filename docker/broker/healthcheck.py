@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 
 from kairos_runtime.client import RuntimeClient
+from kairos_runtime.docker_backend.worker_admin import WorkerAdminUnavailable
+from kairos_runtime.docker_backend.worker_stream import WorkerAdminClient
 from kairos_runtime.errors import RuntimeErrorInfo
 from kairos_runtime.host import _load_config
 
@@ -26,6 +28,13 @@ async def main() -> int:
         except (RuntimeErrorInfo, ValueError):
             return 1
         if not config.enabled or config.backend != "docker":
+            return 1
+        try:
+            administrator = WorkerAdminClient.from_environment()
+            if administrator is not None:
+                await asyncio.to_thread(administrator.ready, config.docker_image)
+                return 0
+        except (OSError, ValueError, WorkerAdminUnavailable):
             return 1
         docker = shutil.which("docker")
         if docker is None:

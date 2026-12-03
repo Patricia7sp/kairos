@@ -560,7 +560,83 @@ def test_hosted_tools_cannot_enable_network_services():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("extra", [[{"type": "web_search"}], [{"type": "mcp"}], "invalid"])
+def test_responses_lite_forwards_namespace_of_worker_tools():
+    async def run():
+        seen = []
+
+        async def transport(body):
+            seen.append(body)
+            yield b"data: done\n\n"
+
+        relay, reader, writer = await setup_relay(transport)
+        try:
+            relay.allow_turn("turn")
+            tool = {
+                "type": "namespace",
+                "name": "workspace",
+                "description": "Tools implemented by the worker.",
+                "tools": [
+                    {
+                        "type": "function",
+                        "name": "read_file",
+                        "description": "Reads a file in the workspace.",
+                        "parameters": {"type": "object", "properties": {}},
+                        "strict": False,
+                    }
+                ],
+            }
+            frame = request(
+                input=[{"type": "additional_tools", "role": "developer", "tools": [tool]}]
+            )
+            feed(reader, frame)
+            await eventually(
+                lambda: writer.frames and writer.frames[-1]["type"] in {"end", "error"}
+            )
+            assert writer.frames[0] == {"type": "start", "id": 1, "status": 200}
+            assert seen == [frame["body"]]
+        finally:
+            await relay.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [{"type": "web_search"}],
+        [{"type": "mcp"}],
+        "invalid",
+        [
+            {
+                "type": "namespace",
+                "name": "mixed",
+                "description": "",
+                "tools": [
+                    {"type": "function", "name": "read_file"},
+                    {"type": "web_search"},
+                ],
+            }
+        ],
+        [{"type": "namespace", "name": "broken", "description": "", "tools": "invalid"}],
+        [
+            {
+                "type": "namespace",
+                "name": "nested",
+                "description": "",
+                "tools": [
+                    {
+                        "type": "namespace",
+                        "name": "inner",
+                        "description": "",
+                        "tools": [
+                            {"type": "function", "name": "read_file"},
+                        ],
+                    },
+                ],
+            }
+        ],
+    ],
+)
 @pytest.mark.parametrize("shape", ["field", "item", "search_output"])
 def test_responses_lite_cannot_smuggle_hosted_tools_in_input(extra, shape):
     async def run():

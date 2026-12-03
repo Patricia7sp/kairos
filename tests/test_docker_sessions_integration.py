@@ -191,7 +191,7 @@ def test_real_tool_turn_checkpoint_and_broker_restart_preserve_same_thread(tmp_p
         registry = SessionRegistry(registry_path)
         runtime = ObservedRuntime(
             registry,
-            image="kairos:external-sandbox",
+            image=os.environ.get("KAIROS_TEST_WORKER_IMAGE", "kairos:external-sandbox"),
             model="gpt-5.5",
             transport=first_model,
             worker_factory=worker_factory,
@@ -236,7 +236,7 @@ def test_real_tool_turn_checkpoint_and_broker_restart_preserve_same_thread(tmp_p
         registry = SessionRegistry(registry_path)
         replacement = DockerSessionRuntime(
             registry,
-            image="kairos:external-sandbox",
+            image=os.environ.get("KAIROS_TEST_WORKER_IMAGE", "kairos:external-sandbox"),
             model="gpt-5.5",
             transport=second_model,
             worker_factory=worker_factory,
@@ -287,7 +287,7 @@ def test_real_codex_turn_uses_bridge_and_executes_local_tool(tmp_path):
         model = OfflineToolModel()
         async with SessionWorker(
             tmp_path,
-            image="kairos:external-sandbox",
+            image=os.environ.get("KAIROS_TEST_WORKER_IMAGE", "kairos:external-sandbox"),
             writable=True,
             transport=model,
             model="gpt-5.5",

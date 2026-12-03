@@ -37,7 +37,7 @@ MAX_REQUESTS_PER_TURN = 32
 START_TIMEOUT = 10.0
 IO_TIMEOUT = 10.0
 REQUEST_TIMEOUT = 120.0
-LOCAL_TOOL_TYPES = frozenset({"function", "custom"})
+LOCAL_TOOL_TYPES = ("function", "custom")
 FORBIDDEN_FIELDS = frozenset(
     {
         "url",
@@ -58,15 +58,25 @@ Transport = Callable[[dict], AsyncIterator[bytes]]
 
 
 def _local_tool(tool: object) -> bool:
-    return (
-        isinstance(tool, dict)
-        and isinstance(tool.get("type"), str)
-        and (
-            tool["type"] in LOCAL_TOOL_TYPES
-            # Pinned Codex's tool discovery handler executes inside the worker.
-            or (tool["type"] == "tool_search" and tool.get("execution") == "client")
+    if not isinstance(tool, dict):
+        return False
+    kind = tool.get("type")
+    if kind == "namespace":
+        members = tool.get("tools")
+        return (
+            tool.keys() == {"type", "name", "description", "tools"}
+            and isinstance(tool["name"], str)
+            and bool(tool["name"])
+            and isinstance(tool["description"], str)
+            and isinstance(members, list)
+            and bool(members)
+            and all(
+                isinstance(member, dict) and member.get("type") in LOCAL_TOOL_TYPES
+                for member in members
+            )
         )
-    )
+    # Pinned Codex's tool discovery handler executes inside the worker.
+    return kind in LOCAL_TOOL_TYPES or (kind == "tool_search" and tool.get("execution") == "client")
 
 
 def _local_tool_choice(choice: object) -> bool:

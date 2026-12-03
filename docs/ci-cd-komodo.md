@@ -306,9 +306,16 @@ IPv4 privado exato em `KAIROS_WEB_PROTECTED_PROXY_IP`, nas faixas da RFC 1918. O
 evidência de transporte ao ingresso, enquanto a composição do executor e o
 cadastro protegido continuam sujeitos aos gates do spec. [Especificação da E1.4b](superpowers/specs/2026-11-28-e14b-aprovacoes-do-chat.md#upgrade-wss-e-migração-da-spa) · [RFC 1918](https://datatracker.ietf.org/doc/html/rfc1918#section-3)
 
-Para ensaiar, use uma bridge interna exclusiva do proxy e do backend, com
-endereço do proxy reservado na configuração da rede. Confira a associação
-entre endereço, contêiner do proxy e bridge antes de configurar a variável.
+Para ensaiar, use uma bridge interna exclusiva do proxy e do backend. Ao
+provisionar essa bridge pelo Compose do proxy, combine
+`compose.https-proxy.yaml` com `compose.https-proxy-protected.yaml`. Configure
+`KAIROS_WEB_PROTECTED_PROXY_SUBNET` com a sub-rede reservada e configure
+`KAIROS_WEB_PROTECTED_PROXY_IP` com o mesmo IPv4 privativo no proxy e no
+backend. Confira o endereço observado no proxy após recriar o contêiner e
+antes de habilitar o ingresso. Para adaptar uma bridge existente, drene seus
+clientes e planeje a recriação do backend com a sub-rede antes de aplicar
+o complemento.
+
 O proxy deve substituir o header recebido do cliente por um único
 `X-Forwarded-Proto: https` depois de terminar TLS no Service privado. O
 dashboard confere o peer da conexão antes de aplicar o middleware legado.

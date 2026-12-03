@@ -1,0 +1,12 @@
+# Acrescentar ao Compose do proxy apenas para um backend protegido provisionado.
+services:
+  proxy:
+    networks:
+      backend:
+        ipv4_address: "${KAIROS_WEB_PROTECTED_PROXY_IP:?Informe o IPv4 reservado do proxy}"
+
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: "${KAIROS_WEB_PROTECTED_PROXY_SUBNET:?Informe a sub-rede da bridge protegida}"
