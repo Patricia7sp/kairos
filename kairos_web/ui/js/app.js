@@ -16,6 +16,7 @@ import { ferramentasView } from "./views/ferramentas.js";
 import { experienciasView } from "./views/experiencias.js";
 import { integracoesView } from "./views/integracoes.js";
 import { modelosView } from "./views/modelos.js";
+import { protectedModelsView } from "./views/modelos-protegidos.js";
 import { provedoresView } from "./views/provedores.js";
 import { cronView } from "./views/cron.js";
 import { ajustesView } from "./views/ajustes.js";
@@ -46,6 +47,7 @@ const rotaPorId = (id) => ROTAS.find((r) => r.id === id);
 let viewCleanup = null;
 let viewAbort = null;
 let protectedSession = "";
+let protectedModels = false;
 const protectedHash = () => `#/chat?session=${encodeURIComponent(protectedSession)}`;
 
 function disposeView() {
@@ -57,7 +59,8 @@ function disposeView() {
 
 function montarNav() {
   if (protectedSession) {
-    return `<a class="k-nav__item" href="${protectedHash()}" data-rota="chat">${icons.sessions}<span>Chat protegido</span></a>`;
+    return `<a class="k-nav__item" href="${protectedHash()}" data-rota="chat">${icons.sessions}<span>Chat protegido</span></a>
+      ${protectedModels ? `<a class="k-nav__item" href="#/modelos" data-rota="modelos">${icons.models}<span>Modelos</span></a>` : ""}`;
   }
   const grupos = [];
   for (const r of ROTAS) {
@@ -127,7 +130,8 @@ async function navegar() {
   disposeView();
   const controller = new AbortController();
   viewAbort = controller;
-  if (protectedSession && location.hash !== protectedHash()) {
+  const protectedModelsRoute = protectedSession && protectedModels && location.hash === "#/modelos";
+  if (protectedSession && !protectedModelsRoute && location.hash !== protectedHash()) {
     history.replaceState(history.state, "", protectedHash());
   }
   const id = (location.hash.replace(/^#\/?/, "") || PADRAO).split("?")[0];
@@ -146,7 +150,8 @@ async function navegar() {
   const main = document.querySelector("#conteudo");
   main.innerHTML = "";
   try {
-    const cleanup = await rota.view(main, rota, { signal: controller.signal });
+    const view = protectedModelsRoute ? protectedModelsView : rota.view;
+    const cleanup = await view(main, rota, { signal: controller.signal, protectedModels });
     if (controller.signal.aborted) {
       if (typeof cleanup === "function") cleanup();
       return;
@@ -213,8 +218,11 @@ export async function iniciar() {
     autenticado = session.authenticated === true;
     protectedSession = autenticado && isProtectedChat(session.protected_session)
       ? session.protected_session : "";
+    protectedModels = Boolean(protectedSession && session.protected_models === true);
   } catch {
     autenticado = false; // sem resposta: a tela de login é o destino seguro
+    protectedSession = "";
+    protectedModels = false;
   }
   if (autenticado) montarApp();
   else montarLogin();

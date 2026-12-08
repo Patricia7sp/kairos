@@ -46,7 +46,7 @@ class ProtectedChatWeb:
             raise ValueError("Origem HTTPS protegida inválida.")
 
 
-def _ingress(request, *, scheme: str):
+def _ingress(request, *, scheme: str, require_origin: bool = True):
     from kairos_web.server import SESSION_COOKIE, TOKEN_HEADER, _token_ok
 
     credential = request.cookies.get(SESSION_COOKIE)
@@ -61,7 +61,7 @@ def _ingress(request, *, scheme: str):
         return 403, "approval_forbidden"
     if not isinstance(control, ProtectedChatWeb):
         return 503, "unavailable"
-    if request.headers.getlist("origin") != [control.origin]:
+    if require_origin and request.headers.getlist("origin") != [control.origin]:
         return 403, "approval_forbidden"
     return 200, control
 

@@ -26,7 +26,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { method = "GET", body, signal, cookieOnly = false } = {}) {
+export async function request(path, { method = "GET", body, signal, cookieOnly = false } = {}) {
   let res;
   try {
     res = await fetch(path, {

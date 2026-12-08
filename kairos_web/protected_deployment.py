@@ -18,7 +18,10 @@ from starlette.staticfiles import StaticFiles
 from kairos_integration.interaction_service import InteractionService
 from kairos_integration.persistence import SQLiteAsyncInteractionPersistence
 from kairos_integration.protected_channel import CatalogDestination, SocketProtectedWriter
-from kairos_integration.protected_chat import ProtectedBinding, ProtectedChatFlow
+from kairos_integration.protected_chat import (
+    ProtectedBinding,
+    ProtectedChatFlow,
+)
 from kairos_integration.protected_deployment import (
     CATALOG,
     CHANNEL,
@@ -35,7 +38,13 @@ from kairos_state.connection import connect
 from kairos_state.repositories import MessageRepository, SessionRepository
 from kairos_state.repositories.chat_approvals import ChatApprovalLedger
 from kairos_web.dashboard_transport import DashboardTransport, private_ipv4, protected_scheme
-from kairos_web.protected_chat import ProtectedChatWeb, protected_approval_http, protected_websocket
+from kairos_web.protected_chat import (
+    ProtectedChatWeb,
+    protected_approval_http,
+    protected_websocket,
+)
+from kairos_web.protected_models import ProtectedModels
+from kairos_web.protected_models import router as protected_models_router
 
 logger = logging.getLogger(__name__)
 WEB_HOME = Path("/opt/data")
@@ -57,16 +66,19 @@ def _home() -> Path:
     return home
 
 
-def _catalog_flow(session: str, filename: str) -> ProtectedChatFlow:
+def _catalog_flow(
+    session: str, filename: str, model: ProviderModelRef, select_model
+) -> ProtectedChatFlow:
     ledger = ChatApprovalLedger(DATABASE)
     catalog = ledger.catalog(session)
     if catalog.destination != filename:
         raise PermissionError("Destino configurado diverge do catálogo vinculado.")
     destination = CatalogDestination(catalog.destination, catalog.generation)
     writer = SocketProtectedWriter(CHANNEL, EXECUTOR_UID, ledger, destination)
-    model = ProviderModelRef(os.environ["KAIROS_E14B_PROVIDER"], os.environ["KAIROS_E14B_MODEL"])
     return ProtectedChatFlow(
-        writer, {session: ProtectedBinding(catalog.project, catalog.label, destination, model)}
+        writer,
+        {session: ProtectedBinding(catalog.project, catalog.label, destination, model)},
+        select_model=select_model,
     )
 
 
@@ -79,7 +91,12 @@ def protected_dashboard(*, gateway=None) -> DashboardTransport:
     proxy = os.environ["KAIROS_WEB_PROTECTED_PROXY_IP"]
     if not proxy:
         raise ValueError("Proxy dedicado indisponível.")
-    flow = _catalog_flow(session, filename)
+    default = ProviderModelRef(os.environ["KAIROS_E14B_PROVIDER"], os.environ["KAIROS_E14B_MODEL"])
+
+    async def model_for_turn() -> ProviderModelRef:
+        return await app.state.protected_models.for_turn()
+
+    flow = _catalog_flow(session, filename, default, model_for_turn)
     control = ProtectedChatWeb(origin, flow)
 
     from kairos_web.server import SESSION_COOKIE, UI_DIR, _token_ok, login, logout
@@ -90,6 +107,9 @@ def protected_dashboard(*, gateway=None) -> DashboardTransport:
             connection.execute("SELECT 1 FROM chat_write_scopes LIMIT 0")
             provider_gateway = gateway if gateway is not None else build_provider_gateway(home)
             try:
+                app.state.protected_models = ProtectedModels(
+                    DATABASE, session, default, provider_gateway
+                )
                 persistence = SQLiteAsyncInteractionPersistence(DATABASE)
                 try:
                     app.state.interaction_service = InteractionService(
@@ -110,6 +130,7 @@ def protected_dashboard(*, gateway=None) -> DashboardTransport:
 
     app = FastAPI(lifespan=lifespan, openapi_url=None)
     app.state.protected_chat = control
+    app.include_router(protected_models_router)
 
     @app.middleware("http")
     async def require_protected_transport(request, call_next):
@@ -145,7 +166,7 @@ def protected_dashboard(*, gateway=None) -> DashboardTransport:
             "user": "kairos" if authenticated else None,
         }
         if authenticated:
-            result["protected_session"] = session
+            result.update(protected_session=session, protected_models=True)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     app.add_api_route("/api/auth/login", login, methods=["POST"])
