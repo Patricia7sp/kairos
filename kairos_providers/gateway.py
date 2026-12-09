@@ -127,7 +127,7 @@ class ProviderGateway:
         try:
             models = tuple(await adapter.discover_models())
         except ProviderError:
-            return self._load_cached(provider)
+            return self.cached_catalog(provider)
 
         if any(model.ref.provider != provider for model in models):
             raise ValueError("descoberta retornou modelo de outro provider")
@@ -349,7 +349,8 @@ class ProviderGateway:
             return None
         return next(iter(credentials))
 
-    def _load_cached(self, provider: str) -> ProviderCatalogResult:
+    def cached_catalog(self, provider: str) -> ProviderCatalogResult:
+        """Carrega o snapshot local desde que ainda esteja dentro da validade."""
         snapshot = self._snapshots.load(provider)
         if snapshot is None or not snapshot.is_valid(self._clock()):
             return ProviderCatalogResult((), CatalogOrigin.CACHE)

@@ -225,12 +225,16 @@ def deployed_catalog(tmp_path, monkeypatch):
     from kairos_tools.protected_chat_create import ProtectedChatCreate
     from kairos_web import protected_deployment, protected_models, server
 
+    clock = [time.monotonic(), time.time()]
+
     class Gateway(RoundGateway):
         closed = False
         credentials = "configured"
         refresh_count = 0
         catalog_source = CatalogOrigin.DYNAMIC
         catalog_expiry = None
+        refresh_failure = None
+        has_saved_catalog = False
 
         def __init__(self, rounds):
             super().__init__(rounds)
@@ -253,9 +257,17 @@ def deployed_catalog(tmp_path, monkeypatch):
         async def refresh(self, provider):
             assert provider == "openrouter"
             self.refresh_count += 1
+            if self.refresh_failure is not None:
+                raise self.refresh_failure
             self.catalog.merge(self.models, origin=self.catalog_source)
-            expiry = self.catalog_expiry if self.catalog_expiry is not None else time.time() + 3600
+            expiry = self.catalog_expiry if self.catalog_expiry is not None else clock[1] + 3600
             return ProviderCatalogResult(self.models, self.catalog_source, expiry)
+
+        def cached_catalog(self, provider):
+            assert provider == "openrouter"
+            if not self.has_saved_catalog:
+                return ProviderCatalogResult((), CatalogOrigin.CACHE)
+            return ProviderCatalogResult(self.models, CatalogOrigin.CACHE, clock[1] + 3600)
 
         def has_active_credential(self, provider):
             assert provider == "openrouter"
@@ -304,9 +316,14 @@ def deployed_catalog(tmp_path, monkeypatch):
     writer.register_catalog(SESSION, target, "Projeto", "Catálogo privado")
     writer.grant_catalog(SESSION, target, expires_at=time.time() + 120)
     gateway = Gateway([round_for()])
-    clock = [time.monotonic()]
-    monkeypatch.setattr(protected_models, "monotonic", lambda: clock[0], raising=False)
-    gateway.advance_catalog_clock = lambda: clock.__setitem__(0, clock[0] + 7200)
+
+    def advance_catalog_clock(seconds=7200):
+        clock[0] += seconds
+        clock[1] += seconds
+
+    monkeypatch.setattr(protected_models, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(protected_models, "time", lambda: clock[1])
+    gateway.advance_catalog_clock = advance_catalog_clock
     return (
         protected_deployment.protected_dashboard(gateway=gateway),
         gateway,
@@ -460,12 +477,24 @@ def test_modelo_protegido_recusa_origem_indevida_e_modelo_inelegivel(deployed_ca
         assert client.get(path).json()["selected"]["model"] == "test/model"
 
 
-def test_custo_desconhecido_do_padrao_so_permite_opcoes_gratuitas(deployed_catalog, monkeypatch):
+@pytest.mark.parametrize("in_catalog", [False, True])
+def test_custo_desconhecido_do_padrao_so_permite_opcoes_gratuitas(
+    deployed_catalog, monkeypatch, in_catalog
+):
     from kairos_providers.contracts import CatalogModel, ModelCapabilities, ProviderModelRef
     from kairos_web.protected_deployment import protected_dashboard
 
     _, gateway, _, _, _, proxy, token = deployed_catalog
-    monkeypatch.setenv("KAIROS_E14B_MODEL", "test/provisioned:free")
+    default = "test/provisioned" if in_catalog else "test/provisioned:free"
+    monkeypatch.setenv("KAIROS_E14B_MODEL", default)
+    if in_catalog:
+        gateway.models += (
+            CatalogModel(
+                ProviderModelRef("openrouter", default),
+                "Padrão",
+                ModelCapabilities(chat=True, tools=True),
+            ),
+        )
     free = CatalogModel(
         ProviderModelRef("openrouter", "test/alternate:free"),
         "Opção gratuita",
@@ -597,6 +626,42 @@ def test_catalogo_cacheado_expira_e_chamadas_seguidas_reaproveitam_consulta(cata
             assert ws.receive_json()["error_kind"] == "protected_model_unavailable"
         assert gateway.refresh_count == 2
     assert not gateway.requests
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_timeout_preserva_catalogo_valido_e_permite_tentar_novamente(catalog_server, restart):
+    from contextlib import ExitStack
+
+    from test_web_protected_chat import _message, _receive_until, round_for
+
+    from kairos_web.protected_chat import SUBPROTOCOL
+    from kairos_web.protected_deployment import protected_dashboard
+
+    app, gateway, _, proxy, token = catalog_server
+    path = "/api/protected/models"
+    selected = {"provider": "openrouter", "model": "test/next"}
+    with ExitStack() as stack:
+        client = stack.enter_context(_model_client(app, proxy, token))
+        assert client.post(path, json=selected).status_code == 200
+        retry_gateway = gateway
+        if restart:
+            stack.close()
+            retry_gateway = type(gateway)([round_for()])
+            retry_gateway.has_saved_catalog = True
+            trial = protected_dashboard(gateway=retry_gateway)
+            client = stack.enter_context(_model_client(trial, proxy, token))
+        retry_gateway.refresh_failure = TimeoutError("timeout sintético de descoberta")
+        gateway.advance_catalog_clock(61)
+        response = client.get(path).json()
+        assert response["catalog_state"] == "cache"
+        assert response["selected"] == {**selected, "available": True}
+        with client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws:
+            _message(ws)
+            assert _receive_until(ws, "tool_approval_request")[0]["model"] == "test/next"
+
+        retry_gateway.refresh_failure = None
+        gateway.advance_catalog_clock(11)
+        assert client.get(path).json()["catalog_state"] == "dynamic"
 
 
 def test_credencial_removida_indisponibiliza_modelo_salvo(catalog_server):

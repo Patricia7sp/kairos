@@ -6,6 +6,7 @@ import asyncio
 import logging
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic, time
 
@@ -14,9 +15,9 @@ from starlette.requests import ClientDisconnect
 
 from kairos_integration.protected_chat import ProtectedModelUnavailable, protected_io
 from kairos_providers.adapter_contract import ProviderError
-from kairos_providers.catalog import UnknownModelError
 from kairos_providers.contracts import (
     CatalogModel,
+    CatalogOrigin,
     ProviderModelRef,
     SelectionReason,
 )
@@ -30,6 +31,7 @@ from kairos_web.protected_chat import ProtectedChatWeb, _ingress, _json, _respon
 logger = logging.getLogger(__name__)
 router = APIRouter()
 _REFRESH_INTERVAL = 60.0
+_REFRESH_RETRY_INTERVAL = 10.0
 
 
 def model_reference(ref: ProviderModelRef) -> dict[str, str]:
@@ -43,10 +45,16 @@ def _has_nonzero_price(model: CatalogModel) -> bool:
     )
 
 
+def _provider_confirms_free(model: CatalogModel) -> bool:
+    if model.ref.provider == "openrouter":
+        return model.is_free
+    return model.price.prompt == model.price.completion == model.price.request == 0
+
+
 def _paid_choices_allowed(default: CatalogModel | None) -> bool | None:
     if default is None:
         return None
-    if default.is_free:
+    if _provider_confirms_free(default):
         return False
     return True if _has_nonzero_price(default) else None
 
@@ -62,11 +70,8 @@ class ProtectedModels:
         self._catalog_result: ProviderCatalogResult | None = None
         self._next_refresh = 0.0
         self._refresh_lock = asyncio.Lock()
-        try:
-            metadata = gateway.catalog.find(default)
-        except UnknownModelError:
-            metadata = None
-        self._allows_paid = _paid_choices_allowed(metadata)
+        self._allows_paid: bool | None = None
+        self._record_catalog(gateway.cached_catalog(default.provider))
 
     def _stored(self) -> PersistedSelection | None:
         with read_connection(self._database) as db:
@@ -87,7 +92,22 @@ class ProtectedModels:
 
     @staticmethod
     def _free(model: CatalogModel) -> bool:
-        return model.is_free and not _has_nonzero_price(model)
+        return _provider_confirms_free(model) and not _has_nonzero_price(model)
+
+    def _record_catalog(self, result: ProviderCatalogResult) -> None:
+        self._catalog_result = result
+        if self._allows_paid is False or self._valid_catalog() is None:
+            return
+        default = next((model for model in result.models if model.ref == self._default), None)
+        policy = _paid_choices_allowed(default)
+        if policy is not None:
+            self._allows_paid = policy
+
+    def _preserve_valid_cache(self) -> None:
+        current = self._valid_catalog()
+        self._catalog_result = (
+            replace(current, source=CatalogOrigin.CACHE) if current is not None else None
+        )
 
     def _eligible_models(
         self, catalog: ProviderCatalogResult
@@ -107,7 +127,7 @@ class ProtectedModels:
         async with self._refresh_lock:
             if monotonic() < self._next_refresh:
                 return
-            self._next_refresh = monotonic() + _REFRESH_INTERVAL
+            self._next_refresh = monotonic() + _REFRESH_RETRY_INTERVAL
             try:
                 async with asyncio.timeout(5):
                     catalog = await self._gateway.refresh(self._default.provider)
@@ -115,14 +135,16 @@ class ProtectedModels:
                 logger.warning(
                     "protected_model_catalog_unavailable", extra={"error_type": type(exc).__name__}
                 )
-                self._catalog_result = None
+                self._preserve_valid_cache()
                 return
-            self._catalog_result = catalog
-            if self._allows_paid is None and self._valid_catalog() is not None:
-                default = next(
-                    (model for model in catalog.models if model.ref == self._default), None
-                )
-                self._allows_paid = _paid_choices_allowed(default)
+            if catalog.source is CatalogOrigin.CACHE and (
+                catalog.expires_at is None or time() > catalog.expires_at
+            ):
+                self._preserve_valid_cache()
+                return
+            self._record_catalog(catalog)
+            if catalog.source is CatalogOrigin.DYNAMIC:
+                self._next_refresh = monotonic() + _REFRESH_INTERVAL
 
     async def list(self, *, refresh: bool = True) -> dict:
         persisted = await asyncio.to_thread(self._stored)
