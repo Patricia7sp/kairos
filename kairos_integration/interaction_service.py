@@ -44,6 +44,7 @@ from kairos_integration.protected_chat import (
     protected_io,
     protected_proposal,
     protected_result,
+    protected_text_reply,
 )
 from kairos_integration.retry import RetryPolicy
 from kairos_integration.selection_context import SelectionContextLoader
@@ -65,7 +66,7 @@ from kairos_providers import (
     ResolvedModelSelection,
     TokenUsage,
 )
-from kairos_providers._async_cleanup import run_persistent_cleanup
+from kairos_providers._async_cleanup import complete_cleanup, run_persistent_cleanup
 from kairos_providers.contracts import SelectionReason
 from kairos_providers.gateway import (
     PreparedProviderAdapter,
@@ -286,78 +287,26 @@ class InteractionService:
         """Turno isolado do pipeline de ferramentas/observadores legado."""
         session = envelope.conversation_id
         try:
-            if envelope.source != "web" or not envelope.tools or envelope.workspace is not None:
+            if envelope.source != "web" or envelope.workspace is not None:
                 raise ChatApprovalDenied()
             binding = connection.bind(session)
             admission = self._admission.admit() if self._admission is not None else nullcontext()
+            terminal = None
             async with admission, self._turn_ownership.acquire(session, "web") as lease:
                 try:
-                    turn = await connection.attach(lease)
-                    binding = await connection.flow.binding_for_turn(binding)
-                    started = time.monotonic()
-                    prepared = self._prepare(binding.model)
-                    snapshot = InteractionSelectionSnapshot(
-                        ref=binding.model, reason=SelectionReason.PROTECTED_BINDING, parameters={}
-                    )
-                    selection = ResolvedModelSelection(ref=binding.model, reason=snapshot.reason)
-                    request = AdapterRequest(
-                        model=binding.model,
-                        tools=binding.tools(),
-                        parameters=snapshot.parameters,
-                        messages=(
-                            CanonicalMessage(
-                                role="user",
-                                content=(ContentPart(kind="text", value=envelope.content),),
-                            ),
-                        ),
-                    )
-                    yield InteractionEvent.turn_start(snapshot, session)
-                    allowed, usage = await protected_proposal(
-                        prepared.create_adapter(), request, binding
-                    )
-                    if allowed:
-                        approval = await protected_io(
-                            connection.flow.writer.prepare, turn, binding.target, TEMPLATE
-                        )
-                        call = CanonicalToolCall(id=approval.id, name="write_file", arguments="{}")
-                        yield InteractionEvent(
-                            kind=InteractionEventKind.TOOL_CALL,
-                            conversation_id=session,
-                            tool_call=call,
-                        )
-                        yield replace(
-                            InteractionEvent.tool_approval_request(approval.id, call, session),
-                            approval_summary=binding.summary(approval.expires_at),
-                        )
-                        state = await self._protected_effect(connection, turn, approval, binding)
-                        output, receipt = protected_result(state)
-                        result = InteractionEvent.from_tool_result(
-                            InteractionToolResult(call.id, output, is_error=state != "succeeded"),
-                            session,
-                        )
-                    else:
-                        _, receipt = protected_result("denied")
-                        result = InteractionEvent(
-                            kind=InteractionEventKind.DELTA, conversation_id=session, text=receipt
-                        )
-                    safe_result = TurnAccumulator(
-                        text=receipt, finish_reason="stop", usage=usage, attempts=1
-                    )
-                    cost = estimate_interaction_cost(prepared.price, usage, 1, prepared.cost_source)
-                    await self._commit_provider_round(
-                        session,
-                        selection,
-                        prepared,
-                        safe_result,
-                        cost=cost,
-                        turn_accounting={},
-                        source="web",
-                        round_started=started,
-                    )
-                    yield result
+                    async with aclosing(
+                        self._stream_protected_turn(envelope, connection, binding, lease)
+                    ) as events:
+                        async for event in events:
+                            if event.kind is InteractionEventKind.TURN_END:
+                                terminal = event
+                            else:
+                                yield event
                 finally:
                     await connection.detach()
-            yield InteractionEvent.turn_end("stop")
+            if terminal is None:
+                raise RuntimeError("Turno protegido terminou sem evento final.")
+            yield terminal
         except ProtectedModelUnavailable:
             yield InteractionEvent.turn_error(
                 InteractionServiceError(
@@ -382,14 +331,131 @@ class InteractionService:
                     retryable=False,
                 )
             )
-        except Exception:  # noqa: BLE001 - nenhum erro bruto do provider/DB cruza esta fronteira
-            yield InteractionEvent.turn_error(
-                InteractionServiceError(
+        except Exception as exc:  # noqa: BLE001 - erros brutos não cruzam esta fronteira
+            if not envelope.tools and isinstance(exc, ProviderError):
+                error = InteractionServiceError(
+                    f"provider_{exc.kind}", f"Provedor: {exc.message}.", retryable=exc.retryable
+                )
+            else:
+                logger.warning(
+                    "protected_chat_turn_failed", extra={"error_type": type(exc).__name__}
+                )
+                error = InteractionServiceError(
                     "protected_unavailable",
                     "Turno protegido indisponível. Consulte o estado antes de tentar novamente.",
                     retryable=False,
                 )
+            yield InteractionEvent.turn_error(error)
+
+    async def _stream_protected_turn(self, envelope, connection, binding, lease):
+        session = envelope.conversation_id
+        turn = await connection.attach(lease) if envelope.tools else None
+        if turn is None:
+            await connection.flow.verify_text_binding(session, binding)
+        binding = await connection.flow.binding_for_turn(binding)
+        started = time.monotonic()
+        prepared = self._prepare(binding.model)
+        snapshot = InteractionSelectionSnapshot(
+            ref=binding.model, reason=SelectionReason.PROTECTED_BINDING, parameters={}
+        )
+        selection = ResolvedModelSelection(ref=binding.model, reason=snapshot.reason)
+        request = AdapterRequest(
+            model=binding.model,
+            tools=binding.tools() if turn is not None else (),
+            parameters=snapshot.parameters,
+            messages=(
+                CanonicalMessage(
+                    role="user",
+                    content=(ContentPart(kind="text", value=envelope.content),),
+                ),
+            ),
+        )
+        yield InteractionEvent.turn_start(snapshot, session)
+        adapter = prepared.create_adapter()
+        safe_result = TurnAccumulator(attempts=1)
+
+        def observe_usage(usage: TokenUsage | None) -> None:
+            if usage is not None:
+                safe_result.usage = usage
+
+        try:
+            finish_reason = "stop"
+            provider_error = None
+            if turn is None:
+                reply, finish_reason, provider_error = await protected_text_reply(
+                    adapter, request, observe_usage
+                )
+                result = InteractionEvent(
+                    kind=InteractionEventKind.DELTA, conversation_id=session, text=reply
+                )
+            else:
+                allowed = await protected_proposal(adapter, request, binding, observe_usage)
+                if allowed:
+                    approval = await protected_io(
+                        connection.flow.writer.prepare, turn, binding.target, TEMPLATE
+                    )
+                    call = CanonicalToolCall(id=approval.id, name="write_file", arguments="{}")
+                    yield InteractionEvent(
+                        kind=InteractionEventKind.TOOL_CALL,
+                        conversation_id=session,
+                        tool_call=call,
+                    )
+                    yield replace(
+                        InteractionEvent.tool_approval_request(approval.id, call, session),
+                        approval_summary=binding.summary(approval.expires_at),
+                    )
+                    state = await self._protected_effect(connection, turn, approval, binding)
+                    output, reply = protected_result(state)
+                    result = InteractionEvent.from_tool_result(
+                        InteractionToolResult(call.id, output, is_error=state != "succeeded"),
+                        session,
+                    )
+                else:
+                    _, reply = protected_result("denied")
+                    result = InteractionEvent(
+                        kind=InteractionEventKind.DELTA, conversation_id=session, text=reply
+                    )
+        except (asyncio.CancelledError, GeneratorExit):
+            await complete_cleanup(
+                partial(
+                    self._record_interrupted_round,
+                    session,
+                    selection,
+                    prepared,
+                    safe_result,
+                    totals=TurnAccumulator(),
+                    costs=[],
+                    event_code="chat.cancelled",
+                    source="web",
+                    round_started=started,
+                ),
+                task_name="kairos-chat-protected-interrupted-round",
             )
+            raise
+        safe_result.text = reply
+        safe_result.finish_reason = finish_reason
+        safe_result.error = provider_error
+        cost = estimate_interaction_cost(
+            prepared.price, safe_result.usage, safe_result.attempts, prepared.cost_source
+        )
+        await complete_cleanup(
+            partial(
+                self._commit_provider_round,
+                session,
+                selection,
+                prepared,
+                safe_result,
+                cost=cost,
+                turn_accounting={},
+                source="web",
+                round_started=started,
+            ),
+            task_name="kairos-chat-protected-round-commit",
+        )
+        if provider_error is not None:
+            raise provider_error
+        yield result
+        yield InteractionEvent.turn_end(finish_reason)
 
     @staticmethod
     async def _protected_effect(connection, turn, approval, binding):

@@ -423,6 +423,204 @@ def _model_client(app, proxy, token):
     )
 
 
+def test_coordenador_entrega_grafo_de_modulos_versionado(deployed_catalog):
+    import re
+    from urllib.parse import urljoin
+
+    app, _, _, _, _, proxy, token = deployed_catalog
+    with _model_client(app, proxy, token) as client:
+        page = client.get("/")
+        assert page.status_code == 200
+        assert page.headers.get("cache-control") == "no-cache"
+        match = re.search(r'import \{ iniciar \} from "([^"]+)"', page.text)
+        assert match is not None
+        entry = match.group(1)
+        assert entry != "/ui/js/app.js"
+        for module in (entry, urljoin(entry, "./views/chat.js"), urljoin(entry, "./api.js")):
+            result = client.get(module)
+            assert result.status_code == 200
+            assert "javascript" in result.headers["content-type"]
+
+
+def test_coordenador_texto_sem_grant_respeita_retirada_do_catalogo(deployed_catalog):
+    from test_web_protected_chat import SENTINEL, SESSION, _message, _receive_until, _text_message
+
+    from kairos_providers import ProviderEvent, ProviderModelRef
+    from kairos_web.protected_chat import SUBPROTOCOL
+
+    app, gateway, _, writer, target, proxy, token = deployed_catalog
+    writer.ledger.revoke(SESSION)
+    gateway.rounds = iter(
+        (
+            [
+                ProviderEvent(kind="text_delta", text="Olá!"),
+                ProviderEvent(kind="reasoning_delta", reasoning=SENTINEL),
+                ProviderEvent(kind="finish", finish_reason="stop"),
+            ],
+        )
+    )
+    with (
+        _model_client(app, proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _text_message(ws)
+        reply = _receive_until(ws, "turn_end")
+        assert [frame["type"] for frame in reply] == ["turn_start", "delta", "turn_end"]
+        assert reply[1]["text"] == "Olá!" and SENTINEL not in repr(reply)
+        _message(ws)
+        assert _receive_until(ws, "turn_error")[-1]["error_kind"] == "approval_not_found"
+        writer.ledger.retire_catalog(SESSION)
+        _text_message(ws)
+        assert _receive_until(ws, "turn_error")[-1]["error_kind"] == "approval_not_found"
+    (request,) = gateway.requests
+    assert request.model == ProviderModelRef("openrouter", "test/model") and request.tools == ()
+    (message,) = request.messages
+    assert message.role == "user" and message.content[0].value == "Olá"
+    assert not (target.root / target.relative).exists()
+
+
+@pytest.mark.parametrize("failure", ["policy", "rate_limit", "incompatible"])
+def test_coordenador_texto_contabiliza_uso_quando_recusa_resposta(deployed_catalog, failure):
+    from contextlib import closing
+
+    from test_web_protected_chat import SENTINEL, SESSION, _receive_until, _text_message
+
+    from kairos_providers import (
+        CanonicalToolCall,
+        ProviderError,
+        ProviderErrorKind,
+        ProviderEvent,
+        TokenUsage,
+    )
+    from kairos_state.connection import connect
+    from kairos_web.protected_chat import SUBPROTOCOL
+    from kairos_web.protected_deployment import DATABASE
+
+    app, gateway, _, writer, target, proxy, token = deployed_catalog
+    writer.ledger.revoke(SESSION)
+    failure_event = (
+        ProviderEvent(kind="tool_call", tool_call=CanonicalToolCall("call", "write_file", SENTINEL))
+        if failure == "incompatible"
+        else ProviderError(ProviderErrorKind(failure), SENTINEL, retryable=True)
+    )
+    gateway.rounds = iter(
+        (
+            [
+                ProviderEvent(kind="text_delta", text=SENTINEL),
+                ProviderEvent(kind="usage", usage=TokenUsage(input_tokens=17, output_tokens=3)),
+                failure_event,
+            ],
+        )
+    )
+    with (
+        _model_client(app, proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _text_message(ws)
+        frames = _receive_until(ws, "turn_error")
+        assert frames[-1]["error_kind"] == f"provider_{failure}"
+    assert [frame["type"] for frame in frames] == ["turn_start", "turn_error"]
+    with closing(connect(DATABASE)) as connection:
+        row = connection.execute(
+            "SELECT api_call_count,input_tokens,output_tokens FROM session_model_usage WHERE session_id=?",
+            (SESSION,),
+        ).fetchone()
+        assert row is not None and tuple(row) == (1, 17, 3)
+        assert SENTINEL not in "\n".join(connection.iterdump())
+    assert SENTINEL not in repr(frames)
+    assert len(gateway.requests) == 1 and not (target.root / target.relative).exists()
+
+
+def _pause_protected_commit(monkeypatch, paused):
+    import asyncio
+
+    from kairos_integration.persistence import SQLiteAsyncInteractionPersistence
+    from kairos_integration.protected_chat import ProtectedChatConnection
+
+    resume_commit = asyncio.Event()
+    append = SQLiteAsyncInteractionPersistence.append_turn_message
+    close_connection = ProtectedChatConnection.close
+
+    async def wait_after_append(persistence, *args, **kwargs):
+        message_id = await append(persistence, *args, **kwargs)
+        paused.set()
+        await resume_commit.wait()
+        return message_id
+
+    async def release_after_close(connection):
+        await close_connection(connection)
+        asyncio.get_running_loop().call_soon(resume_commit.set)
+
+    monkeypatch.setattr(SQLiteAsyncInteractionPersistence, "append_turn_message", wait_after_append)
+    monkeypatch.setattr(ProtectedChatConnection, "close", release_after_close)
+
+
+@pytest.mark.parametrize("phase", ["provider", "commit"])
+def test_coordenador_texto_contabiliza_uso_ao_desconectar(deployed_catalog, monkeypatch, phase):
+    import asyncio
+    from contextlib import closing
+    from threading import Event
+
+    from test_web_protected_chat import SENTINEL, SESSION, _text_message
+
+    from kairos_providers import ProviderEvent, TokenUsage
+    from kairos_state.connection import connect
+    from kairos_web.protected_chat import SUBPROTOCOL
+    from kairos_web.protected_deployment import DATABASE
+
+    app, gateway, _, writer, target, proxy, token = deployed_catalog
+    writer.ledger.revoke(SESSION)
+    paused = Event()
+    drained = Event()
+
+    if phase == "provider":
+
+        async def provider_stream(request):
+            gateway.requests.append(request)
+            yield ProviderEvent(kind="text_delta", text=SENTINEL)
+            yield ProviderEvent(kind="usage", usage=TokenUsage(input_tokens=17, output_tokens=3))
+            paused.set()
+            await asyncio.Future()
+
+        gateway.stream = provider_stream
+    else:
+        gateway.rounds = iter(
+            (
+                [
+                    ProviderEvent(kind="text_delta", text="Olá!"),
+                    ProviderEvent(kind="usage", usage=TokenUsage(input_tokens=17, output_tokens=3)),
+                    ProviderEvent(kind="finish", finish_reason="stop"),
+                ],
+            )
+        )
+        _pause_protected_commit(monkeypatch, paused)
+
+    async def observed_app(scope, receive, send):
+        try:
+            await app(scope, receive, send)
+        finally:
+            if scope["type"] == "websocket":
+                drained.set()
+
+    with (
+        _model_client(observed_app, proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _text_message(ws)
+        assert ws.receive_json()["type"] == "turn_start"
+        assert paused.wait(timeout=5)
+        ws.close()
+        assert drained.wait(timeout=5)
+    with closing(connect(DATABASE)) as connection:
+        row = connection.execute(
+            "SELECT api_call_count,input_tokens,output_tokens FROM session_model_usage WHERE session_id=?",
+            (SESSION,),
+        ).fetchone()
+        assert row is not None and tuple(row) == (1, 17, 3)
+        assert SENTINEL not in "\n".join(connection.iterdump())
+    assert len(gateway.requests) == 1 and not (target.root / target.relative).exists()
+
+
 def test_modelo_protegido_salva_e_carrega_sem_inferencia(deployed_catalog):
     from test_web_protected_chat import SESSION
 

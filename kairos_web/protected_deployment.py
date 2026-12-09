@@ -8,11 +8,12 @@ import os
 import sqlite3
 import stat
 from contextlib import asynccontextmanager, closing
+from hashlib import sha256
 from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Request, WebSocket
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse
 from starlette.staticfiles import StaticFiles
 
 from kairos_integration.interaction_service import InteractionService
@@ -82,6 +83,24 @@ def _catalog_flow(
     )
 
 
+def _mount_frontend(app: FastAPI, ui_dir: Path) -> None:
+    modules = ui_dir / "js"
+    revision = sha256()
+    for module in sorted(modules.rglob("*.js")):
+        revision.update(module.relative_to(modules).as_posix().encode() + b"\0")
+        revision.update(sha256(module.read_bytes()).digest())
+    module_url = f"/ui/releases/{revision.hexdigest()[:16]}/js"
+    index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    index_html = index_html.replace('"/ui/js/app.js"', f'"{module_url}/app.js"')
+
+    @app.get("/")
+    async def index():
+        return HTMLResponse(index_html, headers={"Cache-Control": "no-cache"})
+
+    app.mount(module_url, StaticFiles(directory=modules), name="protected_ui_modules")
+    app.mount("/ui", StaticFiles(directory=ui_dir), name="ui")
+
+
 def protected_dashboard(*, gateway=None) -> DashboardTransport:
     session, filename = environment(COORDINATOR_UID)
     if CATALOG.exists() or KEY.exists():
@@ -144,10 +163,6 @@ def protected_dashboard(*, gateway=None) -> DashboardTransport:
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return {"status": "ok"}
 
-    @app.get("/")
-    async def index():
-        return FileResponse(UI_DIR / "index.html")
-
     @app.post("/api/chat/sessions/{session}/tool-approvals/{approval}")
     async def decide(request: Request, session: str, approval: str):
         return await protected_approval_http(request, session, approval)
@@ -176,7 +191,7 @@ def protected_dashboard(*, gateway=None) -> DashboardTransport:
     async def chat(websocket: WebSocket):
         await protected_websocket(websocket)
 
-    app.mount("/ui", StaticFiles(directory=UI_DIR), name="ui")
+    _mount_frontend(app, UI_DIR)
     return DashboardTransport(app, protected_proxy=proxy, legacy_proxies=proxy)
 
 

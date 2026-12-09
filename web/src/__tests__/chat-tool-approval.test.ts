@@ -189,7 +189,19 @@ describe("aprovação por turno das ferramentas do Chat", () => {
     });
   });
 
-  it("negocia modo protegido e recupera resposta perdida sem repetir POST de decisão", async () => {
+  it("envia texto protegido com conteúdo livre e ferramentas desligadas por padrão", async () => {
+    location.hash = `#/chat?session=${protectedId}`;
+    backend({ session: protectedId });
+    const root = await mount();
+    const form = root.querySelector<HTMLFormElement>("[data-chat-form]")!;
+    form.querySelector<HTMLTextAreaElement>("textarea")!.value = "Crie uma nota";
+    form.requestSubmit();
+    expect(Socket.current.sent).toEqual([
+      expect.objectContaining({ type: "message", session_id: protectedId, content: "Crie uma nota", tools: false }),
+    ]);
+  });
+
+  it("solicita a criação protegida e recupera resposta perdida sem repetir POST de decisão", async () => {
     location.hash = `#/chat?session=${protectedId}`;
     vi.stubGlobal("__KAIROS_SESSION_TOKEN__", "legacy-header");
     backend({ session: protectedId, lostDecision: true });
@@ -198,7 +210,17 @@ describe("aprovação por turno das ferramentas do Chat", () => {
     expect(Socket.current.protocol).toBe("kairos.chat.v1.protected");
     expect(requests).toEqual([]);
     expect(requests.some(({ path }) => path === "/api/auth/ws-ticket")).toBe(false);
-    submit(root);
+    const form = root.querySelector<HTMLFormElement>("[data-chat-form]")!;
+    form.querySelector<HTMLTextAreaElement>("textarea")!.value = "Solicito a nota do catálogo";
+    const create = form.querySelector<HTMLButtonElement>("[data-protected-create]");
+    expect(create?.textContent).toBe("Solicitar criação de arquivo");
+    create!.click();
+    expect(Socket.current.sent).toEqual([
+      expect.objectContaining({ type: "message", session_id: protectedId,
+        content: "Solicito a nota do catálogo", tools: true }),
+    ]);
+    expect(create!.disabled).toBe(true);
+    expect(requests).toEqual([]);
     Socket.current.event({ type: "tool_approval_request", session_id: protectedId, approval_id: "appr-1",
       tool_call: { id: "tool-1", name: "write_file", arguments: "PRIVATE_SENTINEL" },
       approval_summary: { version: 1, action: "create_file", project: "Projeto", workspace: "Área",

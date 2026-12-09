@@ -16,7 +16,11 @@ from uvicorn import Config, Server
 from kairos_cli.handlers import cmd_web
 from kairos_integration.protected_chat import ProtectedBinding, ProtectedChatFlow
 from kairos_integration.turn_ownership import SQLiteAsyncTurnLeaseBackend
-from kairos_providers import CanonicalToolCall, ProviderEvent, ProviderModelRef
+from kairos_providers import (
+    CanonicalToolCall,
+    ProviderEvent,
+    ProviderModelRef,
+)
 from kairos_state.connection import initialize_schema
 from kairos_state.repositories import SessionRepository
 from kairos_state.repositories.chat_approvals import ChatApprovalLedger
@@ -94,6 +98,10 @@ def _message(ws, *, session=SESSION):
     ws.send_json(
         {"type": "message", "session_id": session, "content": "Crie as anotações.", "tools": True}
     )
+
+
+def _text_message(ws):
+    ws.send_json({"type": "message", "session_id": SESSION, "content": "Olá", "tools": False})
 
 
 def _receive_until(ws, kind):
@@ -284,6 +292,23 @@ def test_wss_aprovacao_real_sem_eco_no_turno_seguinte(site, caplog):
     assert all(not message.tool_calls for message in gateway.requests[1].messages)
     assert SENTINEL not in repr(gateway.requests[1]) + json.dumps(frames + rejected) + caplog.text
     assert SENTINEL not in "\n".join(db.iterdump())
+
+
+def test_wss_texto_recusa_vinculo_sem_catalogo_registrado(site):
+    client, target, configure, _ = site
+    gateway = configure(
+        [
+            [
+                ProviderEvent(kind="text_delta", text="Olá!"),
+                ProviderEvent(kind="finish", finish_reason="stop"),
+            ]
+        ]
+    )
+    with _ws(client) as ws:
+        _text_message(ws)
+        frames = _receive_until(ws, "turn_error")
+    assert frames[-1]["error_kind"] == "approval_not_found"
+    assert gateway.requests == [] and not target.exists()
 
 
 def test_disconnect_cerca_pedido_pendente_e_reconnect_so_consulta(site):

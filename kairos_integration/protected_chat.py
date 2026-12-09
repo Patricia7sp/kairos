@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import TypeVar
 
 from kairos_integration.chat_tools import _body_arguments
 from kairos_integration.protected_channel import CatalogDestination, SocketProtectedWriter
-from kairos_providers import ProviderModelRef
+from kairos_providers import ProviderError, ProviderErrorKind, ProviderModelRef, TokenUsage
 from kairos_providers._async_cleanup import run_persistent_cleanup
 from kairos_state.repositories.chat_approvals import ChatApprovalDenied, protected_chat_session
 from kairos_state.writes import is_busy_error
@@ -22,6 +24,7 @@ from kairos_tools.protected_chat_create import TEMPLATE, CreateTarget, Protected
 _SAFE_LABEL = re.compile(r"[\w .-]{1,80}")
 _SESSION = re.compile(r"protected_[a-f0-9]{32}")
 T = TypeVar("T")
+logger = logging.getLogger(__name__)
 
 
 class ProtectedModelUnavailable(RuntimeError):
@@ -118,6 +121,16 @@ class ProtectedChatFlow:
         if self._select_model is None:
             return binding
         return replace(binding, model=await self._select_model())
+
+    async def verify_text_binding(self, session: str, binding: ProtectedBinding) -> None:
+        if not isinstance(binding.target, CatalogDestination):
+            raise ChatApprovalDenied()
+        catalog = await protected_io(self.ledger.catalog, session)
+        if (catalog.generation, catalog.destination) != (
+            binding.target.generation,
+            binding.target.relative,
+        ):
+            raise ChatApprovalDenied()
 
     def binding(self, session: str) -> ProtectedBinding:
         try:
@@ -222,23 +235,12 @@ def _catalog_call(event, binding) -> bool:
     return arguments == {"path": binding.target.relative, "content": TEMPLATE.decode()}
 
 
-async def protected_proposal(adapter, request, binding):
-    """Único consumidor do stream bruto: nunca passa eventos a acumuladores ou hooks."""
+@asynccontextmanager
+async def _protected_provider_stream(adapter, request):
     stream = adapter.stream(request)
-    count, accepted, finished, usage = 0, False, False, None
     try:
         async with asyncio.timeout(90):
-            async for event in stream:
-                if event.kind == "usage":
-                    usage = event.usage
-                elif event.kind == "tool_call":
-                    count += 1
-                    accepted = count == 1 and not finished and _catalog_call(event, binding)
-                elif event.kind == "finish":
-                    if finished:
-                        accepted = False
-                    finished = True
-                    accepted &= event.finish_reason == "tool_calls"
+            yield stream
     finally:
         close = getattr(stream, "aclose", None)
         if callable(close):
@@ -249,7 +251,55 @@ async def protected_proposal(adapter, request, binding):
                 raise outcome.cancellation
             if outcome.error is not None:
                 raise outcome.error
-    return accepted and finished, usage
+
+
+async def protected_proposal(
+    adapter, request, binding, observe_usage: Callable[[TokenUsage | None], None]
+) -> bool:
+    """Valida a proposta de catálogo sem propagar os eventos brutos do provedor."""
+    count, accepted, finished = 0, False, False
+    async with _protected_provider_stream(adapter, request) as stream:
+        async for event in stream:
+            if event.kind == "usage":
+                observe_usage(event.usage)
+            elif event.kind == "tool_call":
+                count += 1
+                accepted = count == 1 and not finished and _catalog_call(event, binding)
+            elif event.kind == "finish":
+                if finished:
+                    accepted = False
+                finished = True
+                accepted &= event.finish_reason == "tool_calls"
+    return accepted and finished
+
+
+async def protected_text_reply(
+    adapter, request, observe_usage: Callable[[TokenUsage | None], None]
+) -> tuple[str, str | None, ProviderError | None]:
+    """Retém somente o texto concluído e o uso de um turno sem ferramentas."""
+    chunks, finish_reason = [], None
+    try:
+        async with _protected_provider_stream(adapter, request) as stream:
+            async for event in stream:
+                if event.kind == "tool_call":
+                    raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
+                if event.kind == "usage":
+                    observe_usage(event.usage)
+                elif event.kind in {"text_delta", "delta"} and finish_reason is None:
+                    chunks.append(event.text)
+                elif event.kind == "finish" and finish_reason is None:
+                    finish_reason = event.finish_reason
+        text = "".join(chunks)
+        if finish_reason not in {"stop", "length"} or not text.strip():
+            raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
+    except ProviderError as exc:
+        return "", None, exc
+    except TimeoutError:
+        return "", None, ProviderError(ProviderErrorKind.NETWORK, retryable=True)
+    except Exception as exc:  # noqa: BLE001 - registrar apenas contexto sanitizado
+        logger.warning("protected_provider_failed", extra={"error_type": type(exc).__name__})
+        return "", None, ProviderError(ProviderErrorKind.INTERNAL, retryable=False)
+    return text, finish_reason, None
 
 
 def protected_result(state):

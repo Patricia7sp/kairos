@@ -175,6 +175,8 @@ export function chatShellMarkup({
         <textarea ${disabled ? "disabled" : ""} id="chat-message" name="content" rows="3"
           placeholder="Escreva uma mensagem"></textarea>
         <button class="k-btn k-btn--primary" ${disabled ? "disabled" : ""} type="submit">Enviar</button>
+        ${protectedMode ? `<button class="k-btn k-btn--ghost" ${disabled ? "disabled" : ""}
+          type="submit" data-protected-create>Solicitar criação de arquivo</button>` : ""}
         <div class="k-chat__search"${protectedMode ? " hidden" : ""}>
           <label><input type="checkbox" name="web_search" ${disabled ? "disabled" : ""}
             aria-describedby="chat-search-notice"> Buscar na web</label>
@@ -387,6 +389,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   const chat = load.querySelector("[data-chat]");
   const messages = chat.querySelector("[data-chat-messages]");
   const form = chat.querySelector("[data-chat-form]");
+  const createButton = form.querySelector("[data-protected-create]");
   const status = chat.querySelector("[data-chat-status]");
   const readiness = chat.querySelector("[data-chat-readiness]");
   const changeModel = chat.querySelector("[data-change-model]");
@@ -432,7 +435,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     form.elements.content.disabled = disabled;
     searchControl.disabled = protectedMode || disabled;
     searchControl.checked = webSearch;
-    form.querySelector('button[type="submit"]').disabled = disabled;
+    for (const button of form.querySelectorAll('button[type="submit"]')) button.disabled = disabled;
     updateNavigation();
   };
   const showReadiness = (message, { retry = false, onRetry = null } = {}) => {
@@ -825,7 +828,9 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       model.provider === selection.provider && model.id === selection.model);
     const toolsEnabled = selectedModel?.capabilities?.tools === true;
     try {
-      client.sendMessage(isProtectedChat(sessionId) ? { sessionId, content, tools: true } : {
+      client.sendMessage(isProtectedChat(sessionId) ? {
+        sessionId, content, tools: Boolean(createButton && event.submitter === createButton),
+      } : {
         sessionId, content, provider: selection.provider, model: selection.model,
         webSearch, tools: toolsEnabled,
         profile: selection.profile,
