@@ -415,21 +415,18 @@ class InteractionService:
                     result = InteractionEvent(
                         kind=InteractionEventKind.DELTA, conversation_id=session, text=reply
                     )
-        except (asyncio.CancelledError, GeneratorExit):
+        except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
             await complete_cleanup(
                 partial(
-                    self._record_interrupted_round,
+                    self._record_failed_protected_round,
                     session,
                     selection,
                     prepared,
                     safe_result,
-                    totals=TurnAccumulator(),
-                    costs=[],
-                    event_code="chat.cancelled",
-                    source="web",
+                    cancelled=isinstance(exc, (asyncio.CancelledError, GeneratorExit)),
                     round_started=started,
                 ),
-                task_name="kairos-chat-protected-interrupted-round",
+                task_name="kairos-chat-protected-failed-round",
             )
             raise
         safe_result.text = reply
@@ -456,6 +453,43 @@ class InteractionService:
             raise provider_error
         yield result
         yield InteractionEvent.turn_end(finish_reason)
+
+    async def _record_failed_protected_round(
+        self,
+        session: str,
+        selection: ResolvedModelSelection,
+        prepared: PreparedProviderAdapter | _LegacyPreparedAdapter,
+        accumulator: TurnAccumulator,
+        *,
+        cancelled: bool,
+        round_started: float,
+    ) -> None:
+        if cancelled:
+            await self._record_interrupted_round(
+                session,
+                selection,
+                prepared,
+                accumulator,
+                totals=TurnAccumulator(),
+                costs=[],
+                event_code="chat.cancelled",
+                source="web",
+                round_started=round_started,
+            )
+            return
+
+        cost = estimate_interaction_cost(
+            prepared.price, accumulator.usage, accumulator.attempts, prepared.cost_source
+        )
+        self._record_usage(
+            session,
+            selection,
+            prepared=prepared,
+            usage=accumulator.usage,
+            attempts=accumulator.attempts,
+            cost=cost,
+        )
+        await self._flush_usage()
 
     @staticmethod
     async def _protected_effect(connection, turn, approval, binding):
