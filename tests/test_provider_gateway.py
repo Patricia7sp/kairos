@@ -21,7 +21,7 @@ from kairos_providers.contracts import (
 )
 from kairos_providers.gateway import ProviderGateway
 from kairos_providers.provider_registry import ProviderAdapterRegistry
-from kairos_security.credentials import CredentialRef, CredentialSecret
+from kairos_security.credentials import CredentialNotFoundError, CredentialRef, CredentialSecret
 
 
 def snapshot(provider: str, model: str) -> CatalogSnapshot:
@@ -166,6 +166,7 @@ class ProviderGatewayTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertIs(result.source, CatalogOrigin.CACHE)
             self.assertEqual([model.ref.model for model in result.models], ["gpt-ok"])
+            self.assertEqual(result.expires_at, 200.0)
 
     async def test_refresh_descoberto_persiste_mescla_e_retorna_origem_dinamica(self):
         with TemporaryDirectory() as tmpdir:
@@ -180,6 +181,7 @@ class ProviderGatewayTests(unittest.IsolatedAsyncioTestCase):
                 result.models[0].ref,
             )
             self.assertEqual(store.load("openai").models, result.models)  # type: ignore[union-attr]
+            self.assertEqual(store.load("openai").expires_at, result.expires_at)  # type: ignore[union-attr]
 
     async def test_refresh_rejeita_modelo_de_outro_provider_sem_persistir_ou_mesclar(self):
         with TemporaryDirectory() as tmpdir:
@@ -215,6 +217,35 @@ class ProviderGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adapter.descriptor.id, "openai")
         self.assertEqual(created, [{"api_key": "secret-value", "model": "gpt-ok"}])
         self.assertNotIn("secret-value", repr(gateway.registry))
+
+    def test_credencial_ativa_pode_ser_verificada_sem_revelar_segredo(self):
+        class Secret(CredentialSecret):
+            def reveal(self):
+                raise AssertionError("Revelar é responsabilidade da preparação do adapter")
+
+        class Credentials(FakeCredentials):
+            available = True
+
+            def get(self, ref):
+                if not self.available:
+                    raise CredentialNotFoundError("credencial removida")
+                return Secret({"api_key": "synthetic"})
+
+        registry = ProviderAdapterRegistry()
+        registry.register(
+            ProviderDescriptor("openai", "OpenAI", ("api_key",)), lambda **_: DiscoveringAdapter()
+        )
+        credentials = Credentials("unused")
+        with TemporaryDirectory() as tmpdir:
+            gateway = ProviderGateway(
+                registry,
+                ModelCatalog(),
+                credentials,
+                CatalogSnapshotStore(Path(tmpdir) / "catalog.json"),
+            )
+            self.assertTrue(gateway.has_active_credential("openai"))
+            credentials.available = False
+            self.assertFalse(gateway.has_active_credential("openai"))
 
 
 if __name__ == "__main__":

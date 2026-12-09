@@ -331,6 +331,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   let activeTurnNode = null;
   let generation = 0;
   let probeGeneration = 0;
+  let refreshProtectedSelection;
   const dispose = () => {
     if (disposed) return;
     disposed = true;
@@ -338,6 +339,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     probeGeneration += 1;
     if (frame != null) cancelAnimationFrame(frame);
     frame = null;
+    if (refreshProtectedSelection) removeEventListener("focus", refreshProtectedSelection);
     client?.close();
   };
   signal?.addEventListener("abort", dispose, { once: true });
@@ -355,13 +357,22 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     <div data-chat-load><div class="k-skeleton" style="height:60vh"></div></div>`;
   const nextModel = root.querySelector("[data-next-protected-model]");
   if (nextModel) {
-    void protectedModelsApi.list({ refresh: false, signal }).then(({ selected }) => {
-      if (disposed) return;
-      nextModel.textContent = `Modelo selecionado · ${selected.provider} · ${selected.model}`
-        + (selected.available ? "" : " · indisponível");
-    }).catch(() => {
-      if (!disposed) nextModel.textContent = "Seleção de modelo indisponível.";
-    });
+    let latestRequest = 0;
+    refreshProtectedSelection = async () => {
+      const request = ++latestRequest;
+      try {
+        const { selected } = await protectedModelsApi.list({ refresh: false, signal });
+        if (disposed || request !== latestRequest) return;
+        nextModel.textContent = `Modelo selecionado · ${selected.provider} · ${selected.model}`
+          + (selected.available ? "" : " · indisponível");
+      } catch {
+        if (!disposed && request === latestRequest) {
+          nextModel.textContent = "Seleção de modelo indisponível.";
+        }
+      }
+    };
+    addEventListener("focus", refreshProtectedSelection);
+    void refreshProtectedSelection();
   }
   const load = root.querySelector("[data-chat-load]");
   const [providerPayload, modelPayload, sessionPayload] = protectedMode
@@ -541,6 +552,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
         if (turn.status === "error") restorePendingDraft();
         busy = false;
         updateComposer();
+        void refreshProtectedSelection?.();
       } else {
         scheduleTurn();
       }

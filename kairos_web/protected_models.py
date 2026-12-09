@@ -7,6 +7,7 @@ import logging
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from time import monotonic, time
 
 from fastapi import APIRouter, Request
 from starlette.requests import ClientDisconnect
@@ -16,11 +17,10 @@ from kairos_providers.adapter_contract import ProviderError
 from kairos_providers.catalog import UnknownModelError
 from kairos_providers.contracts import (
     CatalogModel,
-    CatalogOrigin,
     ProviderModelRef,
     SelectionReason,
 )
-from kairos_providers.gateway import ProviderGateway
+from kairos_providers.gateway import ProviderCatalogResult, ProviderGateway
 from kairos_security.credentials import VaultError
 from kairos_state.connection import connect, read_connection
 from kairos_state.repositories import SessionRepository
@@ -29,10 +29,26 @@ from kairos_web.protected_chat import ProtectedChatWeb, _ingress, _json, _respon
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+_REFRESH_INTERVAL = 60.0
 
 
 def model_reference(ref: ProviderModelRef) -> dict[str, str]:
     return {"provider": ref.provider, "model": ref.model}
+
+
+def _has_nonzero_price(model: CatalogModel) -> bool:
+    return any(
+        amount is not None and amount > 0
+        for amount in (model.price.prompt, model.price.completion, model.price.request)
+    )
+
+
+def _paid_choices_allowed(default: CatalogModel | None) -> bool | None:
+    if default is None:
+        return None
+    if default.is_free:
+        return False
+    return True if _has_nonzero_price(default) else None
 
 
 class ProtectedModels:
@@ -43,10 +59,14 @@ class ProtectedModels:
         self._session = session
         self._default = default
         self._gateway = gateway
-        self._offered: frozenset[ProviderModelRef] | None = None
+        self._catalog_result: ProviderCatalogResult | None = None
+        self._next_refresh = 0.0
         self._refresh_lock = asyncio.Lock()
-        default_metadata = self._metadata(default)
-        self._free_only = bool(default_metadata and default_metadata.is_free)
+        try:
+            metadata = gateway.catalog.find(default)
+        except UnknownModelError:
+            metadata = None
+        self._allows_paid = _paid_choices_allowed(metadata)
 
     def _stored(self) -> PersistedSelection | None:
         with read_connection(self._database) as db:
@@ -59,32 +79,35 @@ class ProtectedModels:
                 raise ProtectedModelUnavailable
             sessions.set_selection(self._session, ref, {}, reason=SelectionReason.PROTECTED_BINDING)
 
-    def _metadata(self, ref: ProviderModelRef) -> CatalogModel | None:
-        try:
-            return self._gateway.catalog.find(ref)
-        except UnknownModelError:
-            return None
+    def _valid_catalog(self) -> ProviderCatalogResult | None:
+        catalog = self._catalog_result
+        if catalog is not None and catalog.expires_at is not None and time() <= catalog.expires_at:
+            return catalog
+        return None
 
-    def _eligible(self, model: CatalogModel) -> bool:
-        return (
-            model.ref.provider == self._default.provider
-            and model.is_selectable()
-            and model.capabilities.tools is True
-            and (not self._free_only or model.is_free)
-            and (self._offered is None or model.ref == self._default or model.ref in self._offered)
-        )
+    @staticmethod
+    def _free(model: CatalogModel) -> bool:
+        return model.is_free and not _has_nonzero_price(model)
 
-    def _ready(self, ref: ProviderModelRef) -> bool:
-        try:
-            state = self._gateway.credential_state(ref.provider)
-            if state == "not_required":
-                return True
-            return state == "configured" and self._gateway.prepare(ref).credential_id is not None
-        except VaultError:
-            return False
+    def _eligible_models(
+        self, catalog: ProviderCatalogResult
+    ) -> dict[ProviderModelRef, CatalogModel]:
+        return {
+            model.ref: model
+            for model in catalog.models
+            if (
+                model.ref.provider == self._default.provider
+                and model.is_selectable()
+                and model.capabilities.tools is True
+                and (self._allows_paid is True or self._free(model))
+            )
+        }
 
     async def _refresh(self) -> None:
         async with self._refresh_lock:
+            if monotonic() < self._next_refresh:
+                return
+            self._next_refresh = monotonic() + _REFRESH_INTERVAL
             try:
                 async with asyncio.timeout(5):
                     catalog = await self._gateway.refresh(self._default.provider)
@@ -92,54 +115,69 @@ class ProtectedModels:
                 logger.warning(
                     "protected_model_catalog_unavailable", extra={"error_type": type(exc).__name__}
                 )
+                self._catalog_result = None
                 return
-            if catalog.source == CatalogOrigin.DYNAMIC:
-                self._offered = frozenset(model.ref for model in catalog.models)
+            self._catalog_result = catalog
+            if self._allows_paid is None and self._valid_catalog() is not None:
+                default = next(
+                    (model for model in catalog.models if model.ref == self._default), None
+                )
+                self._allows_paid = _paid_choices_allowed(default)
 
     async def list(self, *, refresh: bool = True) -> dict:
-        ready = await asyncio.to_thread(self._ready, self._default)
-        if refresh and ready:
-            await self._refresh()
         persisted = await asyncio.to_thread(self._stored)
+        ready = await asyncio.to_thread(self._gateway.has_active_credential, self._default.provider)
+        if ready and (refresh or (persisted is not None and self._valid_catalog() is None)):
+            await self._refresh()
         ref = self._default if persisted is None else persisted.ref
-        metadata = self._metadata(ref)
-        options = self._gateway.catalog.list_models(provider=self._default.provider)
+        catalog = self._valid_catalog()
+        options = self._eligible_models(catalog) if ready and catalog is not None else {}
         return {
             "selected": {
                 **model_reference(ref),
-                "available": ready
-                and (persisted is None or (metadata is not None and self._eligible(metadata))),
+                "available": ready and (persisted is None or ref in options),
             },
             "provider_ready": ready,
+            "catalog_state": catalog.source.value if catalog is not None else "unavailable",
             "models": [
                 {
                     **model_reference(model.ref),
                     "name": model.display_name,
-                    "free": model.is_free,
+                    "free": self._free(model),
                 }
-                for model in options
-                if ready and self._eligible(model)
+                for model in sorted(
+                    options.values(),
+                    key=lambda item: (item.display_name.casefold(), item.ref.model),
+                )
             ],
         }
 
     async def select(self, ref: ProviderModelRef) -> None:
+        if ref.provider != self._default.provider:
+            raise LookupError
+        if not await asyncio.to_thread(self._gateway.has_active_credential, ref.provider):
+            raise ProtectedModelUnavailable
+        await self._refresh()
         async with self._refresh_lock:
-            metadata = self._metadata(ref)
-            if metadata is None or not self._eligible(metadata):
-                raise LookupError
-            if not await asyncio.to_thread(self._ready, ref):
+            catalog = self._valid_catalog()
+            if catalog is None:
                 raise ProtectedModelUnavailable
+            if ref not in self._eligible_models(catalog):
+                raise LookupError
             await protected_io(self._save, ref)
 
     async def for_turn(self) -> ProviderModelRef:
         persisted = await asyncio.to_thread(self._stored)
         ref = self._default if persisted is None else persisted.ref
-        if persisted is not None:
-            metadata = self._metadata(ref)
-            if metadata is None or not self._eligible(metadata):
-                raise ProtectedModelUnavailable
-        if not await asyncio.to_thread(self._ready, ref):
+        if ref.provider != self._default.provider or not await asyncio.to_thread(
+            self._gateway.has_active_credential, ref.provider
+        ):
             raise ProtectedModelUnavailable
+        if persisted is not None:
+            await self._refresh()
+            catalog = self._valid_catalog()
+            if catalog is None or ref not in self._eligible_models(catalog):
+                raise ProtectedModelUnavailable
         return ref
 
 

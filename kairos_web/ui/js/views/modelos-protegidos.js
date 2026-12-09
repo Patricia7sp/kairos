@@ -5,6 +5,7 @@ export async function protectedModelsView(root, _route, { signal } = {}) {
     <div class="k-page-head"><h1>Modelos</h1></div>
     <section class="k-card">
       <p data-protected-model-selected>Consultando o modelo atual…</p>
+      <p data-protected-catalog-state hidden></p>
       <form class="k-form" data-protected-model-form hidden>
         <label class="k-field">
           <span class="k-label">Modelo dos próximos turnos</span>
@@ -29,7 +30,7 @@ export async function protectedModelsView(root, _route, { signal } = {}) {
   }
   if (signal?.aborted) return;
 
-  const { models, provider_ready: providerReady } = payload;
+  const { models, provider_ready: providerReady, catalog_state: catalogState } = payload;
   let selected = payload.selected;
   const showSelection = () => {
     current.textContent = `Modelo atual · ${selected.provider} · ${selected.model}`;
@@ -37,10 +38,15 @@ export async function protectedModelsView(root, _route, { signal } = {}) {
   };
   showSelection();
 
+  if (catalogState === "cache") {
+    const notice = root.querySelector("[data-protected-catalog-state]");
+    notice.textContent = "Usando o catálogo salvo. A atualização do provedor está indisponível.";
+    notice.hidden = false;
+  }
   if (!models.length) {
-    status.textContent = providerReady
-      ? "Nenhum modelo elegível disponível no catálogo."
-      : "Provedor indisponível. Verifique a configuração da instalação.";
+    if (!providerReady) status.textContent = "Provedor indisponível. Verifique a configuração da instalação.";
+    else if (catalogState === "unavailable") status.textContent = "Catálogo indisponível. Tente novamente em instantes.";
+    else status.textContent = "Nenhum modelo elegível disponível no catálogo.";
     return;
   }
 
@@ -70,6 +76,14 @@ export async function protectedModelsView(root, _route, { signal } = {}) {
       status.textContent = error.status === 422
         ? "A opção ficou indisponível. Recarregue o catálogo."
         : "Não foi possível confirmar a troca. O serviço pode estar indisponível.";
+      try {
+        const result = await protectedModelsApi.list({ refresh: false, signal });
+        if (signal?.aborted) return;
+        selected = result.selected;
+        showSelection();
+      } catch {
+        if (!signal?.aborted) current.textContent = "Modelo atual indisponível para consulta.";
+      }
     } finally {
       if (!signal?.aborted) input.disabled = submit.disabled = false;
     }
