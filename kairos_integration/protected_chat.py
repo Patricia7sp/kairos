@@ -253,13 +253,15 @@ async def _protected_provider_stream(adapter, request):
                 raise outcome.error
 
 
-async def protected_proposal(adapter, request, binding):
+async def protected_proposal(
+    adapter, request, binding, observe_usage: Callable[[TokenUsage | None], None]
+) -> bool:
     """Valida a proposta de catálogo sem propagar os eventos brutos do provedor."""
-    count, accepted, finished, usage = 0, False, False, None
+    count, accepted, finished = 0, False, False
     async with _protected_provider_stream(adapter, request) as stream:
         async for event in stream:
             if event.kind == "usage":
-                usage = event.usage
+                observe_usage(event.usage)
             elif event.kind == "tool_call":
                 count += 1
                 accepted = count == 1 and not finished and _catalog_call(event, binding)
@@ -268,21 +270,21 @@ async def protected_proposal(adapter, request, binding):
                     accepted = False
                 finished = True
                 accepted &= event.finish_reason == "tool_calls"
-    return accepted and finished, usage
+    return accepted and finished
 
 
 async def protected_text_reply(
-    adapter, request
-) -> tuple[str, str | None, TokenUsage | None, ProviderError | None]:
+    adapter, request, observe_usage: Callable[[TokenUsage | None], None]
+) -> tuple[str, str | None, ProviderError | None]:
     """Retém somente o texto concluído e o uso de um turno sem ferramentas."""
-    chunks, finish_reason, usage = [], None, None
+    chunks, finish_reason = [], None
     try:
         async with _protected_provider_stream(adapter, request) as stream:
             async for event in stream:
                 if event.kind == "tool_call":
                     raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
                 if event.kind == "usage":
-                    usage = event.usage
+                    observe_usage(event.usage)
                 elif event.kind in {"text_delta", "delta"} and finish_reason is None:
                     chunks.append(event.text)
                 elif event.kind == "finish" and finish_reason is None:
@@ -291,13 +293,13 @@ async def protected_text_reply(
         if finish_reason not in {"stop", "length"} or not text.strip():
             raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
     except ProviderError as exc:
-        return "", None, usage, exc
+        return "", None, exc
     except TimeoutError:
-        return "", None, usage, ProviderError(ProviderErrorKind.NETWORK, retryable=True)
+        return "", None, ProviderError(ProviderErrorKind.NETWORK, retryable=True)
     except Exception as exc:  # noqa: BLE001 - registrar apenas contexto sanitizado
         logger.warning("protected_provider_failed", extra={"error_type": type(exc).__name__})
-        return "", None, usage, ProviderError(ProviderErrorKind.INTERNAL, retryable=False)
-    return text, finish_reason, usage, None
+        return "", None, ProviderError(ProviderErrorKind.INTERNAL, retryable=False)
+    return text, finish_reason, None
 
 
 def protected_result(state):

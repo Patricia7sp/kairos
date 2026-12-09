@@ -531,6 +531,96 @@ def test_coordenador_texto_contabiliza_uso_quando_recusa_resposta(deployed_catal
     assert len(gateway.requests) == 1 and not (target.root / target.relative).exists()
 
 
+def _pause_protected_commit(monkeypatch, paused):
+    import asyncio
+
+    from kairos_integration.persistence import SQLiteAsyncInteractionPersistence
+    from kairos_integration.protected_chat import ProtectedChatConnection
+
+    resume_commit = asyncio.Event()
+    append = SQLiteAsyncInteractionPersistence.append_turn_message
+    close_connection = ProtectedChatConnection.close
+
+    async def wait_after_append(persistence, *args, **kwargs):
+        message_id = await append(persistence, *args, **kwargs)
+        paused.set()
+        await resume_commit.wait()
+        return message_id
+
+    async def release_after_close(connection):
+        await close_connection(connection)
+        asyncio.get_running_loop().call_soon(resume_commit.set)
+
+    monkeypatch.setattr(SQLiteAsyncInteractionPersistence, "append_turn_message", wait_after_append)
+    monkeypatch.setattr(ProtectedChatConnection, "close", release_after_close)
+
+
+@pytest.mark.parametrize("phase", ["provider", "commit"])
+def test_coordenador_texto_contabiliza_uso_ao_desconectar(deployed_catalog, monkeypatch, phase):
+    import asyncio
+    from contextlib import closing
+    from threading import Event
+
+    from test_web_protected_chat import SENTINEL, SESSION, _text_message
+
+    from kairos_providers import ProviderEvent, TokenUsage
+    from kairos_state.connection import connect
+    from kairos_web.protected_chat import SUBPROTOCOL
+    from kairos_web.protected_deployment import DATABASE
+
+    app, gateway, _, writer, target, proxy, token = deployed_catalog
+    writer.ledger.revoke(SESSION)
+    paused = Event()
+    drained = Event()
+
+    if phase == "provider":
+
+        async def provider_stream(request):
+            gateway.requests.append(request)
+            yield ProviderEvent(kind="text_delta", text=SENTINEL)
+            yield ProviderEvent(kind="usage", usage=TokenUsage(input_tokens=17, output_tokens=3))
+            paused.set()
+            await asyncio.Future()
+
+        gateway.stream = provider_stream
+    else:
+        gateway.rounds = iter(
+            (
+                [
+                    ProviderEvent(kind="text_delta", text="Olá!"),
+                    ProviderEvent(kind="usage", usage=TokenUsage(input_tokens=17, output_tokens=3)),
+                    ProviderEvent(kind="finish", finish_reason="stop"),
+                ],
+            )
+        )
+        _pause_protected_commit(monkeypatch, paused)
+
+    async def observed_app(scope, receive, send):
+        try:
+            await app(scope, receive, send)
+        finally:
+            if scope["type"] == "websocket":
+                drained.set()
+
+    with (
+        _model_client(observed_app, proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _text_message(ws)
+        assert ws.receive_json()["type"] == "turn_start"
+        assert paused.wait(timeout=5)
+        ws.close()
+        assert drained.wait(timeout=5)
+    with closing(connect(DATABASE)) as connection:
+        row = connection.execute(
+            "SELECT api_call_count,input_tokens,output_tokens FROM session_model_usage WHERE session_id=?",
+            (SESSION,),
+        ).fetchone()
+        assert row is not None and tuple(row) == (1, 17, 3)
+        assert SENTINEL not in "\n".join(connection.iterdump())
+    assert len(gateway.requests) == 1 and not (target.root / target.relative).exists()
+
+
 def test_modelo_protegido_salva_e_carrega_sem_inferencia(deployed_catalog):
     from test_web_protected_chat import SESSION
 

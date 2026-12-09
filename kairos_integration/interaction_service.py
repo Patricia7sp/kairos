@@ -66,7 +66,7 @@ from kairos_providers import (
     ResolvedModelSelection,
     TokenUsage,
 )
-from kairos_providers._async_cleanup import run_persistent_cleanup
+from kairos_providers._async_cleanup import complete_cleanup, run_persistent_cleanup
 from kairos_providers.contracts import SelectionReason
 from kairos_providers.gateway import (
     PreparedProviderAdapter,
@@ -371,55 +371,86 @@ class InteractionService:
             ),
         )
         yield InteractionEvent.turn_start(snapshot, session)
-        finish_reason = "stop"
-        provider_error = None
-        if turn is None:
-            reply, finish_reason, usage, provider_error = await protected_text_reply(
-                prepared.create_adapter(), request
-            )
-            result = InteractionEvent(
-                kind=InteractionEventKind.DELTA, conversation_id=session, text=reply
-            )
-        else:
-            allowed, usage = await protected_proposal(prepared.create_adapter(), request, binding)
-            if allowed:
-                approval = await protected_io(
-                    connection.flow.writer.prepare, turn, binding.target, TEMPLATE
+        adapter = prepared.create_adapter()
+        safe_result = TurnAccumulator(attempts=1)
+
+        def observe_usage(usage: TokenUsage | None) -> None:
+            if usage is not None:
+                safe_result.usage = usage
+
+        try:
+            finish_reason = "stop"
+            provider_error = None
+            if turn is None:
+                reply, finish_reason, provider_error = await protected_text_reply(
+                    adapter, request, observe_usage
                 )
-                call = CanonicalToolCall(id=approval.id, name="write_file", arguments="{}")
-                yield InteractionEvent(
-                    kind=InteractionEventKind.TOOL_CALL,
-                    conversation_id=session,
-                    tool_call=call,
-                )
-                yield replace(
-                    InteractionEvent.tool_approval_request(approval.id, call, session),
-                    approval_summary=binding.summary(approval.expires_at),
-                )
-                state = await self._protected_effect(connection, turn, approval, binding)
-                output, reply = protected_result(state)
-                result = InteractionEvent.from_tool_result(
-                    InteractionToolResult(call.id, output, is_error=state != "succeeded"),
-                    session,
-                )
-            else:
-                _, reply = protected_result("denied")
                 result = InteractionEvent(
                     kind=InteractionEventKind.DELTA, conversation_id=session, text=reply
                 )
-        safe_result = TurnAccumulator(
-            text=reply, finish_reason=finish_reason, usage=usage, attempts=1, error=provider_error
+            else:
+                allowed = await protected_proposal(adapter, request, binding, observe_usage)
+                if allowed:
+                    approval = await protected_io(
+                        connection.flow.writer.prepare, turn, binding.target, TEMPLATE
+                    )
+                    call = CanonicalToolCall(id=approval.id, name="write_file", arguments="{}")
+                    yield InteractionEvent(
+                        kind=InteractionEventKind.TOOL_CALL,
+                        conversation_id=session,
+                        tool_call=call,
+                    )
+                    yield replace(
+                        InteractionEvent.tool_approval_request(approval.id, call, session),
+                        approval_summary=binding.summary(approval.expires_at),
+                    )
+                    state = await self._protected_effect(connection, turn, approval, binding)
+                    output, reply = protected_result(state)
+                    result = InteractionEvent.from_tool_result(
+                        InteractionToolResult(call.id, output, is_error=state != "succeeded"),
+                        session,
+                    )
+                else:
+                    _, reply = protected_result("denied")
+                    result = InteractionEvent(
+                        kind=InteractionEventKind.DELTA, conversation_id=session, text=reply
+                    )
+        except (asyncio.CancelledError, GeneratorExit):
+            await complete_cleanup(
+                partial(
+                    self._record_interrupted_round,
+                    session,
+                    selection,
+                    prepared,
+                    safe_result,
+                    totals=TurnAccumulator(),
+                    costs=[],
+                    event_code="chat.cancelled",
+                    source="web",
+                    round_started=started,
+                ),
+                task_name="kairos-chat-protected-interrupted-round",
+            )
+            raise
+        safe_result.text = reply
+        safe_result.finish_reason = finish_reason
+        safe_result.error = provider_error
+        cost = estimate_interaction_cost(
+            prepared.price, safe_result.usage, safe_result.attempts, prepared.cost_source
         )
-        cost = estimate_interaction_cost(prepared.price, usage, 1, prepared.cost_source)
-        await self._commit_provider_round(
-            session,
-            selection,
-            prepared,
-            safe_result,
-            cost=cost,
-            turn_accounting={},
-            source="web",
-            round_started=started,
+        await complete_cleanup(
+            partial(
+                self._commit_provider_round,
+                session,
+                selection,
+                prepared,
+                safe_result,
+                cost=cost,
+                turn_accounting={},
+                source="web",
+                round_started=started,
+            ),
+            task_name="kairos-chat-protected-round-commit",
         )
         if provider_error is not None:
             raise provider_error
