@@ -442,6 +442,95 @@ def test_coordenador_entrega_grafo_de_modulos_versionado(deployed_catalog):
             assert "javascript" in result.headers["content-type"]
 
 
+def test_coordenador_texto_sem_grant_respeita_retirada_do_catalogo(deployed_catalog):
+    from test_web_protected_chat import SENTINEL, SESSION, _message, _receive_until, _text_message
+
+    from kairos_providers import ProviderEvent, ProviderModelRef
+    from kairos_web.protected_chat import SUBPROTOCOL
+
+    app, gateway, _, writer, target, proxy, token = deployed_catalog
+    writer.ledger.revoke(SESSION)
+    gateway.rounds = iter(
+        (
+            [
+                ProviderEvent(kind="text_delta", text="Olá!"),
+                ProviderEvent(kind="reasoning_delta", reasoning=SENTINEL),
+                ProviderEvent(kind="finish", finish_reason="stop"),
+            ],
+        )
+    )
+    with (
+        _model_client(app, proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _text_message(ws)
+        reply = _receive_until(ws, "turn_end")
+        assert [frame["type"] for frame in reply] == ["turn_start", "delta", "turn_end"]
+        assert reply[1]["text"] == "Olá!" and SENTINEL not in repr(reply)
+        _message(ws)
+        assert _receive_until(ws, "turn_error")[-1]["error_kind"] == "approval_not_found"
+        writer.ledger.retire_catalog(SESSION)
+        _text_message(ws)
+        assert _receive_until(ws, "turn_error")[-1]["error_kind"] == "approval_not_found"
+    (request,) = gateway.requests
+    assert request.model == ProviderModelRef("openrouter", "test/model") and request.tools == ()
+    (message,) = request.messages
+    assert message.role == "user" and message.content[0].value == "Olá"
+    assert not (target.root / target.relative).exists()
+
+
+@pytest.mark.parametrize("failure", ["policy", "rate_limit", "incompatible"])
+def test_coordenador_texto_contabiliza_uso_quando_recusa_resposta(deployed_catalog, failure):
+    from contextlib import closing
+
+    from test_web_protected_chat import SENTINEL, SESSION, _receive_until, _text_message
+
+    from kairos_providers import (
+        CanonicalToolCall,
+        ProviderError,
+        ProviderErrorKind,
+        ProviderEvent,
+        TokenUsage,
+    )
+    from kairos_state.connection import connect
+    from kairos_web.protected_chat import SUBPROTOCOL
+    from kairos_web.protected_deployment import DATABASE
+
+    app, gateway, _, writer, target, proxy, token = deployed_catalog
+    writer.ledger.revoke(SESSION)
+    failure_event = (
+        ProviderEvent(kind="tool_call", tool_call=CanonicalToolCall("call", "write_file", SENTINEL))
+        if failure == "incompatible"
+        else ProviderError(ProviderErrorKind(failure), SENTINEL, retryable=True)
+    )
+    gateway.rounds = iter(
+        (
+            [
+                ProviderEvent(kind="text_delta", text=SENTINEL),
+                ProviderEvent(kind="usage", usage=TokenUsage(input_tokens=17, output_tokens=3)),
+                failure_event,
+            ],
+        )
+    )
+    with (
+        _model_client(app, proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _text_message(ws)
+        frames = _receive_until(ws, "turn_error")
+        assert frames[-1]["error_kind"] == f"provider_{failure}"
+    assert [frame["type"] for frame in frames] == ["turn_start", "turn_error"]
+    with closing(connect(DATABASE)) as connection:
+        row = connection.execute(
+            "SELECT api_call_count,input_tokens,output_tokens FROM session_model_usage WHERE session_id=?",
+            (SESSION,),
+        ).fetchone()
+        assert row is not None and tuple(row) == (1, 17, 3)
+        assert SENTINEL not in "\n".join(connection.iterdump())
+    assert SENTINEL not in repr(frames)
+    assert len(gateway.requests) == 1 and not (target.root / target.relative).exists()
+
+
 def test_modelo_protegido_salva_e_carrega_sem_inferencia(deployed_catalog):
     from test_web_protected_chat import SESSION
 

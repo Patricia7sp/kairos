@@ -291,6 +291,7 @@ class InteractionService:
                 raise ChatApprovalDenied()
             binding = connection.bind(session)
             admission = self._admission.admit() if self._admission is not None else nullcontext()
+            terminal = None
             async with admission, self._turn_ownership.acquire(session, "web") as lease:
                 try:
                     async with aclosing(
@@ -303,6 +304,8 @@ class InteractionService:
                                 yield event
                 finally:
                     await connection.detach()
+            if terminal is None:
+                raise RuntimeError("Turno protegido terminou sem evento final.")
             yield terminal
         except ProtectedModelUnavailable:
             yield InteractionEvent.turn_error(
@@ -369,8 +372,9 @@ class InteractionService:
         )
         yield InteractionEvent.turn_start(snapshot, session)
         finish_reason = "stop"
+        provider_error = None
         if turn is None:
-            reply, finish_reason, usage = await protected_text_reply(
+            reply, finish_reason, usage, provider_error = await protected_text_reply(
                 prepared.create_adapter(), request
             )
             result = InteractionEvent(
@@ -404,7 +408,7 @@ class InteractionService:
                     kind=InteractionEventKind.DELTA, conversation_id=session, text=reply
                 )
         safe_result = TurnAccumulator(
-            text=reply, finish_reason=finish_reason, usage=usage, attempts=1
+            text=reply, finish_reason=finish_reason, usage=usage, attempts=1, error=provider_error
         )
         cost = estimate_interaction_cost(prepared.price, usage, 1, prepared.cost_source)
         await self._commit_provider_round(
@@ -417,6 +421,8 @@ class InteractionService:
             source="web",
             round_started=started,
         )
+        if provider_error is not None:
+            raise provider_error
         yield result
         yield InteractionEvent.turn_end(finish_reason)
 

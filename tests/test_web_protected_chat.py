@@ -18,8 +18,6 @@ from kairos_integration.protected_chat import ProtectedBinding, ProtectedChatFlo
 from kairos_integration.turn_ownership import SQLiteAsyncTurnLeaseBackend
 from kairos_providers import (
     CanonicalToolCall,
-    ProviderError,
-    ProviderErrorKind,
     ProviderEvent,
     ProviderModelRef,
 )
@@ -100,6 +98,10 @@ def _message(ws, *, session=SESSION):
     ws.send_json(
         {"type": "message", "session_id": session, "content": "Crie as anotações.", "tools": True}
     )
+
+
+def _text_message(ws):
+    ws.send_json({"type": "message", "session_id": SESSION, "content": "Olá", "tools": False})
 
 
 def _receive_until(ws, kind):
@@ -292,56 +294,21 @@ def test_wss_aprovacao_real_sem_eco_no_turno_seguinte(site, caplog):
     assert SENTINEL not in "\n".join(db.iterdump())
 
 
-def test_wss_responde_texto_sem_concessao_e_continua_recusando_escrita(site):
-    client, target, configure, db = site
-    server.app.state.protected_chat.flow.ledger.revoke(SESSION)
+def test_wss_texto_recusa_vinculo_sem_catalogo_registrado(site):
+    client, target, configure, _ = site
     gateway = configure(
         [
             [
                 ProviderEvent(kind="text_delta", text="Olá!"),
-                ProviderEvent(kind="reasoning_delta", reasoning=SENTINEL),
                 ProviderEvent(kind="finish", finish_reason="stop"),
             ]
         ]
     )
     with _ws(client) as ws:
-        ws.send_json({"type": "message", "session_id": SESSION, "content": "Olá", "tools": False})
-        reply = _receive_until(ws, "turn_end")
-        assert [frame["type"] for frame in reply] == ["turn_start", "delta", "turn_end"]
-        assert reply[1]["text"] == "Olá!"
-        _message(ws)
-        assert _receive_until(ws, "turn_error")[-1]["error_kind"] == "approval_not_found"
-    (request,) = gateway.requests
-    assert request.model == ProviderModelRef("openrouter", "test/model")
-    assert request.tools == ()
-    (message,) = request.messages
-    assert message.role == "user" and message.content[0].value == "Olá"
-    assert SENTINEL not in repr(reply) + "\n".join(db.iterdump())
-    assert not target.exists()
-
-
-def test_wss_texto_recusa_ferramenta_inesperada_sem_eco(site):
-    client, target, configure, db = site
-    gateway = configure([round_for()])
-    with _ws(client) as ws:
-        ws.send_json({"type": "message", "session_id": SESSION, "content": "Olá", "tools": False})
+        _text_message(ws)
         frames = _receive_until(ws, "turn_error")
-    assert [frame["type"] for frame in frames] == ["turn_start", "turn_error"]
-    assert frames[-1]["error_kind"] == "provider_incompatible"
-    assert SENTINEL not in repr(frames) + "\n".join(db.iterdump())
-    assert len(gateway.requests) == 1 and not target.exists()
-
-
-@pytest.mark.parametrize("kind", [ProviderErrorKind.POLICY, ProviderErrorKind.RATE_LIMIT])
-def test_wss_texto_informa_motivo_sanitizado_do_provedor(site, kind):
-    client, target, configure, _ = site
-    configure([[ProviderError(kind, SENTINEL, retryable=True)]])
-    with _ws(client) as ws:
-        ws.send_json({"type": "message", "session_id": SESSION, "content": "Olá", "tools": False})
-        frames = _receive_until(ws, "turn_error")
-    assert frames[-1]["error_kind"] == f"provider_{kind}"
-    assert SENTINEL not in repr(frames)
-    assert not target.exists()
+    assert frames[-1]["error_kind"] == "approval_not_found"
+    assert gateway.requests == [] and not target.exists()
 
 
 def test_disconnect_cerca_pedido_pendente_e_reconnect_so_consulta(site):

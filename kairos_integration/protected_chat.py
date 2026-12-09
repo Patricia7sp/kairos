@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -14,7 +15,7 @@ from typing import TypeVar
 
 from kairos_integration.chat_tools import _body_arguments
 from kairos_integration.protected_channel import CatalogDestination, SocketProtectedWriter
-from kairos_providers import ProviderError, ProviderErrorKind, ProviderModelRef
+from kairos_providers import ProviderError, ProviderErrorKind, ProviderModelRef, TokenUsage
 from kairos_providers._async_cleanup import run_persistent_cleanup
 from kairos_state.repositories.chat_approvals import ChatApprovalDenied, protected_chat_session
 from kairos_state.writes import is_busy_error
@@ -23,6 +24,7 @@ from kairos_tools.protected_chat_create import TEMPLATE, CreateTarget, Protected
 _SAFE_LABEL = re.compile(r"[\w .-]{1,80}")
 _SESSION = re.compile(r"protected_[a-f0-9]{32}")
 T = TypeVar("T")
+logger = logging.getLogger(__name__)
 
 
 class ProtectedModelUnavailable(RuntimeError):
@@ -121,13 +123,14 @@ class ProtectedChatFlow:
         return replace(binding, model=await self._select_model())
 
     async def verify_text_binding(self, session: str, binding: ProtectedBinding) -> None:
-        if isinstance(binding.target, CatalogDestination):
-            catalog = await protected_io(self.ledger.catalog, session)
-            if (catalog.generation, catalog.destination) != (
-                binding.target.generation,
-                binding.target.relative,
-            ):
-                raise ChatApprovalDenied()
+        if not isinstance(binding.target, CatalogDestination):
+            raise ChatApprovalDenied()
+        catalog = await protected_io(self.ledger.catalog, session)
+        if (catalog.generation, catalog.destination) != (
+            binding.target.generation,
+            binding.target.relative,
+        ):
+            raise ChatApprovalDenied()
 
     def binding(self, session: str) -> ProtectedBinding:
         try:
@@ -268,23 +271,33 @@ async def protected_proposal(adapter, request, binding):
     return accepted and finished, usage
 
 
-async def protected_text_reply(adapter, request):
+async def protected_text_reply(
+    adapter, request
+) -> tuple[str, str | None, TokenUsage | None, ProviderError | None]:
     """Retém somente o texto concluído e o uso de um turno sem ferramentas."""
     chunks, finish_reason, usage = [], None, None
-    async with _protected_provider_stream(adapter, request) as stream:
-        async for event in stream:
-            if event.kind == "tool_call":
-                raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
-            if event.kind == "usage":
-                usage = event.usage
-            elif event.kind in {"text_delta", "delta"} and finish_reason is None:
-                chunks.append(event.text)
-            elif event.kind == "finish" and finish_reason is None:
-                finish_reason = event.finish_reason
-    text = "".join(chunks)
-    if finish_reason not in {"stop", "length"} or not text.strip():
-        raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
-    return text, finish_reason, usage
+    try:
+        async with _protected_provider_stream(adapter, request) as stream:
+            async for event in stream:
+                if event.kind == "tool_call":
+                    raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
+                if event.kind == "usage":
+                    usage = event.usage
+                elif event.kind in {"text_delta", "delta"} and finish_reason is None:
+                    chunks.append(event.text)
+                elif event.kind == "finish" and finish_reason is None:
+                    finish_reason = event.finish_reason
+        text = "".join(chunks)
+        if finish_reason not in {"stop", "length"} or not text.strip():
+            raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
+    except ProviderError as exc:
+        return "", None, usage, exc
+    except TimeoutError:
+        return "", None, usage, ProviderError(ProviderErrorKind.NETWORK, retryable=True)
+    except Exception as exc:  # noqa: BLE001 - registrar apenas contexto sanitizado
+        logger.warning("protected_provider_failed", extra={"error_type": type(exc).__name__})
+        return "", None, usage, ProviderError(ProviderErrorKind.INTERNAL, retryable=False)
+    return text, finish_reason, usage, None
 
 
 def protected_result(state):
