@@ -3,6 +3,7 @@
 import { api } from "../api.js";
 import { ChatClient, isProtectedChat } from "../chat-client.js";
 import { icons } from "../icons.js";
+import { protectedModelsApi } from "../protected-models-api.js";
 import { mergeSelectionParameters } from "../selection-parameters.js";
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) =>
@@ -281,6 +282,7 @@ const messageMarkup = (message) => message.role === "tool"
 
 export const turnMarkup = (turn) => `<article class="k-chat-message k-chat-message--assistant"${turn.status === "streaming" ? " data-active-turn" : ""}>
   <header>Kairos</header><p>${esc(turn.text)}${turn.status === "streaming" ? '<span class="k-chat__cursor" aria-hidden="true"></span>' : ""}</p>
+  ${turn.selection?.reason === "protected_binding" ? `<small>${esc(turn.selection.provider)} · ${esc(turn.selection.model)}</small>` : ""}
   ${turn.reasoning ? `<details><summary>Raciocínio</summary><p>${esc(turn.reasoning)}</p></details>` : ""}
   ${turn.tools.map(toolMarkup).join("")}
   ${turn.error ? `<div class="k-error" role="alert">${esc(turn.error)}</div>` : ""}
@@ -322,13 +324,14 @@ const modelsHash = (sessionId, selection, persisted) => {
   return `#/modelos?${params}`;
 };
 
-export async function chatView(root, _route, { signal } = {}) {
+export async function chatView(root, _route, { signal, protectedModels = false } = {}) {
   let disposed = false;
   let client = null;
   let frame = null;
   let activeTurnNode = null;
   let generation = 0;
   let probeGeneration = 0;
+  let refreshProtectedSelection;
   const dispose = () => {
     if (disposed) return;
     disposed = true;
@@ -336,6 +339,7 @@ export async function chatView(root, _route, { signal } = {}) {
     probeGeneration += 1;
     if (frame != null) cancelAnimationFrame(frame);
     frame = null;
+    if (refreshProtectedSelection) removeEventListener("focus", refreshProtectedSelection);
     client?.close();
   };
   signal?.addEventListener("abort", dispose, { once: true });
@@ -347,8 +351,29 @@ export async function chatView(root, _route, { signal } = {}) {
   const route = parsedChatRoute();
   const protectedMode = isProtectedChat(route.sessionId);
   root.innerHTML = `<div class="k-page-head"><h1>${protectedMode ? "Chat protegido" : "Chat"}</h1>
+    ${protectedMode && protectedModels ? `<p><span data-next-protected-model></span>
+      <a class="k-btn k-btn--ghost" href="#/modelos" data-protected-model-link>Trocar modelo</a></p>` : ""}
     ${protectedMode ? "" : "<p>Conversas sobre o mesmo serviço usado pelo terminal.</p>"}</div>
     <div data-chat-load><div class="k-skeleton" style="height:60vh"></div></div>`;
+  const nextModel = root.querySelector("[data-next-protected-model]");
+  if (nextModel) {
+    let latestRequest = 0;
+    refreshProtectedSelection = async () => {
+      const request = ++latestRequest;
+      try {
+        const { selected } = await protectedModelsApi.list({ refresh: false, signal });
+        if (disposed || request !== latestRequest) return;
+        nextModel.textContent = `Modelo selecionado · ${selected.provider} · ${selected.model}`
+          + (selected.available ? "" : " · indisponível");
+      } catch {
+        if (!disposed && request === latestRequest) {
+          nextModel.textContent = "Seleção de modelo indisponível.";
+        }
+      }
+    };
+    addEventListener("focus", refreshProtectedSelection);
+    void refreshProtectedSelection();
+  }
   const load = root.querySelector("[data-chat-load]");
   const [providerPayload, modelPayload, sessionPayload] = protectedMode
     ? [{}, {}, {}]
@@ -365,6 +390,11 @@ export async function chatView(root, _route, { signal } = {}) {
   const status = chat.querySelector("[data-chat-status]");
   const readiness = chat.querySelector("[data-chat-readiness]");
   const changeModel = chat.querySelector("[data-change-model]");
+  const protectedModelLinks = protectedMode && protectedModels
+    ? document.querySelectorAll("[data-protected-model-link], [data-rota=modelos]") : [];
+  signal?.addEventListener("abort", () => {
+    for (const link of protectedModelLinks) link.removeAttribute("target");
+  }, { once: true });
   const firstModelSession = sessionPayload.sessions?.find((item) => item.execution_kind !== "agent_runtime");
   let sessionId = route.wantsNew
     ? (route.sessionId || newConversationId())
@@ -384,8 +414,12 @@ export async function chatView(root, _route, { signal } = {}) {
 
   const updateNavigation = () => {
     if (!persisted) storeDraft(sessionId, selection);
-    changeModel.href = modelsHash(sessionId, selection, persisted);
+    changeModel.href = protectedMode ? "#/modelos" : modelsHash(sessionId, selection, persisted);
     changeModel.setAttribute("aria-disabled", String(busy));
+    for (const link of protectedModelLinks) {
+      link.target = busy ? "_blank" : "_self";
+      link.rel = "noopener";
+    }
     for (const button of chat.querySelectorAll("[data-session-id], [data-new-chat], [data-menu-action]")) {
       button.disabled = busy;
     }
@@ -518,6 +552,7 @@ export async function chatView(root, _route, { signal } = {}) {
         if (turn.status === "error") restorePendingDraft();
         busy = false;
         updateComposer();
+        void refreshProtectedSelection?.();
       } else {
         scheduleTurn();
       }

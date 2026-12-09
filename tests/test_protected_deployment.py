@@ -206,17 +206,72 @@ def test_cadastro_e_grant_sao_distintos_e_geracao_antiga_e_recusada(tmp_path):
 @pytest.fixture
 def deployed_catalog(tmp_path, monkeypatch):
     from contextlib import closing
+    from decimal import Decimal
 
     from test_chat_search_loop import RoundGateway
     from test_web_protected_chat import FILE, ORIGIN, SESSION, round_for
 
+    from kairos_providers.catalog import ModelCatalog
+    from kairos_providers.contracts import (
+        CatalogModel,
+        CatalogOrigin,
+        ModelCapabilities,
+        ModelPrice,
+        ProviderModelRef,
+    )
+    from kairos_providers.gateway import ProviderCatalogResult
     from kairos_state.connection import connect, initialize_schema
     from kairos_state.repositories.chat_approvals import ChatApprovalLedger
     from kairos_tools.protected_chat_create import ProtectedChatCreate
-    from kairos_web import protected_deployment, server
+    from kairos_web import protected_deployment, protected_models, server
+
+    clock = [time.monotonic(), time.time()]
 
     class Gateway(RoundGateway):
         closed = False
+        credentials = "configured"
+        refresh_count = 0
+        catalog_source = CatalogOrigin.DYNAMIC
+        catalog_expiry = None
+        refresh_failure = None
+        has_saved_catalog = False
+
+        def __init__(self, rounds):
+            super().__init__(rounds)
+            self.catalog = ModelCatalog()
+            self.models = tuple(
+                CatalogModel(
+                    ProviderModelRef("openrouter", model),
+                    model,
+                    ModelCapabilities(chat=True, tools=tools),
+                    price=ModelPrice(prompt=Decimal("0.01")),
+                )
+                for model, tools in (
+                    ("test/model", True),
+                    ("test/next", True),
+                    ("test/no-tools", None),
+                )
+            )
+            self.catalog.merge(self.models, origin=CatalogOrigin.DYNAMIC)
+
+        async def refresh(self, provider):
+            assert provider == "openrouter"
+            self.refresh_count += 1
+            if self.refresh_failure is not None:
+                raise self.refresh_failure
+            self.catalog.merge(self.models, origin=self.catalog_source)
+            expiry = self.catalog_expiry if self.catalog_expiry is not None else clock[1] + 3600
+            return ProviderCatalogResult(self.models, self.catalog_source, expiry)
+
+        def cached_catalog(self, provider):
+            assert provider == "openrouter"
+            if not self.has_saved_catalog:
+                return ProviderCatalogResult((), CatalogOrigin.CACHE)
+            return ProviderCatalogResult(self.models, CatalogOrigin.CACHE, clock[1] + 3600)
+
+        def has_active_credential(self, provider):
+            assert provider == "openrouter"
+            return self.credentials == "configured"
 
         async def aclose(self):
             self.closed = True
@@ -261,6 +316,14 @@ def deployed_catalog(tmp_path, monkeypatch):
     writer.register_catalog(SESSION, target, "Projeto", "Catálogo privado")
     writer.grant_catalog(SESSION, target, expires_at=time.time() + 120)
     gateway = Gateway([round_for()])
+
+    def advance_catalog_clock(seconds=7200):
+        clock[0] += seconds
+        clock[1] += seconds
+
+    monkeypatch.setattr(protected_models, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(protected_models, "time", lambda: clock[1])
+    gateway.advance_catalog_clock = advance_catalog_clock
     return (
         protected_deployment.protected_dashboard(gateway=gateway),
         gateway,
@@ -340,6 +403,347 @@ def test_coordenador_autentica_e_executa_catalogo_pelo_socket_local(catalog_serv
         assert client.post("/api/auth/logout").status_code == 200
     assert gateway.closed
     assert len(gateway.requests) == 1
+
+
+def _model_client(app, proxy, token):
+    from starlette.testclient import TestClient
+    from test_web_protected_chat import ORIGIN
+
+    from kairos_web import server
+
+    return TestClient(
+        app,
+        base_url="http://example.test",
+        client=(proxy, 12000),
+        headers={
+            "Origin": ORIGIN,
+            "X-Forwarded-Proto": "https",
+            "Cookie": f"{server.SESSION_COOKIE}={token}",
+        },
+    )
+
+
+def test_modelo_protegido_salva_e_carrega_sem_inferencia(deployed_catalog):
+    from test_web_protected_chat import SESSION
+
+    from kairos_state.repositories.chat_approvals import ChatApprovalDenied
+    from kairos_web.protected_deployment import protected_dashboard
+
+    app, gateway, _, writer, _, proxy, token = deployed_catalog
+    writer.ledger.revoke(SESSION)
+    path = "/api/protected/models"
+    with _model_client(app, proxy, token) as client:
+        response = client.get(path, headers={"Origin": ""})
+        assert response.status_code == 200
+        assert response.json()["selected"]["model"] == "test/model"
+        assert {model["model"] for model in response.json()["models"]} == {
+            "test/model",
+            "test/next",
+        }
+        assert client.post(path, json={"provider": "openrouter", "model": "test/next"}).json() == {
+            "provider": "openrouter",
+            "model": "test/next",
+        }
+    restarted_gateway = type(gateway)([])
+    with _model_client(protected_dashboard(gateway=restarted_gateway), proxy, token) as client:
+        assert client.get(path).json()["selected"]["model"] == "test/next"
+    with pytest.raises(ChatApprovalDenied):
+        writer.ledger.scope_generation(SESSION)
+    assert gateway.requests == []
+    assert restarted_gateway.requests == []
+
+
+def test_modelo_protegido_recusa_origem_indevida_e_modelo_inelegivel(deployed_catalog):
+    app, _, _, _, _, proxy, token = deployed_catalog
+    path = "/api/protected/models"
+    model = {"provider": "openrouter", "model": "test/next"}
+    with _model_client(app, proxy, token) as client:
+        assert client.get(path, headers={"Cookie": ""}).status_code == 401
+        assert client.post(path, json=model, headers={"Cookie": ""}).status_code == 401
+        for origin in ("", "https://other.test"):
+            assert client.post(path, json=model, headers={"Origin": origin}).status_code == 403
+        origin = client.headers.pop("Origin")
+        assert client.post(path, json=model).status_code == 403
+        client.headers["Origin"] = origin
+        assert (
+            client.post(path, json=model, headers={"X-Forwarded-Proto": "http"}).status_code == 403
+        )
+        assert client.post(path, json={**model, "session_id": "another"}).status_code == 400
+        for invalid in (
+            {"provider": "another", "model": "test/next"},
+            {"provider": "openrouter", "model": "test/no-tools"},
+        ):
+            assert client.post(path, json=invalid).status_code == 422
+        assert client.get(path).json()["selected"]["model"] == "test/model"
+
+
+@pytest.mark.parametrize("in_catalog", [False, True])
+def test_custo_desconhecido_do_padrao_so_permite_opcoes_gratuitas(
+    deployed_catalog, monkeypatch, in_catalog
+):
+    from kairos_providers.contracts import CatalogModel, ModelCapabilities, ProviderModelRef
+    from kairos_web.protected_deployment import protected_dashboard
+
+    _, gateway, _, _, _, proxy, token = deployed_catalog
+    default = "test/provisioned" if in_catalog else "test/provisioned:free"
+    monkeypatch.setenv("KAIROS_E14B_MODEL", default)
+    if in_catalog:
+        gateway.models += (
+            CatalogModel(
+                ProviderModelRef("openrouter", default),
+                "Padrão",
+                ModelCapabilities(chat=True, tools=True),
+            ),
+        )
+    free = CatalogModel(
+        ProviderModelRef("openrouter", "test/alternate:free"),
+        "Opção gratuita",
+        ModelCapabilities(chat=True, tools=True),
+    )
+    gateway.models += (free,)
+    path = "/api/protected/models"
+    with _model_client(protected_dashboard(gateway=gateway), proxy, token) as client:
+        assert (
+            client.post(path, json={"provider": "openrouter", "model": "test/next"}).status_code
+            == 422
+        )
+        assert [item["model"] for item in client.get(path).json()["models"]] == [
+            "test/alternate:free"
+        ]
+        assert (
+            client.post(
+                path, json={"provider": "openrouter", "model": "test/alternate:free"}
+            ).status_code
+            == 200
+        )
+    assert gateway.requests == []
+
+
+def test_falha_de_gravacao_preserva_modelo_depois_de_reiniciar(deployed_catalog):
+    from contextlib import closing
+
+    from kairos_state.connection import connect
+    from kairos_web import protected_deployment
+
+    app, gateway, _, _, _, proxy, token = deployed_catalog
+    path = "/api/protected/models"
+    model = {"provider": "openrouter", "model": "test/next"}
+    with _model_client(app, proxy, token) as client:
+        assert client.post(path, json=model).status_code == 200
+        with closing(connect(protected_deployment.DATABASE)) as db:
+            db.execute(
+                """CREATE TRIGGER reject_model_change BEFORE UPDATE OF model ON sessions
+                   BEGIN SELECT RAISE(ABORT, 'fixture rejeitou a escrita'); END"""
+            )
+        assert client.post(path, json={**model, "model": "test/model"}).status_code == 503
+        assert client.get(path).json()["selected"]["model"] == "test/next"
+    with _model_client(
+        protected_deployment.protected_dashboard(gateway=gateway), proxy, token
+    ) as client:
+        assert client.get(path).json()["selected"]["model"] == "test/next"
+
+
+@pytest.mark.parametrize(
+    ("selected", "replacement"), [("test/next", "test/model"), ("test/model", "test/next")]
+)
+def test_modelo_que_saiu_do_catalogo_recusa_turno_sem_fallback(
+    catalog_server, selected, replacement
+):
+    from test_web_protected_chat import _message
+
+    from kairos_web.protected_chat import SUBPROTOCOL
+
+    app, gateway, _, proxy, token = catalog_server
+    path = "/api/protected/models"
+    model = {"provider": "openrouter", "model": selected}
+    with _model_client(app, proxy, token) as client:
+        assert client.post(path, json=model).status_code == 200
+        gateway.models = tuple(entry for entry in gateway.models if entry.ref.model != selected)
+        gateway.advance_catalog_clock()
+        assert client.get(path).json()["selected"] == {**model, "available": False}
+        with client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws:
+            _message(ws)
+            event = ws.receive_json()
+            assert event["type"] == "turn_error"
+            assert event["error_kind"] == "protected_model_unavailable"
+        assert not gateway.requests
+        assert client.post(path, json={**model, "model": replacement}).status_code == 200
+
+
+def test_turno_recarrega_catalogo_apos_reinicio_sem_snapshot(catalog_server):
+    from test_web_protected_chat import _message, _receive_until, round_for
+
+    from kairos_providers.catalog import ModelCatalog
+    from kairos_web.protected_chat import SUBPROTOCOL
+    from kairos_web.protected_deployment import protected_dashboard
+
+    app, gateway, _, proxy, token = catalog_server
+    path = "/api/protected/models"
+    with _model_client(app, proxy, token) as client:
+        assert (
+            client.post(path, json={"provider": "openrouter", "model": "test/next"}).status_code
+            == 200
+        )
+    fresh = type(gateway)([round_for()])
+    fresh.catalog = ModelCatalog()
+    with (
+        _model_client(protected_dashboard(gateway=fresh), proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _message(ws)
+        frames = _receive_until(ws, "tool_approval_request")
+        assert frames[0]["type"] == "turn_start"
+        assert frames[0]["model"] == "test/next"
+        assert client.get(path).json()["selected"]["available"]
+    assert fresh.refresh_count == 1
+
+
+def test_catalogo_cacheado_expira_e_chamadas_seguidas_reaproveitam_consulta(catalog_server):
+    from test_web_protected_chat import _message
+
+    from kairos_providers.contracts import CatalogOrigin
+    from kairos_web.protected_chat import SUBPROTOCOL
+
+    app, gateway, _, proxy, token = catalog_server
+    gateway.catalog_source = CatalogOrigin.CACHE
+    path = "/api/protected/models"
+    selected = {"provider": "openrouter", "model": "test/next"}
+    with _model_client(app, proxy, token) as client:
+        assert client.get(path).json()["catalog_state"] == "cache"
+        assert client.post(path, json=selected).status_code == 200
+        assert client.get(path).json()["selected"]["available"]
+        assert gateway.refresh_count == 1
+
+        gateway.advance_catalog_clock()
+        gateway.catalog_expiry = time.time() - 1
+        expired = client.get(path).json()
+        assert expired["catalog_state"] == "unavailable"
+        assert expired["selected"] == {**selected, "available": False}
+        assert expired["models"] == []
+        assert client.post(path, json=selected).status_code == 503
+        with client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws:
+            _message(ws)
+            assert ws.receive_json()["error_kind"] == "protected_model_unavailable"
+        assert gateway.refresh_count == 2
+    assert not gateway.requests
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_timeout_preserva_catalogo_valido_e_permite_tentar_novamente(catalog_server, restart):
+    from contextlib import ExitStack
+
+    from test_web_protected_chat import _message, _receive_until, round_for
+
+    from kairos_web.protected_chat import SUBPROTOCOL
+    from kairos_web.protected_deployment import protected_dashboard
+
+    app, gateway, _, proxy, token = catalog_server
+    path = "/api/protected/models"
+    selected = {"provider": "openrouter", "model": "test/next"}
+    with ExitStack() as stack:
+        client = stack.enter_context(_model_client(app, proxy, token))
+        assert client.post(path, json=selected).status_code == 200
+        retry_gateway = gateway
+        if restart:
+            stack.close()
+            retry_gateway = type(gateway)([round_for()])
+            retry_gateway.has_saved_catalog = True
+            trial = protected_dashboard(gateway=retry_gateway)
+            client = stack.enter_context(_model_client(trial, proxy, token))
+        retry_gateway.refresh_failure = TimeoutError("timeout sintético de descoberta")
+        gateway.advance_catalog_clock(61)
+        response = client.get(path).json()
+        assert response["catalog_state"] == "cache"
+        assert response["selected"] == {**selected, "available": True}
+        with client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws:
+            _message(ws)
+            assert _receive_until(ws, "tool_approval_request")[0]["model"] == "test/next"
+
+        retry_gateway.refresh_failure = None
+        gateway.advance_catalog_clock(11)
+        assert client.get(path).json()["catalog_state"] == "dynamic"
+
+
+def test_credencial_removida_indisponibiliza_modelo_salvo(catalog_server):
+    from test_web_protected_chat import _message
+
+    from kairos_web.protected_chat import SUBPROTOCOL
+
+    app, gateway, _, proxy, token = catalog_server
+    path = "/api/protected/models"
+    model = {"provider": "openrouter", "model": "test/next"}
+    with _model_client(app, proxy, token) as client:
+        assert client.post(path, json=model).status_code == 200
+        gateway.credentials = "not_configured"
+        response = client.get(path).json()
+        assert response["selected"] == {**model, "available": False}
+        assert response["models"] == []
+        assert client.post(path, json=model).status_code == 503
+        with client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws:
+            _message(ws)
+            assert ws.receive_json()["error_kind"] == "protected_model_unavailable"
+    assert gateway.requests == []
+
+
+def test_primeiro_turno_preserva_modelo_provisionado_antes_de_haver_escolha(
+    deployed_catalog, catalog_server, monkeypatch
+):
+    from test_web_protected_chat import _message, _receive_until
+
+    from kairos_web.protected_chat import SUBPROTOCOL
+    from kairos_web.protected_deployment import protected_dashboard
+
+    _, gateway, _, _, _, proxy, token = deployed_catalog
+    monkeypatch.setenv("KAIROS_E14B_MODEL", "test/provisioned-outside-catalog")
+    with (
+        _model_client(protected_dashboard(gateway=gateway), proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _message(ws)
+        _receive_until(ws, "tool_approval_request")
+    assert gateway.requests[0].model.model == "test/provisioned-outside-catalog"
+
+
+def test_troca_modelo_preserva_pedido_do_turno_e_exige_nova_decisao(catalog_server):
+    from test_web_protected_chat import _message, _path, _receive_until, round_for
+
+    from kairos_tools.protected_chat_create import TEMPLATE
+    from kairos_web.protected_chat import SUBPROTOCOL
+
+    app, gateway, destination, proxy, token = catalog_server
+    gateway.rounds = iter((round_for(), round_for()))
+    with (
+        _model_client(app, proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _message(ws)
+        first = _receive_until(ws, "tool_approval_request")[-1]
+        first_path = _path(first["approval_id"])
+        assert client.post(first_path + "/status", json={}).json()["state"] == "pending"
+        response = client.post(
+            "/api/protected/models", json={"provider": "openrouter", "model": "test/next"}
+        )
+        assert response.status_code == 200
+        assert client.post(first_path + "/status", json={}).json()["state"] == "pending"
+        assert not destination.exists()
+        assert client.post(first_path, json={"decision": "allow"}).status_code == 200
+        _receive_until(ws, "turn_end")
+        assert client.post(first_path + "/status", json={}).json()["state"] == "succeeded"
+        assert destination.read_bytes() == TEMPLATE
+        destination.unlink()
+
+        _message(ws)
+        second = _receive_until(ws, "tool_approval_request")[-1]
+        assert first["approval_id"] != second["approval_id"]
+        assert client.post(first_path, json={"decision": "allow"}).status_code == 409
+        assert not destination.exists()
+        assert (
+            client.post(_path(second["approval_id"]), json={"decision": "deny"}).status_code == 200
+        )
+        _receive_until(ws, "turn_end")
+        assert not destination.exists()
+    assert [request.model.model for request in gateway.requests] == ["test/model", "test/next"]
+    assert gateway.requests[0].tools == gateway.requests[1].tools
 
 
 @pytest.fixture

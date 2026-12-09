@@ -43,6 +43,7 @@ class CredentialSelectionRequiredError(VaultError):
 class ProviderCatalogResult:
     models: tuple[CatalogModel, ...]
     source: CatalogOrigin
+    expires_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -126,7 +127,7 @@ class ProviderGateway:
         try:
             models = tuple(await adapter.discover_models())
         except ProviderError:
-            return self._load_cached(provider)
+            return self.cached_catalog(provider)
 
         if any(model.ref.provider != provider for model in models):
             raise ValueError("descoberta retornou modelo de outro provider")
@@ -135,7 +136,7 @@ class ProviderGateway:
         snapshot = CatalogSnapshot(models, now, now + self._ttl)
         self._snapshots.save(provider, snapshot)
         self.catalog.merge(models, origin=CatalogOrigin.DYNAMIC)
-        return ProviderCatalogResult(models, CatalogOrigin.DYNAMIC)
+        return ProviderCatalogResult(models, CatalogOrigin.DYNAMIC, snapshot.expires_at)
 
     def create_adapter(self, ref: ProviderModelRef) -> ProviderAdapter:
         return self._create_adapter(ref.provider, model=ref.model)
@@ -197,6 +198,21 @@ class ProviderGateway:
             return "configured" if self._credentials.list(provider) else "not_configured"
         except VaultError:
             return "locked"
+
+    def has_active_credential(self, provider: str) -> bool:
+        """Verifica a disponibilidade da credencial, sem revelar seu conteúdo."""
+        if not self.registry.describe(provider).auth_methods:
+            return True
+        transaction = getattr(self._credentials, "selection_transaction", nullcontext)
+        try:
+            with transaction():
+                metadata = self._active_credential(provider)
+                if metadata is None:
+                    return False
+                self._credentials.get(metadata.ref)
+        except VaultError:
+            return False
+        return True
 
     def credential_management_state(self, provider: str) -> dict[str, str | bool]:
         """Nonsecret origin and whether the primary credential is locally removable."""
@@ -333,9 +349,10 @@ class ProviderGateway:
             return None
         return next(iter(credentials))
 
-    def _load_cached(self, provider: str) -> ProviderCatalogResult:
+    def cached_catalog(self, provider: str) -> ProviderCatalogResult:
+        """Carrega o snapshot local desde que ainda esteja dentro da validade."""
         snapshot = self._snapshots.load(provider)
         if snapshot is None or not snapshot.is_valid(self._clock()):
             return ProviderCatalogResult((), CatalogOrigin.CACHE)
         self.catalog.load_snapshot(snapshot)
-        return ProviderCatalogResult(snapshot.models, CatalogOrigin.CACHE)
+        return ProviderCatalogResult(snapshot.models, CatalogOrigin.CACHE, snapshot.expires_at)

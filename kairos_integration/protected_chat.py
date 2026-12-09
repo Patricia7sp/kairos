@@ -7,8 +7,8 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
 from typing import TypeVar
 
 from kairos_integration.chat_tools import _body_arguments
@@ -22,6 +22,10 @@ from kairos_tools.protected_chat_create import TEMPLATE, CreateTarget, Protected
 _SAFE_LABEL = re.compile(r"[\w .-]{1,80}")
 _SESSION = re.compile(r"protected_[a-f0-9]{32}")
 T = TypeVar("T")
+
+
+class ProtectedModelUnavailable(RuntimeError):
+    """A seleção da conversa protegida não pode atender um turno."""
 
 
 def valid_session(session: str) -> bool:
@@ -100,12 +104,20 @@ class ProtectedChatFlow:
         self,
         writer: ProtectedChatCreate | SocketProtectedWriter,
         bindings: Mapping[str, ProtectedBinding],
+        *,
+        select_model: Callable[[], Awaitable[ProviderModelRef]] | None = None,
     ):
         if not all(valid_session(session) for session in bindings):
             raise ChatApprovalDenied()
         self.writer = writer
         self.ledger = writer.ledger
         self._bindings = dict(bindings)
+        self._select_model = select_model
+
+    async def binding_for_turn(self, binding: ProtectedBinding) -> ProtectedBinding:
+        if self._select_model is None:
+            return binding
+        return replace(binding, model=await self._select_model())
 
     def binding(self, session: str) -> ProtectedBinding:
         try:

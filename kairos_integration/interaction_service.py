@@ -40,6 +40,7 @@ from kairos_integration.learn_turn import LearnTurn
 from kairos_integration.persistence import SQLiteAsyncInteractionPersistence
 from kairos_integration.protected_chat import (
     ProtectedChatConnection,
+    ProtectedModelUnavailable,
     protected_io,
     protected_proposal,
     protected_result,
@@ -292,6 +293,7 @@ class InteractionService:
             async with admission, self._turn_ownership.acquire(session, "web") as lease:
                 try:
                     turn = await connection.attach(lease)
+                    binding = await connection.flow.binding_for_turn(binding)
                     started = time.monotonic()
                     prepared = self._prepare(binding.model)
                     snapshot = InteractionSelectionSnapshot(
@@ -356,6 +358,14 @@ class InteractionService:
                 finally:
                     await connection.detach()
             yield InteractionEvent.turn_end("stop")
+        except ProtectedModelUnavailable:
+            yield InteractionEvent.turn_error(
+                InteractionServiceError(
+                    "protected_model_unavailable",
+                    "Modelo selecionado indisponível. Escolha um modelo na página Modelos.",
+                    retryable=False,
+                )
+            )
         except ChatApprovalDenied:
             yield InteractionEvent.turn_error(
                 InteractionServiceError(
