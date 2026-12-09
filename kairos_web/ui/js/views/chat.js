@@ -825,7 +825,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       model.provider === selection.provider && model.id === selection.model);
     const toolsEnabled = selectedModel?.capabilities?.tools === true;
     try {
-      client.sendMessage(isProtectedChat(sessionId) ? { sessionId, content, tools: true } : {
+      client.sendMessage(isProtectedChat(sessionId) ? { sessionId, content } : {
         sessionId, content, provider: selection.provider, model: selection.model,
         webSearch, tools: toolsEnabled,
         profile: selection.profile,

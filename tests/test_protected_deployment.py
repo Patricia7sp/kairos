@@ -423,6 +423,25 @@ def _model_client(app, proxy, token):
     )
 
 
+def test_coordenador_entrega_grafo_de_modulos_versionado(deployed_catalog):
+    import re
+    from urllib.parse import urljoin
+
+    app, _, _, _, _, proxy, token = deployed_catalog
+    with _model_client(app, proxy, token) as client:
+        page = client.get("/")
+        assert page.status_code == 200
+        assert page.headers.get("cache-control") == "no-cache"
+        match = re.search(r'import \{ iniciar \} from "([^"]+)"', page.text)
+        assert match is not None
+        entry = match.group(1)
+        assert entry != "/ui/js/app.js"
+        for module in (entry, urljoin(entry, "./views/chat.js"), urljoin(entry, "./api.js")):
+            result = client.get(module)
+            assert result.status_code == 200
+            assert "javascript" in result.headers["content-type"]
+
+
 def test_modelo_protegido_salva_e_carrega_sem_inferencia(deployed_catalog):
     from test_web_protected_chat import SESSION
 

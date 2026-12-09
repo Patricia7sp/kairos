@@ -8,12 +8,13 @@ import re
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import TypeVar
 
 from kairos_integration.chat_tools import _body_arguments
 from kairos_integration.protected_channel import CatalogDestination, SocketProtectedWriter
-from kairos_providers import ProviderModelRef
+from kairos_providers import ProviderError, ProviderErrorKind, ProviderModelRef
 from kairos_providers._async_cleanup import run_persistent_cleanup
 from kairos_state.repositories.chat_approvals import ChatApprovalDenied, protected_chat_session
 from kairos_state.writes import is_busy_error
@@ -119,6 +120,15 @@ class ProtectedChatFlow:
             return binding
         return replace(binding, model=await self._select_model())
 
+    async def verify_text_binding(self, session: str, binding: ProtectedBinding) -> None:
+        if isinstance(binding.target, CatalogDestination):
+            catalog = await protected_io(self.ledger.catalog, session)
+            if (catalog.generation, catalog.destination) != (
+                binding.target.generation,
+                binding.target.relative,
+            ):
+                raise ChatApprovalDenied()
+
     def binding(self, session: str) -> ProtectedBinding:
         try:
             return self._bindings[session]
@@ -222,23 +232,12 @@ def _catalog_call(event, binding) -> bool:
     return arguments == {"path": binding.target.relative, "content": TEMPLATE.decode()}
 
 
-async def protected_proposal(adapter, request, binding):
-    """Único consumidor do stream bruto: nunca passa eventos a acumuladores ou hooks."""
+@asynccontextmanager
+async def _protected_provider_stream(adapter, request):
     stream = adapter.stream(request)
-    count, accepted, finished, usage = 0, False, False, None
     try:
         async with asyncio.timeout(90):
-            async for event in stream:
-                if event.kind == "usage":
-                    usage = event.usage
-                elif event.kind == "tool_call":
-                    count += 1
-                    accepted = count == 1 and not finished and _catalog_call(event, binding)
-                elif event.kind == "finish":
-                    if finished:
-                        accepted = False
-                    finished = True
-                    accepted &= event.finish_reason == "tool_calls"
+            yield stream
     finally:
         close = getattr(stream, "aclose", None)
         if callable(close):
@@ -249,7 +248,43 @@ async def protected_proposal(adapter, request, binding):
                 raise outcome.cancellation
             if outcome.error is not None:
                 raise outcome.error
+
+
+async def protected_proposal(adapter, request, binding):
+    """Valida a proposta de catálogo sem propagar os eventos brutos do provedor."""
+    count, accepted, finished, usage = 0, False, False, None
+    async with _protected_provider_stream(adapter, request) as stream:
+        async for event in stream:
+            if event.kind == "usage":
+                usage = event.usage
+            elif event.kind == "tool_call":
+                count += 1
+                accepted = count == 1 and not finished and _catalog_call(event, binding)
+            elif event.kind == "finish":
+                if finished:
+                    accepted = False
+                finished = True
+                accepted &= event.finish_reason == "tool_calls"
     return accepted and finished, usage
+
+
+async def protected_text_reply(adapter, request):
+    """Retém somente o texto concluído e o uso de um turno sem ferramentas."""
+    chunks, finish_reason, usage = [], None, None
+    async with _protected_provider_stream(adapter, request) as stream:
+        async for event in stream:
+            if event.kind == "tool_call":
+                raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
+            if event.kind == "usage":
+                usage = event.usage
+            elif event.kind in {"text_delta", "delta"} and finish_reason is None:
+                chunks.append(event.text)
+            elif event.kind == "finish" and finish_reason is None:
+                finish_reason = event.finish_reason
+    text = "".join(chunks)
+    if finish_reason not in {"stop", "length"} or not text.strip():
+        raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
+    return text, finish_reason, usage
 
 
 def protected_result(state):
