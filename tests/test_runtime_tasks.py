@@ -104,6 +104,23 @@ def test_failed_task_registration_rolls_back_turn_and_message(task_db):
     assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
 
 
+def test_failed_commit_releases_transaction_and_allows_retry(task_db):
+    db, repo = task_db
+    db.execute("""CREATE TRIGGER inject_invalid_dependency AFTER INSERT ON runtime_tasks
+                   BEGIN
+                     INSERT INTO runtime_task_dependencies VALUES (NEW.id, 'missing', 'invalid');
+                   END""")
+    db.execute("PRAGMA defer_foreign_keys=ON")
+    with pytest.raises(RuntimeErrorInfo, match="vínculo de tarefa recusado"):
+        admit(repo, "parent", "retry")
+    assert not db.in_transaction
+    assert db.execute("SELECT 1 FROM runtime_tasks").fetchone() is None
+    assert db.execute("SELECT 1 FROM runtime_turns").fetchone() is None
+    assert db.execute("SELECT 1 FROM messages").fetchone() is None
+    db.execute("DROP TRIGGER inject_invalid_dependency")
+    assert admit(repo, "parent", "retry").turn_id
+
+
 def test_legacy_queue_and_dispatch_refuse_runtime_tasks(task_db):
     db, repo = task_db
     task = admit(repo, "parent", "gated")

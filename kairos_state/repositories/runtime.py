@@ -970,11 +970,10 @@ class RuntimeRepository:
         self._begin()
         try:
             yield
+            self._conn.commit()
         except BaseException:
             self._conn.rollback()
             raise
-        else:
-            self._conn.commit()
 
     def enqueue_runtime_turn(self, turn_id: str, clock: Callable[[], float]) -> None:
         try:

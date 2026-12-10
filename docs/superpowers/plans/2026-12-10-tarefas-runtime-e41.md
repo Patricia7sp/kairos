@@ -18,7 +18,7 @@
 
 Criar `kairos_state/runtime_task_schema.py` e `kairos_integration/task_contract.py`. Estender o trecho transacional do [repositório do runtime](../../../kairos_state/repositories/runtime.py). Registro de tarefa é único por turno e chave por operador e projeto. Toda tarefa aponta a sessão e turno de mesmo escopo. Dependências são de irmãos cuja admissão foi persistida.
 
-- [x] Testar mesma chave e mesmo digest, conflito de digest, tentativa de relação cruzada, segundo nível e falha de gravação SQLite sem turno ou tarefa residual.
+- [x] Testar mesma chave e mesmo digest, conflito de digest, tentativa de relação cruzada, segundo nível e falhas na gravação e no commit SQLite sem turno ou tarefa residual.
 - [x] Implementar a transação compartilhada e projetar a relação sobre o estado canônico; testar reabertura e compatibilidade da migração 12 → 13.
 
 ## 2. Admissão de leitura e consulta
