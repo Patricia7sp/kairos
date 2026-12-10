@@ -214,9 +214,14 @@ class AuditAuthority(AuthorityStore):
             for row in _scope_grants(
                 db, Clock.read(), principal, project, None, action=VIEW_ASSISTANT_PROJECT
             ):
-                if row["project"] not in names:
+                project_id = row["project"]
+                if project_id in names:
+                    continue
+                try:
                     manifest, _ = _granted_export(row)
-                    names[row["project"]] = manifest["name"]
+                except AuthorityDenied:
+                    continue
+                names[project_id] = manifest["name"]
         return tuple({"id": item, "name": name} for item, name in sorted(names.items()))
 
     def runtime_projects(self, principal, project) -> tuple[str, ...]:

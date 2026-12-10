@@ -1,3 +1,4 @@
+import asyncio
 import time
 from contextlib import closing
 
@@ -7,9 +8,12 @@ from runtime_support import capabilities
 from starlette.websockets import WebSocketDisconnect
 from test_assistant_authority import OPERATOR
 from test_audit_target_authority import REV
+from test_runtime_service import FakeRuntime
 
 from kairos_integration.task_contract import RuntimeTaskGrant, RuntimeTaskRequest
 from kairos_runtime import RuntimeEvent, RuntimeSession
+from kairos_runtime.service import AgentRuntimeService
+from kairos_runtime.store import RuntimeStore
 from kairos_state import connect, migrate
 from kairos_state.repositories.runtime import RuntimeRepository
 from kairos_web import server
@@ -125,6 +129,86 @@ def test_overview_reads_only_bound_project_and_revalidates_grant(
         ).status_code
         == 404
     )
+
+
+def test_bad_export_does_not_hide_other_projects(projects, bound_project_sessions):
+    authority, (first_root, _), (first, second) = projects
+    authority.grant(
+        OPERATOR, second, REV, expires=int(time.time()) + 120, action="view_assistant_project"
+    )
+    first_root.rename(first_root.with_name("previous"))
+    first_root.mkdir()
+
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    projects_response = client.get("/api/assistant/projects")
+    assert projects_response.status_code == 200
+    assert projects_response.json()["projects"] == [{"id": second, "name": "same"}]
+    assert client.get(f"/api/assistant/projects/{first}/overview").status_code == 404
+    assert client.get("/api/sessions/two/messages").status_code == 200
+    assert client.get("/api/sessions/one/messages").status_code == 404
+    assert {row["id"] for row in client.get("/api/sessions").json()["sessions"]} == {
+        "legacy",
+        "two",
+    }
+
+
+def test_revoked_view_still_allows_owner_to_stop_active_runtime(
+    projects, bound_project_sessions, tmp_path, monkeypatch
+):
+    authority, roots, (_, project) = projects
+    _, other_task = bound_project_sessions
+    view = authority.grant(
+        OPERATOR, project, REV, expires=int(time.time()) + 120, action="view_assistant_project"
+    )
+    origin = "https://kairos.test"
+    monkeypatch.setenv("KAIROS_ASSISTANT_ORIGIN", origin)
+
+    class Runtime(FakeRuntime):
+        async def cancel_turn(self, session, external_turn_id):
+            await self.events.put({"kind": "turn", "payload": {"state": "cancelled"}})
+
+    store = RuntimeStore(tmp_path / "state.db")
+    service = AgentRuntimeService(store, Runtime(), allowed_directories=tuple(map(str, roots)))
+    monkeypatch.setattr(server.app.state, "runtime_client", service, raising=False)
+
+    async def start():
+        async with asyncio.timeout(5):
+            turn_id = await service.submit("two", "conteúdo interno", "first")
+            while (await store.get_turn(turn_id))["state"] != "running":
+                await asyncio.sleep(0.01)
+        return turn_id
+
+    with TestClient(server.app) as client:
+        try:
+            turn = client.portal.call(start)
+            authority.revoke(view)
+            control = "/api/runtime/sessions/two"
+            payload = {"turn_id": turn}
+            trusted = {"origin": origin}
+            assert client.post(f"{control}/cancel", json=payload).status_code == 401
+            header_only = {**trusted, server.TOKEN_HEADER: server.SESSION_TOKEN}
+            assert (
+                client.post(f"{control}/cancel", headers=header_only, json=payload).status_code
+                == 404
+            )
+            client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+            assert client.get("/api/sessions/two/messages").status_code == 404
+            assert client.post(f"{control}/cancel", json=payload).status_code == 403
+            assert client.post(f"{control}/end").status_code == 403
+            wrong_turn = client.post(
+                f"{control}/cancel", headers=trusted, json={"turn_id": other_task.turn_id}
+            )
+            assert wrong_turn.status_code == 422
+            response = client.post(f"{control}/cancel", headers=trusted, json=payload)
+            assert response.status_code == 200
+            assert client.portal.call(store.get_turn, turn)["state"] == "cancelled"
+            end = client.post(f"{control}/end", headers=trusted)
+            assert end.status_code == 200
+            assert client.portal.call(service.get, "two")["state"] == "ended"
+            assert client.get("/api/sessions/two").status_code == 404
+        finally:
+            client.portal.call(service.aclose)
 
 
 def test_scoped_runtime_creation_passes_only_authorized_selectors(projects, monkeypatch):

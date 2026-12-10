@@ -53,12 +53,12 @@ def _configured_origin():
     return None
 
 
-def project_creation_origin(request):
+def trusted_project_origin(request):
     origin = _configured_origin()
     return origin is not None and request.headers.getlist("origin") == [origin]
 
 
-def project_session_access(request, session_id, *, sharing=False):
+def project_session_access(request, session_id, *, sharing=False, stopping=False):
     """Revalidar no destino, inclusive para IDs abertos sem passar pelo painel."""
     from kairos_web.server import _application_home
 
@@ -78,23 +78,23 @@ def project_session_access(request, session_id, *, sharing=False):
                     binding = None
             if binding is not None:
                 principal = browser_operator(request)
+                denied = JSONResponse(
+                    {"error": "session_not_found", "id": session_id},
+                    status_code=404,
+                    headers=_headers,
+                )
+                if sharing or principal != binding["principal_id"]:
+                    return denied, True
+                if stopping:
+                    if not trusted_project_origin(request):
+                        return _error(403, "invalid_origin"), True
+                    return None, True
                 authority = project_authority(request)
                 if authority is None:
                     return _error(503, "assistant_authority_unavailable"), True
-                if (
-                    sharing
-                    or principal != binding["principal_id"]
-                    or not _project(authority, principal, binding["project_id"])
-                ):
-                    return (
-                        JSONResponse(
-                            {"error": "session_not_found", "id": session_id},
-                            status_code=404,
-                            headers=_headers,
-                        ),
-                        True,
-                    )
-                return None, True
+                return (
+                    None if _project(authority, principal, binding["project_id"]) else denied
+                ), True
     except _authority_errors as exc:
         _log.warning("assistant_session_unavailable", extra={"error_type": type(exc).__name__})
         return _error(503, "assistant_authority_unavailable"), True

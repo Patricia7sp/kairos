@@ -331,13 +331,13 @@ async def _create_project_session(payload: RuntimeProjectCreateRequest, request:
     from kairos_web.assistant_api import (
         browser_operator,
         project_authority,
-        project_creation_origin,
+        trusted_project_origin,
     )
 
     operator = browser_operator(request)
     if operator is None:
         return JSONResponse({"error": "invalid_session_token"}, status_code=401)
-    if not project_creation_origin(request):
+    if not trusted_project_origin(request):
         return JSONResponse({"error": "invalid_origin"}, status_code=403)
     authority = project_authority(request)
     if authority is None:

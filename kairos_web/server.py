@@ -323,6 +323,11 @@ async def require_session_token(request, call_next):
                 request,
                 session_id,
                 sharing=action.split("/", 1)[0] == "shares",
+                stopping=(
+                    prefix == "/api/runtime/sessions/"
+                    and request.method == "POST"
+                    and action in {"cancel", "end"}
+                ),
             )
             if failure is not None:
                 return failure
