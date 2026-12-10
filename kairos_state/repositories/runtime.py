@@ -316,13 +316,8 @@ class RuntimeRepository:
         )
 
     def admit(self, session_id: str, key: str, content: str) -> str:
-        try:
-            with self._transaction():
-                return self._admit_turn(session_id, key, content)
-        except sqlite3.IntegrityError as exc:
-            if "runtime_turns.session_id" in str(exc):
-                raise _error("session_busy", "sessão já possui turno ativo", True) from exc
-            raise
+        with self._transaction():
+            return self._admit_turn(session_id, key, content)
 
     def _admit_turn(self, session_id: str, key: str, content: str) -> str:
         if not isinstance(key, str) or not key or not isinstance(content, str):
@@ -360,12 +355,17 @@ class RuntimeRepository:
             (session_id, content, content, now),
         )
         turn_id = uuid.uuid4().hex
-        self._conn.execute(
-            "INSERT INTO runtime_turns("
-            "id,session_id,idempotency_key,content_hash,state,send_state,user_message_id,"
-            "created_at,updated_at) VALUES (?,?,?,?,'queued','not_sent',?,?,?)",
-            (turn_id, session_id, key, digest, message.lastrowid, now, now),
-        )
+        try:
+            self._conn.execute(
+                "INSERT INTO runtime_turns("
+                "id,session_id,idempotency_key,content_hash,state,send_state,user_message_id,"
+                "created_at,updated_at) VALUES (?,?,?,?,'queued','not_sent',?,?,?)",
+                (turn_id, session_id, key, digest, message.lastrowid, now, now),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "runtime_turns.session_id" in str(exc):
+                raise _error("session_busy", "sessão já possui turno ativo", True) from exc
+            raise
         return turn_id
 
     def record_runtime_task(

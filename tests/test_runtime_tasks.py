@@ -1,5 +1,7 @@
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import Barrier
 
 import pytest
 from runtime_support import capabilities
@@ -79,6 +81,33 @@ def test_runtime_task_links_canonical_turn_and_reuses_idempotency_key(task_db):
     assert db.execute("SELECT COUNT(*) FROM runtime_turns").fetchone()[0] == 1
     with pytest.raises(RuntimeErrorInfo, match="idempotência"):
         admit(repo, "parent", "same", content="outro objetivo")
+
+
+def test_concurrent_task_retries_share_one_canonical_turn(task_db, tmp_path):
+    db, _ = task_db
+    barrier = Barrier(2, timeout=5)
+
+    def submit():
+        with closing(connect(tmp_path / "state.db")) as connection:
+            barrier.wait()
+            return admit(RuntimeRepository(connection), "parent", "same")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = list(pool.map(lambda _: submit(), range(2)))
+    assert first == second
+    assert db.execute("SELECT COUNT(*) FROM runtime_tasks").fetchone()[0] == 1
+    assert db.execute("SELECT COUNT(*) FROM runtime_turns").fetchone()[0] == 1
+    assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
+
+
+def test_runtime_task_reports_retryable_conflict_with_queued_turn(task_db):
+    db, repo = task_db
+    repo.admit("parent", "existing", "turno aguardando")
+    with pytest.raises(RuntimeErrorInfo) as failure:
+        admit(repo, "parent", "task")
+    assert failure.value.code == "session_busy"
+    assert failure.value.retryable
+    assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
 
 
 def test_runtime_task_child_scope_depth_and_dependencies_are_checked(task_db):
