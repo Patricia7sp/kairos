@@ -16,17 +16,20 @@
 
 ## 1. Persistência e idempotência
 
-Criar `kairos_state/task_schema.py`, `kairos_state/repositories/tasks.py`, `kairos_integration/task_contract.py` e `kairos_integration/task_service.py`. Estender o trecho transacional do [repositório do runtime](../../../kairos_state/repositories/runtime.py). Registro de tarefa é único por turno e chave por operador e projeto. Toda tarefa aponta a sessão e turno de mesmo escopo. Dependências são de irmãos cuja admissão foi persistida.
+Criar `kairos_state/runtime_task_schema.py` e `kairos_integration/task_contract.py`. Estender o trecho transacional do [repositório do runtime](../../../kairos_state/repositories/runtime.py). Registro de tarefa é único por turno e chave por operador e projeto. Toda tarefa aponta a sessão e turno de mesmo escopo. Dependências são de irmãos cuja admissão foi persistida.
 
-- [ ] Testar mesma chave e mesmo digest, conflito de digest, tentativa de relação cruzada, segundo nível e falha de commit SQLite sem turno ou tarefa residual.
-- [ ] Rodar RED. Implementar a transação compartilhada e usar a projeção de estados canônicos; testar reabertura e compatibilidade da migração.
+- [x] Testar mesma chave e mesmo digest, conflito de digest, tentativa de relação cruzada, segundo nível e falha de gravação SQLite sem turno ou tarefa residual.
+- [x] Implementar a transação compartilhada e projetar a relação sobre o estado canônico; testar reabertura e compatibilidade da migração 12 → 13.
 
 ## 2. Admissão de leitura e consulta
 
-Estender `kairos_tools/authorization.py` para `admit_runtime_task` e integrar com `kairos_runtime/service.py` e o despachante. A concessão é do operador e escopo, válida na aceitação e revalidada antes de execução. A tarefa E4.1 é do tipo runtime. Escopo de ferramentas, prazo e perfil `read_only` precisam estar atestados pelo backend relevante. O painel enriquece o turno sem duplicar a linha.
+Criar `kairos_integration/task_service.py`, estender `kairos_tools/authorization.py` para `admit_runtime_task` e integrar com `kairos_runtime/service.py` e o despachante. A concessão é do operador e escopo, válida na aceitação e revalidada antes de execução. A tarefa E4.1 é do tipo runtime. Escopo de ferramentas, prazo e perfil `read_only` precisam estar atestados pelo backend relevante.
 
 - [ ] Testar revogação na fila, limites do perfil, tarefa pai e filho ativo ou inconclusivo e comportamento quando o backend não atesta o perfil.
 - [ ] Rodar RED, implementar, repetir e validar os transportes e a matriz de escopos.
+- [x] Enriquecer o turno no painel. A fila e a recuperação legadas impedem o despacho de tarefas até existir executor com atestação. Nenhum endpoint de submissão de tarefas está habilitado.
+
+O repositório persiste relações de uma tarefa já autorizada. A integração com o serviço de autoridade está pendente. O backend Docker atual fornece isolamento de leitura para sessões vinculadas, mas ainda precisa atestar o prazo absoluto e o escopo de ferramentas de cada tarefa para habilitar a admissão e o despacho.
 
 ## Dependência para a delegação de auditoria
 

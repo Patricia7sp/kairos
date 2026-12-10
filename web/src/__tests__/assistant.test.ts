@@ -53,3 +53,24 @@ it("descarta resposta de projeto anterior, mesmo se ela chegar depois", async ()
     expect(root.textContent).not.toContain("atrasada");
   } finally { dispose(); }
 });
+
+it("restaura o resumo após uma falha e sinaliza despacho delegado indisponível", async () => {
+  vi.spyOn(api, "assistantProjects").mockResolvedValue({ projects: [{ id: "one", name: "Projeto" }] });
+  const response = overview("tarefa filha");
+  const item = response.sources.runtime.items[0];
+  vi.spyOn(api, "assistantOverview").mockRejectedValueOnce(new Error("offline")).mockResolvedValue({
+    ...response,
+    sources: { ...response.sources, runtime: { ...response.sources.runtime, items: [{
+      ...item, task: { id: "child", parent_id: "nearly-parent", dispatch_unavailable: true },
+    }] } },
+  });
+  const root = document.createElement("main");
+  const dispose = await assistantView(root);
+  try {
+    expect(root.textContent).toContain("Resumo indisponível");
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => expect(root.textContent).toContain("tarefa filha"));
+    expect(root.textContent).toContain("Execução delegada indisponível");
+    expect(root.textContent).toContain("Filha da tarefa nearly-p");
+  } finally { dispose(); }
+});

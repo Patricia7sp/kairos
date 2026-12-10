@@ -18,6 +18,7 @@ from kairos_state.cron_schema import CRON_SCHEMA_SQL
 from kairos_state.notepad_schema import NOTEPAD_SCHEMA_SQL
 from kairos_state.runtime_project_schema import RUNTIME_PROJECT_SCHEMA_SQL
 from kairos_state.runtime_schema import RUNTIME_SCHEMA_SQL, execute_schema
+from kairos_state.runtime_task_schema import RUNTIME_TASK_SCHEMA_SQL
 from kairos_state.shares_schema import SHARES_SCHEMA_SQL
 from kairos_state.skill_adoptions_schema import (
     ADOPTION_TABLES,
@@ -98,6 +99,10 @@ def _v12_runtime_project_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, RUNTIME_PROJECT_SCHEMA_SQL)
 
 
+def _v13_runtime_task_schema(conn: sqlite3.Connection) -> None:
+    execute_schema(conn, RUNTIME_TASK_SCHEMA_SQL)
+
+
 def _v3_cron_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, CRON_SCHEMA_SQL)
 
@@ -142,6 +147,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(10, "proteção organizacional ligada à instalação", migrate_org_protections),
     Migration(11, "aquisição e publicação coordenada de skills", migrate_publications),
     Migration(12, "projetos vinculados às sessões de runtime", _v12_runtime_project_schema),
+    Migration(13, "tarefas e dependências de turnos do runtime", _v13_runtime_task_schema),
 )
 
 
@@ -233,6 +239,8 @@ CANONICAL_TABLES = (
             "system_prompts",
             "runtime_sessions",
             "runtime_session_projects",
+            "runtime_tasks",
+            "runtime_task_dependencies",
             "runtime_turns",
             "runtime_events",
             "runtime_approvals",

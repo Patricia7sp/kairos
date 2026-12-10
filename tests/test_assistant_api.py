@@ -1,12 +1,15 @@
 import time
 from contextlib import closing
 
+import pytest
 from fastapi.testclient import TestClient
 from runtime_support import capabilities
+from starlette.websockets import WebSocketDisconnect
 from test_assistant_authority import OPERATOR
 from test_audit_target_authority import REV
 
-from kairos_runtime import RuntimeSession
+from kairos_integration.task_contract import RuntimeTaskGrant, RuntimeTaskRequest
+from kairos_runtime import RuntimeEvent, RuntimeSession
 from kairos_state import connect, migrate
 from kairos_state.repositories.runtime import RuntimeRepository
 from kairos_web import server
@@ -14,7 +17,8 @@ from kairos_web import server
 pytest_plugins = ("test_assistant_authority",)
 
 
-def test_overview_reads_only_bound_project_and_revalidates_grant(projects, tmp_path, monkeypatch):
+@pytest.fixture
+def bound_project_sessions(projects, tmp_path, monkeypatch):
     authority, roots, (first, second) = projects
     expires = int(time.time()) + 120
     view = authority.grant(OPERATOR, first, REV, expires=expires, action="view_assistant_project")
@@ -41,8 +45,22 @@ def test_overview_reads_only_bound_project_and_revalidates_grant(projects, tmp_p
                 project=binding,
             )
             repo.bind_thread(name, f"thread-{name}", capabilities("text"))
-            repo.admit(name, "first", "conteúdo interno")
+            if name == "one":
+                task = repo.record_runtime_task(
+                    RuntimeTaskRequest(OPERATOR, project, REV, name, "task", "conteúdo interno"),
+                    RuntimeTaskGrant("internal-task-grant", "test-generation", expires, False),
+                )
+            else:
+                repo.admit(name, "first", "conteúdo interno")
 
+    return view, task
+
+
+def test_overview_reads_only_bound_project_and_revalidates_grant(
+    projects, bound_project_sessions, monkeypatch
+):
+    authority, roots, (first, second) = projects
+    view, task = bound_project_sessions
     client = TestClient(server.app)
     offer = f"/api/assistant/projects/{first}/overview"
     assert client.get(offer).status_code == 401
@@ -59,13 +77,54 @@ def test_overview_reads_only_bound_project_and_revalidates_grant(projects, tmp_p
     source = body["sources"]["runtime"]
     assert source["coverage"] == "bound_runtime_sessions_only"
     assert [item["session_id"] for item in source["items"]] == ["one"]
+    assert source["items"][0]["task"] == {
+        "id": task.id,
+        "parent_id": None,
+        "dispatch_unavailable": True,
+    }
+    assert "internal-task-grant" not in response.text
     assert "conteúdo interno" not in response.text and str(roots[0]) not in response.text
     assert body["sources"]["audit"]["reason"] == "source_not_integrated"
     inaccessible = client.get(f"/api/assistant/projects/{second}/overview")
     assert inaccessible.status_code == 404
-    authority.revoke(view)
+    link = source["items"][0]["href"]
+    assert client.get(link, follow_redirects=False).status_code == 307
+    assert client.get("/api/sessions/one/messages").status_code == 200
+    assert client.get("/api/sessions/two").status_code == 404
+    assert client.get("/api/sessions", params={"q": "conteúdo interno"}).json()["total"] == 2
+    assert client.post("/api/sessions/one/shares", json={}).status_code == 404
+
+    class Runtime:
+        async def subscribe(self, session_id, _cursor):
+            yield RuntimeEvent(1, "first", session_id, task.turn_id, 1, "v1:one:1", "text", {})
+            authority.revoke(view)
+            yield RuntimeEvent(1, "second", session_id, task.turn_id, 2, "v1:one:2", "text", {})
+
+    monkeypatch.setattr(server.app.state, "runtime_client", Runtime(), raising=False)
+    ticket = client.post("/api/auth/ws-ticket").json()["ticket"]
+    with client.websocket_connect(f"/ws/runtime?token={ticket}") as ws:
+        ws.send_json({"type": "subscribe", "session_id": "one"})
+        assert ws.receive_json()["event_id"] == "first"
+        with pytest.raises(WebSocketDisconnect) as disconnected:
+            ws.receive_json()
+        assert disconnected.value.code == 1008
     denied = client.get(offer)
     assert denied.status_code == 404 and denied.json() == inaccessible.json()
+    for path in (
+        link,
+        "/api/sessions/one",
+        "/api/sessions/one/messages",
+        "/api/runtime/sessions/one/changes",
+    ):
+        assert client.get(path, follow_redirects=False).status_code == 404
+    assert client.get("/api/sessions", params={"q": "conteúdo interno"}).json()["total"] == 1
+    assert (
+        client.post(
+            "/api/runtime/sessions/one/turns",
+            json={"content": "teste", "idempotency_key": "denied"},
+        ).status_code
+        == 404
+    )
 
 
 def test_scoped_runtime_creation_passes_only_authorized_selectors(projects, monkeypatch):

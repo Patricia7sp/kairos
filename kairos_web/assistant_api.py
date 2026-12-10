@@ -16,7 +16,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from kairos_filesystem.contract import FilesystemError
-from kairos_state.connection import read_connection
+from kairos_state.connection import read_connection, read_schema_version
 from kairos_tools.audit_store import AuthorityDenied
 from kairos_tools.authorization import WEB_PROJECT_OPERATOR, configured_project_authority
 
@@ -35,21 +35,81 @@ def browser_operator(request):
     return WEB_PROJECT_OPERATOR if _token_ok(request.cookies.get(SESSION_COOKIE)) else None
 
 
-def project_creation_origin(request):
+def _configured_origin():
     import os
 
     origin = os.environ.get("KAIROS_ASSISTANT_ORIGIN", "")
     try:
         configured = urlsplit(origin)
     except ValueError:
-        return False
-    return (
+        return None
+    if (
         configured.scheme == "https"
         and bool(configured.hostname)
         and configured.username is None
         and not (configured.path or configured.query or configured.fragment)
-        and request.headers.getlist("origin") == [origin]
-    )
+    ):
+        return origin
+    return None
+
+
+def project_creation_origin(request):
+    origin = _configured_origin()
+    return origin is not None and request.headers.getlist("origin") == [origin]
+
+
+def project_session_access(request, session_id, *, sharing=False):
+    """Revalidar no destino, inclusive para IDs abertos sem passar pelo painel."""
+    from kairos_web.server import _application_home
+
+    if session_id.startswith("protected_"):
+        return _error(404, "session_not_found"), True
+    try:
+        path = _application_home(request.app) / "state.db"
+        if path.is_file():
+            with read_connection(path) as db:
+                version = read_schema_version(db)
+                if version is not None and version >= 12:
+                    binding = db.execute(
+                        "SELECT principal_id,project_id FROM runtime_session_projects WHERE session_id=?",
+                        (session_id,),
+                    ).fetchone()
+                else:
+                    binding = None
+            if binding is not None:
+                principal = browser_operator(request)
+                authority = project_authority(request)
+                if authority is None:
+                    return _error(503, "assistant_authority_unavailable"), True
+                if (
+                    sharing
+                    or principal != binding["principal_id"]
+                    or not _project(authority, principal, binding["project_id"])
+                ):
+                    return (
+                        JSONResponse(
+                            {"error": "session_not_found", "id": session_id},
+                            status_code=404,
+                            headers=_headers,
+                        ),
+                        True,
+                    )
+                return None, True
+    except _authority_errors as exc:
+        _log.warning("assistant_session_unavailable", extra={"error_type": type(exc).__name__})
+        return _error(503, "assistant_authority_unavailable"), True
+    return None, False
+
+
+def visible_session_projects(request):
+    principal = browser_operator(request)
+    try:
+        authority = project_authority(request)
+        if principal is not None and authority is not None:
+            return principal, [entry["id"] for entry in authority.assistant_projects(principal)]
+    except _authority_errors as exc:
+        _log.warning("assistant_authority_unavailable", extra={"error_type": type(exc).__name__})
+    return None, []
 
 
 def _error(status, kind):
@@ -97,6 +157,9 @@ def _decode_cursor(encoded, scope):
 _TURNS = """
     FROM runtime_turns t JOIN runtime_session_projects p USING(session_id)
     JOIN runtime_sessions s USING(session_id)
+    LEFT JOIN runtime_tasks task ON task.turn_id=t.id AND task.session_id=t.session_id
+        AND task.principal_id=p.principal_id AND task.project_id=p.project_id
+        AND task.revision=p.revision
     WHERE p.principal_id=? AND p.project_id=?
     AND (t.state NOT IN ('completed','failed','cancelled','interrupted')
          OR (t.state='interrupted' AND t.inactive_confirmed_at IS NULL)
@@ -120,7 +183,7 @@ def _runtime_source(db_path, principal, project, start, end, *, scope, after, li
         ).fetchall()
         rows = db.execute(
             "SELECT t.id,t.session_id,t.state,t.created_at,t.updated_at,t.inactive_confirmed_at,"
-            "s.runtime_kind,s.sandbox_profile "
+            "s.runtime_kind,s.sandbox_profile,t.send_state,task.id AS task_id,task.parent_id "
             + _TURNS
             + " AND (? IS NULL OR (t.created_at,t.id)<(?,?)) ORDER BY t.created_at DESC,t.id DESC LIMIT ?",
             (*params, after[0], *after, limit + 1),
@@ -140,6 +203,17 @@ def _runtime_source(db_path, principal, project, start, end, *, scope, after, li
             and row["inactive_confirmed_at"] is None,
             "cost": {"status": "unknown"},
             "href": f"/api/assistant/projects/{project_path}/sessions/{quote(row['session_id'], safe='')}",
+            **(
+                {
+                    "task": {
+                        "id": row["task_id"],
+                        "parent_id": row["parent_id"],
+                        "dispatch_unavailable": row["send_state"] == "not_sent",
+                    }
+                }
+                if row["task_id"] is not None
+                else {}
+            ),
         }
         for row in rows[:limit]
     ]
@@ -169,7 +243,11 @@ def list_projects(request: Request):
         authority = project_authority(request)
         if authority is not None:
             return JSONResponse(
-                {"projects": authority.assistant_projects(principal)}, headers=_headers
+                {
+                    "projects": authority.assistant_projects(principal),
+                    "linked_session_creation_available": _configured_origin() is not None,
+                },
+                headers=_headers,
             )
     except _authority_errors as exc:
         _log.warning("assistant_authority_unavailable", extra={"error_type": type(exc).__name__})

@@ -277,6 +277,8 @@ class AgentRuntimeService:
 
     async def _execute(self, turn_id):  # noqa: PLR0912 - resume and dispatch fencing stay in one boundary
         turn = await self.store.get_turn(turn_id)
+        if turn.get("runtime_task_id") is not None:
+            return
         generation = None
         heartbeat = None
         try:
@@ -767,6 +769,8 @@ class AgentRuntimeService:
             await self.store.session_state(session["session_id"], "interrupted")
         for turn in await self.store.nonterminal_turns():
             if turn["id"] in self._tasks:
+                continue
+            if turn.get("runtime_task_id") is not None and turn["send_state"] == "not_sent":
                 continue
             try:
                 session = await self._authorize(turn["session_id"])

@@ -45,6 +45,7 @@ from kairos_security.credentials import build_credential_service
 from kairos_security.credentials.profile import ProfileCredentialService, ReadOnlyCredentialError
 from kairos_state.repositories import shares as shares_repo
 from kairos_state.repositories.sessions import SessionRepository
+from kairos_web.assistant_api import project_session_access, visible_session_projects
 from kairos_web.assistant_api import router as assistant_router
 from kairos_web.chat_transport import (
     interaction_envelope_from_json,
@@ -314,6 +315,18 @@ async def require_session_token(request, call_next):
         return JSONResponse({"error": "session_not_found"}, status_code=404)
     if path.startswith("/api/") and path not in _OPEN_PATHS and not _autenticado(request):
         return JSONResponse({"error": "invalid_session_token"}, status_code=401)
+    for prefix in ("/api/sessions/", "/api/runtime/sessions/", "/api/chat/sessions/"):
+        if path.startswith(prefix):
+            session_id, _, action = path[len(prefix) :].partition("/")
+            failure, _ = await asyncio.to_thread(
+                project_session_access,
+                request,
+                session_id,
+                sharing=action.split("/", 1)[0] == "shares",
+            )
+            if failure is not None:
+                return failure
+            break
     return await call_next(request)
 
 
@@ -794,8 +807,13 @@ async def list_sessions(
                 {"error": "invalid_session_status", "allowed": sorted(estados)},
                 status_code=400,
             )
-        where: list[str] = ["substr(s.id,1,10) != 'protected_'"]
-        args: list[Any] = []
+        principal, visible = await asyncio.to_thread(visible_session_projects, request)
+        where = [
+            "substr(s.id,1,10) != 'protected_'",
+            "NOT EXISTS(SELECT 1 FROM runtime_session_projects p WHERE p.session_id=s.id "
+            "AND NOT (p.principal_id IS ? AND p.project_id IN (SELECT value FROM json_each(?))))",
+        ]
+        args: list[Any] = [principal, json.dumps(visible)]
         if status == "ocultas":
             where.append("s.hidden = 1")
         else:
@@ -1309,6 +1327,10 @@ async def shared_session_view(share_token: str, request: Request) -> Response:
         linha = shares_repo.find_active_share(conn, share_token)
         if linha is None or linha["session_id"].startswith("protected_"):
             return _pagina_share_nao_encontrada()
+        if conn.execute(
+            "SELECT 1 FROM runtime_session_projects WHERE session_id=?", (linha["session_id"],)
+        ).fetchone():
+            return _pagina_share_nao_encontrada()
         sessao = SessionRepository(conn).get(linha["session_id"])
         if sessao is None:
             return _pagina_share_nao_encontrada()
@@ -1421,12 +1443,22 @@ async def _serve_chat_messages(websocket: WebSocket) -> None:
             envelope = interaction_envelope_from_json(data)
         except (TypeError, ValueError):
             continue
-        if envelope.conversation_id.startswith("protected_"):
+        failure, bound = await asyncio.to_thread(
+            project_session_access, websocket, envelope.conversation_id
+        )
+        if failure is not None:
             await websocket.close(1008)
             return
         service = websocket.app.state.interaction_service
         async with aclosing(service.stream(envelope)) as stream:
             async for event in stream:
+                if bound:
+                    failure, _ = await asyncio.to_thread(
+                        project_session_access, websocket, envelope.conversation_id
+                    )
+                    if failure is not None:
+                        await websocket.close(1008)
+                        return
                 if isinstance(event, RuntimeEvent):
                     payload = runtime_event_to_json(event)
                 else:

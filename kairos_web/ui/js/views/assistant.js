@@ -58,6 +58,8 @@ function runtimeCard(source) {
         item.profile === "read_only" ? "Somente leitura" : item.profile,
         "Custo desconhecido",
       ].filter(Boolean).join(" · ")));
+      if (item.task?.parent_id) row.append(node("p", `Filha da tarefa ${item.task.parent_id.slice(0, 8)}`));
+      if (item.task?.dispatch_unavailable) row.append(node("p", "Execução delegada indisponível"));
       if (item.updated_at) row.append(node("p", localDate(item.updated_at)));
       list.append(row);
     }
@@ -92,6 +94,7 @@ export async function assistantView(root, _route, { signal } = {}) {
 
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   let stopped = false;
+  let creationAvailable = false;
   let active = null;
   let pages = [null];
   let nextCursor = null;
@@ -127,7 +130,7 @@ export async function assistantView(root, _route, { signal } = {}) {
     pages = [null];
     nextCursor = null;
     body.replaceChildren();
-    prepare.hidden = !project.value;
+    prepare.hidden = !project.value || !creationAvailable;
     prepare.href = `#/runtime?project=${encodeURIComponent(project.value)}`;
     return refresh();
   };
@@ -150,6 +153,7 @@ export async function assistantView(root, _route, { signal } = {}) {
   try {
     const result = await api.assistantProjects({ signal });
     if (stopped) return dispose;
+    creationAvailable = result.linked_session_creation_available === true;
     for (const entry of result.projects) {
       const visibleName = result.projects.some((other) => other !== entry && other.name === entry.name)
         ? `${entry.name} · ${entry.id.slice(0, 8)}` : entry.name;
