@@ -9,6 +9,7 @@ from kairos_state.skill_removals_schema import (
     SKILL_REMOVALS_SCHEMA_SQL,
     SKILL_REMOVALS_TRIGGERS_SQL,
 )
+from kairos_state.skill_writer import skill_ledger_version
 
 ADOPTION_TABLES = frozenset(
     {
@@ -315,7 +316,7 @@ def validate_adoption_schema(connection: sqlite3.Connection, *, _publication=Fal
     if not tables >= ADOPTION_TABLES:
         raise sqlite3.DatabaseError("schema de adoção incompleto")
     version = connection.execute("SELECT version FROM schema_version").fetchone()[0]
-    if version == 11 and not _publication:
+    if skill_ledger_version(version) == 11 and not _publication:
         from kairos_state.skill_publications_schema import validate_publication_schema
 
         validate_publication_schema(connection)

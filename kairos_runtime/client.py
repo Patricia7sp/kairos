@@ -46,6 +46,19 @@ class RuntimeClient:
     async def get(self, session_id: str) -> dict:
         return await self._call("session.get", {"session_id": session_id})
 
+    async def create_project(
+        self, project_id: str, revision: str, grant: str, session_id=None
+    ) -> dict:
+        return await self._call(
+            "session.create_project",
+            {
+                "project_id": project_id,
+                "revision": revision,
+                "grant": grant,
+                "session_id": session_id,
+            },
+        )
+
     async def changes(self, session_id: str) -> dict:
         return await self._call("session.changes", {"session_id": session_id})
 

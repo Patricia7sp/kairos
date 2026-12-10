@@ -60,17 +60,37 @@ class RuntimeStore:
         allowed_directories: tuple[str, ...],
         broad_enabled: bool = False,
         consent: bool = False,
+        project=None,
+        project_authority=None,
     ) -> str:
-        return await self._call(
-            lambda repo: repo.create_session(
+        def create(repo, bound):
+            return repo.create_session(
                 session,
                 source,
                 parent_session_id,
                 allowed_directories=allowed_directories,
                 broad_enabled=broad_enabled,
                 consent=consent,
+                project=bound,
             )
-        )
+
+        if project is None:
+            return await self._call(lambda repo: create(repo, None))
+
+        def create_project(repo):
+            from kairos_tools.audit_store import require
+
+            require(project_authority is not None and project.grant_ref)
+            with project_authority.runtime_project_guard(
+                project.principal, project.project, project.revision, grant=project.grant_ref
+            ) as current:
+                require(current == project)
+                return create(repo, current)
+
+        return await self._call(create_project)
+
+    async def session_project(self, session_id: str):
+        return await self._call(lambda repo: repo.session_project(session_id))
 
     async def bind_thread(
         self, session_id: str, thread_id: str, capabilities: RuntimeCapabilities

@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kairos_runtime.contracts import RuntimeCapabilities, RuntimeEvent, RuntimeSession
 from kairos_runtime.errors import RuntimeErrorInfo
@@ -24,6 +24,9 @@ from kairos_runtime.policy import (
 )
 from kairos_runtime.redaction import sanitize_payload
 from kairos_state.writes import is_busy_error
+
+if TYPE_CHECKING:
+    from kairos_tools.authorization import RuntimeProject
 
 __all__ = ["RuntimeRepository"]
 
@@ -182,6 +185,7 @@ class RuntimeRepository:
         allowed_directories: tuple[str, ...],
         broad_enabled: bool = False,
         consent: bool = False,
+        project: RuntimeProject | None = None,
     ) -> str:
         if not isinstance(session, RuntimeSession) or session.runtime_kind != "codex":
             raise _error("incompatible", "runtime incompatível")
@@ -189,6 +193,12 @@ class RuntimeRepository:
             raise _error("invalid_event", "origem da sessão inválida")
         sandbox = validate_sandbox(session.sandbox, broad_enabled, consent)
         identity = capture_directory_identity(session.cwd, allowed_directories)
+        if project is not None and (identity.canonical_path, identity.device, identity.inode) != (
+            project.cwd,
+            project.device,
+            project.inode,
+        ):
+            raise _error("unavailable", "identidade da exportação do projeto divergente")
         now = time.time()
         broad_consent_at = now if sandbox == "broad_access" and consent else None
         state = "ready"
@@ -227,12 +237,34 @@ class RuntimeRepository:
                     now,
                 ),
             )
+            if project is not None:
+                self._conn.execute(
+                    "INSERT INTO runtime_session_projects VALUES (?,?,?,?,?)",
+                    (
+                        session.session_id,
+                        project.principal,
+                        project.project,
+                        project.revision,
+                        project.export_identity,
+                    ),
+                )
         except BaseException:
             self._conn.rollback()
             raise
         else:
             self._conn.commit()
         return session.session_id
+
+    def session_project(self, session_id: str) -> RuntimeProject | None:
+        from kairos_tools.authorization import RuntimeProject
+
+        row = self._conn.execute(
+            "SELECT p.principal_id,p.project_id,p.revision,s.canonical_cwd,"
+            "s.directory_device,s.directory_inode,p.export_identity FROM runtime_session_projects p "
+            "JOIN runtime_sessions s USING(session_id) WHERE p.session_id=?",
+            (session_id,),
+        ).fetchone()
+        return RuntimeProject(*row) if row is not None else None
 
     def bind_thread(
         self, session_id: str, thread_id: str, capabilities: RuntimeCapabilities

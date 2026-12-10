@@ -33,6 +33,7 @@ __all__ = ["serve_runtime"]
 _METHODS = frozenset(
     {
         "session.create",
+        "session.create_project",
         "session.get",
         "session.changes",
         "session.end",
@@ -184,6 +185,10 @@ class _Host:
                 )
             if method == "session.get":
                 return await service.get(**_exact(params, {"session_id"}))
+            if method == "session.create_project":
+                return await service.create_project(
+                    **_exact(params, {"project_id", "revision", "grant"}, {"session_id"})
+                )
             if method == "session.changes":
                 return await service.changes(**_exact(params, {"session_id"}))
             if method == "session.end":
@@ -369,6 +374,8 @@ async def serve_runtime(home: Path) -> None:  # noqa: PLR0912, PLR0915
                 else:
                     runtime = CodexAppServerAdapter(supervisor)
                     auth = RuntimeAuth(supervisor.rpc)
+                from kairos_tools.authorization import configured_project_authority
+
                 service = AgentRuntimeService(
                     RuntimeStore(canonical_home / "state.db"),
                     runtime,
@@ -376,6 +383,9 @@ async def serve_runtime(home: Path) -> None:  # noqa: PLR0912, PLR0915
                     broad_enabled=config.broad_enabled,
                     inactivity_confirmed=lambda generation: _attests_inactive(
                         lock_fd, runtime, generation
+                    ),
+                    project_authority=(
+                        configured_project_authority() if config.backend == "docker" else None
                     ),
                 )
                 await service.recover()

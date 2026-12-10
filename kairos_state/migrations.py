@@ -16,6 +16,7 @@ from kairos_state import schema as _schema
 from kairos_state.connection import read_schema_version
 from kairos_state.cron_schema import CRON_SCHEMA_SQL
 from kairos_state.notepad_schema import NOTEPAD_SCHEMA_SQL
+from kairos_state.runtime_project_schema import RUNTIME_PROJECT_SCHEMA_SQL
 from kairos_state.runtime_schema import RUNTIME_SCHEMA_SQL, execute_schema
 from kairos_state.shares_schema import SHARES_SCHEMA_SQL
 from kairos_state.skill_adoptions_schema import (
@@ -93,6 +94,10 @@ def _v2_runtime_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, RUNTIME_SCHEMA_SQL)
 
 
+def _v12_runtime_project_schema(conn: sqlite3.Connection) -> None:
+    execute_schema(conn, RUNTIME_PROJECT_SCHEMA_SQL)
+
+
 def _v3_cron_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, CRON_SCHEMA_SQL)
 
@@ -136,6 +141,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(9, "adoção revogável e timeline canônica de autoridade", migrate_adoptions),
     Migration(10, "proteção organizacional ligada à instalação", migrate_org_protections),
     Migration(11, "aquisição e publicação coordenada de skills", migrate_publications),
+    Migration(12, "projetos vinculados às sessões de runtime", _v12_runtime_project_schema),
 )
 
 
@@ -226,6 +232,7 @@ CANONICAL_TABLES = (
             "messages",
             "system_prompts",
             "runtime_sessions",
+            "runtime_session_projects",
             "runtime_turns",
             "runtime_events",
             "runtime_approvals",
@@ -312,7 +319,7 @@ def repair_derived_objects(conn: sqlite3.Connection) -> list[str]:
     observed = read_schema_version(conn)
     if observed is not None and observed >= 9:
         with conn:
-            if observed == 11:
+            if 11 <= observed <= _schema.SCHEMA_VERSION:
                 recriados.extend(repair_publication_objects(conn))
             elif observed == 10:
                 repair_org_triggers(conn)

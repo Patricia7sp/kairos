@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -44,6 +45,7 @@ class AgentRuntimeService:
         renew_interval: float = 10,
         cancel_timeout: float = 5,
         subscriber_backlog: int = 1024,
+        project_authority=None,
     ):
         self.store = store
         self.runtime = runtime
@@ -54,6 +56,7 @@ class AgentRuntimeService:
         self._renew_interval = renew_interval
         self._cancel_timeout = cancel_timeout
         self._backlog = subscriber_backlog
+        self._project_authority = project_authority
         self._holder = uuid.uuid4().hex
         self._tasks: dict[str, asyncio.Task] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -83,6 +86,50 @@ class AgentRuntimeService:
         parent_session_id: str | None = None,
         session_id: str | None = None,
     ) -> dict:
+        return await self._create(
+            cwd,
+            sandbox,
+            consent=consent,
+            source=source,
+            parent_session_id=parent_session_id,
+            session_id=session_id,
+        )
+
+    async def create_project(
+        self, project_id: str, revision: str, grant: str, session_id=None
+    ) -> dict:
+        from kairos_tools.audit_store import AuthorityDenied
+        from kairos_tools.authorization import WEB_PROJECT_OPERATOR
+
+        if self._project_authority is None:
+            raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
+        if not isinstance(grant, str) or not re.fullmatch(r"gr_[0-9a-f]{64}", grant):
+            raise RuntimeErrorInfo("invalid_event", "concessão de vínculo inválida", False)
+        try:
+            project = await asyncio.to_thread(
+                self._project_authority.runtime_project,
+                WEB_PROJECT_OPERATOR,
+                project_id,
+                revision,
+                grant=grant,
+            )
+            return await self._create(
+                project.cwd, "read_only", source="web", session_id=session_id, project=project
+            )
+        except AuthorityDenied:
+            raise RuntimeErrorInfo("invalid_event", "vínculo de projeto recusado", False) from None
+
+    async def _create(
+        self,
+        cwd,
+        sandbox,
+        *,
+        consent=False,
+        source,
+        parent_session_id=None,
+        session_id=None,
+        project=None,
+    ):
         session_id = uuid.uuid4().hex if session_id is None else session_id
         if not isinstance(session_id, str) or not session_id.strip() or ":" in session_id:
             raise RuntimeErrorInfo("invalid_event", "identidade de sessão inválida", False)
@@ -111,6 +158,10 @@ class AgentRuntimeService:
                     raise RuntimeErrorInfo(
                         "idempotency_conflict", "identidade de sessão conflitante", False
                     )
+                if await self.store.session_project(session_id) != project:
+                    raise RuntimeErrorInfo(
+                        "idempotency_conflict", "vínculo de projeto conflitante", False
+                    )
                 return previous
             session = RuntimeSession(session_id, "codex", cwd, sandbox)
             await self.store.create_session(
@@ -120,6 +171,8 @@ class AgentRuntimeService:
                 allowed_directories=self._roots(),
                 broad_enabled=self._broad(),
                 consent=consent,
+                project=project,
+                project_authority=self._project_authority,
             )
             # An unbound recovering row is durable evidence of an uncertain thread/start.
             await self.store.session_state(session_id, "recovering")

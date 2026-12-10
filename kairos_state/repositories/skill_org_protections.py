@@ -11,11 +11,12 @@ from kairos_skills.mutation_contract import (
 )
 from kairos_skills.org_policy_contract import OrgPolicyReceipt
 from kairos_state.skill_org_schema import bindings_digest, read_org_receipt
+from kairos_state.skill_writer import skill_ledger_version
 
 
 def has_org_schema(connection):
     row = connection.execute("SELECT version FROM schema_version").fetchone()
-    return row is not None and row[0] in (10, 11)
+    return row is not None and skill_ledger_version(row[0]) in (10, 11)
 
 
 def validate_policy_receipt(connection, draft, receipt):

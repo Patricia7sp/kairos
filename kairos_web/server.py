@@ -45,6 +45,7 @@ from kairos_security.credentials import build_credential_service
 from kairos_security.credentials.profile import ProfileCredentialService, ReadOnlyCredentialError
 from kairos_state.repositories import shares as shares_repo
 from kairos_state.repositories.sessions import SessionRepository
+from kairos_web.assistant_api import router as assistant_router
 from kairos_web.chat_transport import (
     interaction_envelope_from_json,
     interaction_event_to_json,
@@ -140,6 +141,7 @@ async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Kairos Web API", version="0.1.0", lifespan=_lifespan)
+app.include_router(assistant_router)
 app.include_router(runtime_api_router)
 app.include_router(provider_settings_router)
 app.include_router(observability_router)
@@ -159,6 +161,12 @@ async def _safe_runtime_validation_error(request: Request, exc: RequestValidatio
         return JSONResponse({"detail": "requisição de agendamento inválida"}, status_code=422)
     if request.url.path.startswith("/api/runtime/"):
         return JSONResponse({"detail": "requisição de runtime inválida"}, status_code=422)
+    if request.url.path.startswith("/api/assistant/"):
+        return JSONResponse(
+            {"error": "invalid_assistant_query"},
+            status_code=422,
+            headers={"Cache-Control": "no-store"},
+        )
     return await request_validation_exception_handler(request, exc)
 
 

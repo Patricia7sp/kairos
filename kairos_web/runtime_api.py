@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 from pathlib import Path
 from typing import Literal
 
@@ -79,6 +80,19 @@ class RuntimeTurnRequest(_StrictModel):
     @classmethod
     def nonblank_turn(cls, value: str, info):
         return _nonblank(value, info.field_name)
+
+
+class RuntimeProjectCreateRequest(_StrictModel):
+    project_id: str = Field(
+        pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
+    )
+    revision: str = Field(pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
+    session_id: str | None = None
+
+    @field_validator("session_id")
+    @classmethod
+    def nonblank_session_id(cls, value: str | None):
+        return None if value is None else _nonblank(value, "session_id")
 
 
 class RuntimeCancelRequest(_StrictModel):
@@ -290,7 +304,11 @@ async def runtime_logout(request: Request):
 
 
 @router.post("/sessions")
-async def runtime_session_create(payload: RuntimeSessionCreateRequest, request: Request):
+async def runtime_session_create(
+    payload: RuntimeSessionCreateRequest | RuntimeProjectCreateRequest, request: Request
+):
+    if isinstance(payload, RuntimeProjectCreateRequest):
+        return await _create_project_session(payload, request)
     return _session_response(
         await _call(
             request,
@@ -300,6 +318,45 @@ async def runtime_session_create(payload: RuntimeSessionCreateRequest, request: 
             consent=payload.consent,
             source="web",
             parent_session_id=payload.parent_session_id,
+            session_id=payload.session_id,
+        )
+    )
+
+
+async def _create_project_session(payload: RuntimeProjectCreateRequest, request: Request):
+    from starlette.concurrency import run_in_threadpool
+
+    from kairos_filesystem.contract import FilesystemError
+    from kairos_tools.audit_store import AuthorityDenied
+    from kairos_web.assistant_api import (
+        browser_operator,
+        project_authority,
+        project_creation_origin,
+    )
+
+    operator = browser_operator(request)
+    if operator is None:
+        return JSONResponse({"error": "invalid_session_token"}, status_code=401)
+    if not project_creation_origin(request):
+        return JSONResponse({"error": "invalid_origin"}, status_code=403)
+    authority = project_authority(request)
+    if authority is None:
+        return JSONResponse({"error": "assistant_authority_unavailable"}, status_code=503)
+    try:
+        project = await run_in_threadpool(
+            authority.runtime_project, operator, payload.project_id, payload.revision
+        )
+    except AuthorityDenied:
+        return JSONResponse({"error": "project_not_found"}, status_code=404)
+    except (OSError, sqlite3.Error, FilesystemError):
+        return JSONResponse({"error": "assistant_authority_unavailable"}, status_code=503)
+    return _session_response(
+        await _call(
+            request,
+            "create_project",
+            payload.project_id,
+            payload.revision,
+            project.grant_ref,
             session_id=payload.session_id,
         )
     )
