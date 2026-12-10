@@ -531,6 +531,112 @@ def test_coordenador_texto_contabiliza_uso_quando_recusa_resposta(deployed_catal
     assert len(gateway.requests) == 1 and not (target.root / target.relative).exists()
 
 
+@pytest.mark.parametrize("failure", ["provider", "timeout", "executor"])
+def test_coordenador_contabiliza_uso_quando_solicitacao_protegida_falha(deployed_catalog, failure):
+    from contextlib import closing
+
+    from test_web_protected_chat import SENTINEL, SESSION, _message, _receive_until, round_for
+
+    from kairos_providers import ProviderError, ProviderErrorKind
+    from kairos_state.connection import connect
+    from kairos_web.protected_chat import SUBPROTOCOL
+    from kairos_web.protected_deployment import DATABASE
+
+    app, gateway, channel, _, target, proxy, token = deployed_catalog
+    events = round_for()
+    if failure == "provider":
+        events[-1] = ProviderError(ProviderErrorKind.NETWORK, SENTINEL, retryable=True)
+    elif failure == "timeout":
+        events[-1] = TimeoutError(SENTINEL)
+    # Uma proposta completa abre o canal real. O executor indisponível não pode
+    # autorizar a criação nem descartar os números já reportados pelo provedor.
+    assert not channel.exists()
+    gateway.rounds = iter((events,))
+    with (
+        _model_client(app, proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _message(ws)
+        frames = _receive_until(ws, "turn_error")
+        assert [frame["type"] for frame in frames] == ["turn_start", "turn_error"]
+        assert frames[-1]["error_kind"] == "protected_unavailable"
+        with closing(connect(DATABASE)) as connection:
+            row = connection.execute(
+                "SELECT api_call_count,input_tokens,output_tokens FROM session_model_usage WHERE session_id=?",
+                (SESSION,),
+            ).fetchone()
+            assert row is not None and tuple(row) == (1, 3, 2)
+            assert connection.execute("SELECT 1 FROM chat_write_intents").fetchone() is None
+            assert SENTINEL not in "\n".join(connection.iterdump())
+    assert SENTINEL not in repr(frames)
+    assert len(gateway.requests) == 1 and not (target.root / target.relative).exists()
+
+
+def _reject_assistant_messages(database):
+    from contextlib import closing
+
+    from kairos_state.connection import connect
+
+    with closing(connect(database)) as connection:
+        connection.execute(
+            """CREATE TRIGGER reject_assistant_message BEFORE INSERT ON messages
+               WHEN NEW.role = 'assistant'
+               BEGIN SELECT RAISE(ABORT, 'falha na gravação do histórico'); END"""
+        )
+
+
+@pytest.mark.parametrize("provider_fails", [False, True])
+def test_coordenador_texto_contabiliza_uso_quando_historico_falha(deployed_catalog, provider_fails):
+    from contextlib import closing
+
+    from test_web_protected_chat import SENTINEL, SESSION, _receive_until, _text_message
+
+    from kairos_providers import ProviderError, ProviderErrorKind, ProviderEvent, TokenUsage
+    from kairos_state.connection import connect
+    from kairos_web.protected_chat import SUBPROTOCOL
+    from kairos_web.protected_deployment import DATABASE
+
+    app, gateway, _, writer, target, proxy, token = deployed_catalog
+    writer.ledger.revoke(SESSION)
+    _reject_assistant_messages(DATABASE)
+    ending = (
+        ProviderError(ProviderErrorKind.NETWORK, SENTINEL, retryable=True)
+        if provider_fails
+        else ProviderEvent(kind="finish", finish_reason="stop")
+    )
+    gateway.rounds = iter(
+        (
+            [
+                ProviderEvent(kind="text_delta", text=SENTINEL),
+                ProviderEvent(kind="usage", usage=TokenUsage(input_tokens=17, output_tokens=3)),
+                ending,
+            ],
+        )
+    )
+    with (
+        _model_client(app, proxy, token) as client,
+        client.websocket_connect("/ws/chat", subprotocols=[SUBPROTOCOL]) as ws,
+    ):
+        _text_message(ws)
+        frames = _receive_until(ws, "turn_error")
+        assert [frame["type"] for frame in frames] == ["turn_start", "turn_error"]
+        assert frames[-1]["error_kind"] == "protected_unavailable"
+        with closing(connect(DATABASE)) as connection:
+            assert (
+                connection.execute(
+                    "SELECT 1 FROM messages WHERE session_id=? AND role='assistant'", (SESSION,)
+                ).fetchone()
+                is None
+            )
+            row = connection.execute(
+                "SELECT api_call_count,input_tokens,output_tokens FROM session_model_usage WHERE session_id=?",
+                (SESSION,),
+            ).fetchone()
+            assert row is not None and tuple(row) == (1, 17, 3)
+    assert SENTINEL not in repr(frames)
+    assert len(gateway.requests) == 1 and not (target.root / target.relative).exists()
+
+
 def _pause_protected_commit(monkeypatch, paused):
     import asyncio
 
@@ -555,8 +661,12 @@ def _pause_protected_commit(monkeypatch, paused):
     monkeypatch.setattr(ProtectedChatConnection, "close", release_after_close)
 
 
-@pytest.mark.parametrize("phase", ["provider", "commit"])
-def test_coordenador_texto_contabiliza_uso_ao_desconectar(deployed_catalog, monkeypatch, phase):
+@pytest.mark.parametrize(
+    ("phase", "history_fails"), [("provider", False), ("commit", False), ("provider", True)]
+)
+def test_coordenador_texto_contabiliza_uso_ao_desconectar(
+    deployed_catalog, monkeypatch, phase, history_fails
+):
     import asyncio
     from contextlib import closing
     from threading import Event
@@ -570,6 +680,8 @@ def test_coordenador_texto_contabiliza_uso_ao_desconectar(deployed_catalog, monk
 
     app, gateway, _, writer, target, proxy, token = deployed_catalog
     writer.ledger.revoke(SESSION)
+    if history_fails:
+        _reject_assistant_messages(DATABASE)
     paused = Event()
     drained = Event()
 

@@ -415,21 +415,18 @@ class InteractionService:
                     result = InteractionEvent(
                         kind=InteractionEventKind.DELTA, conversation_id=session, text=reply
                     )
-        except (asyncio.CancelledError, GeneratorExit):
+        except (Exception, asyncio.CancelledError, GeneratorExit) as exc:
             await complete_cleanup(
                 partial(
-                    self._record_interrupted_round,
+                    self._record_failed_protected_round,
                     session,
                     selection,
                     prepared,
                     safe_result,
-                    totals=TurnAccumulator(),
-                    costs=[],
-                    event_code="chat.cancelled",
-                    source="web",
+                    cancelled=isinstance(exc, (asyncio.CancelledError, GeneratorExit)),
                     round_started=started,
                 ),
-                task_name="kairos-chat-protected-interrupted-round",
+                task_name="kairos-chat-protected-failed-round",
             )
             raise
         safe_result.text = reply
@@ -456,6 +453,35 @@ class InteractionService:
             raise provider_error
         yield result
         yield InteractionEvent.turn_end(finish_reason)
+
+    async def _record_failed_protected_round(
+        self,
+        session: str,
+        selection: ResolvedModelSelection,
+        prepared: PreparedProviderAdapter | _LegacyPreparedAdapter,
+        accumulator: TurnAccumulator,
+        *,
+        cancelled: bool,
+        round_started: float,
+    ) -> None:
+        if cancelled:
+            await self._record_interrupted_round(
+                session,
+                selection,
+                prepared,
+                accumulator,
+                totals=TurnAccumulator(),
+                costs=[],
+                event_code="chat.cancelled",
+                source="web",
+                round_started=round_started,
+            )
+            return
+
+        cost = estimate_interaction_cost(
+            prepared.price, accumulator.usage, accumulator.attempts, prepared.cost_source
+        )
+        await self._persist_provider_usage(session, selection, prepared, accumulator, cost)
 
     @staticmethod
     async def _protected_effect(connection, turn, approval, binding):
@@ -977,35 +1003,30 @@ class InteractionService:
         source: str,
         round_started: float,
     ) -> None:
-        # Transcript and accounting finish as one owned operation even if the
-        # transport disappears while SQLite's ordered worker is writing.
-        if not self._turn_ownership.is_lost():
-            if accumulator.error is None:
-                await self._persist_assistant(
-                    conversation_id,
-                    accumulator,
-                    selection,
-                    cost,
-                    turn_accounting=turn_accounting,
-                )
-            else:
-                await self._persist_error(
-                    conversation_id,
-                    accumulator,
-                    selection,
-                    cost,
-                    accumulator.error,
-                    turn_accounting=turn_accounting,
-                )
-        self._record_usage(
-            conversation_id,
-            selection,
-            prepared=prepared,
-            usage=accumulator.usage,
-            attempts=accumulator.attempts,
-            cost=cost,
-        )
-        await self._flush_usage()
+        # A contabilidade deve ser gravada mesmo se o histórico falhar.
+        try:
+            if not self._turn_ownership.is_lost():
+                if accumulator.error is None:
+                    await self._persist_assistant(
+                        conversation_id,
+                        accumulator,
+                        selection,
+                        cost,
+                        turn_accounting=turn_accounting,
+                    )
+                else:
+                    await self._persist_error(
+                        conversation_id,
+                        accumulator,
+                        selection,
+                        cost,
+                        accumulator.error,
+                        turn_accounting=turn_accounting,
+                    )
+        finally:
+            await self._persist_provider_usage(
+                conversation_id, selection, prepared, accumulator, cost
+            )
 
         await self._observe_round(
             accumulator,
@@ -1317,29 +1338,25 @@ class InteractionService:
         )
         totals.add_attempt_usage(accumulator.usage)
         costs.append(cost)
-        if not self._turn_ownership.is_lost():
-            await self._persist_error(
-                conversation_id,
-                accumulator,
-                selection,
-                cost,
-                InteractionServiceError("cancelled", "Resposta interrompida.", retryable=False),
-                turn_accounting={
-                    f"turn_{key}": value
-                    for key, value in self._turn_display_metadata(
-                        totals.usage, _combined_cost(costs)
-                    ).items()
-                },
+        try:
+            if not self._turn_ownership.is_lost():
+                await self._persist_error(
+                    conversation_id,
+                    accumulator,
+                    selection,
+                    cost,
+                    InteractionServiceError("cancelled", "Resposta interrompida.", retryable=False),
+                    turn_accounting={
+                        f"turn_{key}": value
+                        for key, value in self._turn_display_metadata(
+                            totals.usage, _combined_cost(costs)
+                        ).items()
+                    },
+                )
+        finally:
+            await self._persist_provider_usage(
+                conversation_id, selection, prepared, accumulator, cost
             )
-        self._record_usage(
-            conversation_id,
-            selection,
-            prepared=prepared,
-            usage=accumulator.usage,
-            attempts=accumulator.attempts,
-            cost=cost,
-        )
-        await self._flush_usage()
 
         await self._observe_round(
             accumulator,
@@ -1791,14 +1808,12 @@ class InteractionService:
         else:
             self._messages.append_turn_message(*args, **kwargs)
 
-    def _record_usage(
+    async def _persist_provider_usage(
         self,
         conversation_id: str,
         selection: ResolvedModelSelection,
-        *,
         prepared: PreparedProviderAdapter | _LegacyPreparedAdapter,
-        usage: TokenUsage | None,
-        attempts: int,
+        accumulator: TurnAccumulator,
         cost: InteractionCost,
     ) -> None:
         self._usage.record_event(
@@ -1807,13 +1822,14 @@ class InteractionService:
             billing_provider=prepared.billing.provider,
             billing_base_url=prepared.billing.base_url,
             billing_mode=prepared.billing.mode,
-            usage=usage,
-            api_call_count=attempts,
+            usage=accumulator.usage,
+            api_call_count=accumulator.attempts,
             estimated_cost_usd=cost.estimated_usd,
             actual_cost_usd=cost.actual_usd,
             cost_status=cost.status,
             cost_source=cost.source,
         )
+        await self._flush_usage()
 
     async def _flush_usage(self) -> None:
         if self._persistence is not None:
