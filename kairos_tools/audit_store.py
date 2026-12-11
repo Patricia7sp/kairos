@@ -13,10 +13,11 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from kairos_filesystem.descriptors import open_directory, open_fd, same_entry
+from kairos_filesystem.descriptors import check_chain, open_directory, open_fd, same_entry
 
 DB = "audit-authority.sqlite3"
 LOCK = "audit-authority.lock"
+COLLECTOR_LOCK = "audit-collector.lock"
 SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE policy (singleton INTEGER PRIMARY KEY CHECK(singleton=1), epoch INTEGER NOT NULL);
@@ -142,6 +143,41 @@ class AuthorityStore:
     def __init__(self, home: Path):
         require(home.is_absolute())
         self.home = home
+
+    @contextmanager
+    def collector_lock(self, *, recover=False):
+        """Vincula coleta e prova de inatividade ao mesmo inode privado."""
+        with ExitStack() as stack:
+            directory, chain = open_directory(stack, self.home)
+            _private(directory, directory=True)
+            flags = os.O_RDWR | os.O_NONBLOCK
+            try:
+                fd = open_fd(
+                    stack,
+                    COLLECTOR_LOCK,
+                    flags if recover else flags | os.O_CREAT,
+                    parent=directory,
+                )
+            except FileNotFoundError:
+                if not recover:
+                    raise
+                yield None
+                return
+            _private(fd)
+            try:
+                lock = fcntl.LOCK_EX if recover else fcntl.LOCK_SH
+                fcntl.flock(fd, lock | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if not recover:
+                    raise
+                yield None
+                return
+            check_chain(chain)
+            same_entry(directory, COLLECTOR_LOCK, fd)
+            if not recover:
+                os.fsync(directory)
+            handle = os.fstat(fd)
+            yield handle.st_dev, handle.st_ino
 
     @contextmanager
     def connection(self, *, initialize=False, write=False):

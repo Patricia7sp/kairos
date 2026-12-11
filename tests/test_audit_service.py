@@ -21,8 +21,7 @@ from kairos_tools.authorization import BIND_RUNTIME_PROJECT, AuthorityDenied
 PRINCIPAL = "web:operador"
 
 
-@pytest.fixture
-def setup(tmp_path):
+def make_audit_setup(tmp_path):
     authority, selectors, _ = register(
         tmp_path,
         {f"{MARKER}.py": f'API_KEY = "{SECRET}"\n'.encode(), "invalid.py": b"\xff"},
@@ -31,6 +30,11 @@ def setup(tmp_path):
     with closing(connect(state)) as db:
         initialize_schema(db)
     return authority, selectors, state
+
+
+@pytest.fixture
+def setup(tmp_path):
+    return make_audit_setup(tmp_path)
 
 
 def test_despacho_persiste_resultado_sanitizado_com_cobertura_parcial(setup):
@@ -222,7 +226,8 @@ def test_falha_ao_confirmar_resultado_exige_referencia_sem_repetir_coleta(setup,
         principal=PRINCIPAL, idempotency_key=key, **selectors
     )
     run = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
-    assert run.ended_at is None and run.result is None and run.policy_outcome == "unknown"
+    assert run.execution_state == "interrupted" and run.ended_at is not None
+    assert run.result is None and run.policy_outcome == "unknown"
 
 
 def test_banco_indisponivel_impede_captura(setup, tmp_path, monkeypatch):

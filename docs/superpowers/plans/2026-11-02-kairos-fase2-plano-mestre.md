@@ -380,11 +380,19 @@ O primeiro incremento registra no `state.db` as coletas estáticas da exportaç�
 autorizada. Uma nova submissão com a mesma chave UUIDv4 devolve a referência
 original sem repetir a coleta. A leitura interna exige um grant vigente para
 o escopo e a geração de política registrados. A resposta inclui cobertura,
-política, versões e contagens por severidade. O estado
-`running` indica admissão sem encerramento confirmado. A supervisão de
-interrupções, o cancelamento, a guarda de restauração com âncora
-administrativa externa e as integrações com E2 e E4 ficam para incrementos
-seguintes.
+política, versões e contagens por severidade.
+
+O cancelamento interno é cooperativo e idempotente. A intenção fica no
+`state.db` enquanto a etapa em curso termina. O coletor verifica a intenção
+antes de iniciar a captura ou os detectores e antes de confirmar um resultado.
+Resultados já gravados permanecem disponíveis sob autorização vigente. A
+consulta reconcilia uma interrupção ao obter a trava exclusiva no mesmo
+arquivo privado que o coletor manteve aberto durante a execução. Enquanto
+qualquer coletor ainda detiver a trava compartilhada, a consulta mantém
+`running` para execuções sem encerramento confirmado. Admissões legadas sem
+identidade da trava continuam inconclusivas. A guarda de restauração com
+âncora administrativa externa, o prazo do coletor e as integrações com E2
+e E4 ficam para incrementos seguintes.
 
 - [ ] RED: submissão repetida, chave conflitante, perda de disco, cancelamento, morte durante coleta e recuperação sem reexecução incerta.
 - [ ] Persistir solicitação/escopo antes de iniciar o trabalho; offload de detector não bloqueia o loop interativo. Resultado e artefatos usam o mesmo run_id/projeto.

@@ -9,9 +9,10 @@ import queue
 import re
 import secrets
 import sqlite3
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from kairos_filesystem.contract import FilesystemError
 from kairos_security import snapshot as scanner
 from kairos_security.models import AuditProfile
 from kairos_security.policy import AUDIT_POLICY_VERSION, PROFILE_VERSION, assess_audit
@@ -38,7 +39,7 @@ def _storage_errors():
         yield
     except AuthorityDenied:
         raise
-    except (OSError, sqlite3.Error):
+    except (OSError, sqlite3.Error, FilesystemError):
         code = "audit_storage_failed"
         _LOG.warning("Armazenamento de auditoria indisponível", extra={"audit_error": code})
         raise AuditRunFailed(code) from None
@@ -54,8 +55,9 @@ class AuditService:
     ) -> str:
         """Registra antes de capturar. Uma admissão existente nunca reinicia a coleta."""
         require(type(idempotency_key) is str and re.fullmatch(_REQUEST_KEY, idempotency_key))
-        with _storage_errors():
+        with _storage_errors(), ExitStack() as collection:
             with self._authority.snapshot_access(principal, project, revision, grant) as scope:
+                collector = collection.enter_context(self._authority.collector_lock())
                 run_id, created = self._runs.admit(
                     run_id="run_" + secrets.token_hex(32),
                     principal=principal,
@@ -64,6 +66,7 @@ class AuditService:
                     profile=_PROFILE,
                     key=idempotency_key,
                     scope_digest=_scope_digest(scope),
+                    collector=collector,
                 )
             if created:
                 self._collect(
@@ -82,30 +85,60 @@ class AuditService:
 
     def get(self, run_id: str, *, principal: str, grant: str) -> AuditRun:
         """A leitura exige o mesmo principal e permissão vigente de ler a revisão."""
-        with _storage_errors():
-            row = self._runs.get(run_id, principal)
-            if row is None:
-                raise AuthorityDenied()
-            with self._authority.snapshot_access(
-                principal, row["project"], row["revision"], grant
-            ) as scope:
-                require(_scope_digest(scope) == row["scope_digest"])
-                return AuditRun(
-                    id=row["id"],
-                    project=row["project"],
-                    revision=row["revision"],
-                    profile=row["profile"],
-                    started_at=row["started_at"],
-                    ended_at=row["ended_at"],
-                    execution_state=row["execution_state"],
-                    policy_outcome=row["policy_outcome"],
-                    result=json.loads(row["result_json"])
-                    if row["result_json"] is not None
-                    else None,
-                    error_code=row["error_code"],
-                )
+        with _storage_errors(), self._authorized_run(run_id, principal, grant) as admitted:
+            row = admitted
+            if row["execution_state"] == "running" and row["collector_inode"] is not None:
+                with self._authority.collector_lock(recover=True) as observed:
+                    expected = (row["collector_device"], row["collector_inode"])
+                    if observed == expected and self._runs.interrupt(run_id, observed):
+                        _LOG.warning(
+                            "Coleta de auditoria interrompida",
+                            extra={"audit_error": "audit_interrupted", "run_id": run_id},
+                        )
+                row = self._runs.get(run_id, principal)
+                require(row is not None)
+            return AuditRun(
+                id=row["id"],
+                project=row["project"],
+                revision=row["revision"],
+                profile=row["profile"],
+                started_at=row["started_at"],
+                ended_at=row["ended_at"],
+                execution_state=row["execution_state"],
+                policy_outcome=row["policy_outcome"],
+                result=json.loads(row["result_json"]) if row["result_json"] is not None else None,
+                error_code=row["error_code"],
+                cancel_requested_at=row["cancel_requested_at"],
+            )
+
+    def cancel(self, run_id: str, *, principal: str, grant: str) -> None:
+        """Grava a intenção. O coletor confirma o cancelamento quando parar."""
+        with _storage_errors(), self._authorized_run(run_id, principal, grant) as row:
+            if row["execution_state"] == "running":
+                if row["collector_inode"] is None:
+                    raise AuditRunFailed("audit_collector_unverified")
+                self._runs.request_cancel(run_id)
+
+    @contextmanager
+    def _authorized_run(self, run_id, principal, grant):
+        row = self._runs.get(run_id, principal)
+        if row is None:
+            raise AuthorityDenied()
+        with self._authority.snapshot_access(
+            principal, row["project"], row["revision"], grant
+        ) as scope:
+            require(_scope_digest(scope) == row["scope_digest"])
+            yield row
+
+    def _finish_if_cancelled(self, run_id):
+        if not self._runs.cancel_requested(run_id):
+            return False
+        self._runs.finish(run_id, execution_state="cancelled", policy_outcome="unknown")
+        return True
 
     def _collect(self, run_id, *, principal, project, revision, grant, scope):
+        if self._finish_if_cancelled(run_id):
+            return
         inbox = queue.Queue(maxsize=1)
         try:
             self._authority.capture(principal, project, revision, grant, inbox)
@@ -114,6 +147,8 @@ class AuditService:
                 (snapshot.export_identity, snapshot.fingerprint)
                 == (scope.export_identity, scope.fingerprint)
             )
+            if self._finish_if_cancelled(run_id):
+                return
             report = scanner.audit_snapshot(snapshot)
             if (
                 report.profile is not _PROFILE
@@ -142,7 +177,7 @@ class AuditService:
         except AuthorityDenied:
             self._fail(run_id, "authority_denied")
             raise
-        except AuditRunFailed:
+        except (AuditRunFailed, sqlite3.Error):
             raise
         except Exception:  # noqa: BLE001 - Erro do coletor vira falha observável e sanitizada.
             self._fail(run_id, "audit_execution_failed")

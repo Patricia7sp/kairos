@@ -29,6 +29,7 @@ class AuditRun:
     policy_outcome: str
     result: dict | None
     error_code: str | None
+    cancel_requested_at: float | None
 
 
 class AuditRunRepository:
@@ -50,7 +51,7 @@ class AuditRunRepository:
         if read_schema_version(db) != SCHEMA_VERSION:
             raise sqlite3.DatabaseError("versão de state.db incompatível")
 
-    def admit(self, *, run_id, principal, project, revision, profile, key, scope_digest):
+    def admit(self, *, run_id, principal, project, revision, profile, key, scope_digest, collector):
         with self._write() as db:
             previous = db.execute(
                 """SELECT id,revision,profile,scope_digest FROM audit_runs
@@ -68,21 +69,73 @@ class AuditRunRepository:
             db.execute(
                 """INSERT INTO audit_runs
                 (id,principal,project,revision,profile,idempotency_key,scope_digest,started_at,
-                execution_state,policy_outcome) VALUES (?,?,?,?,?,?,?,?,'running','unknown')""",
-                (run_id, principal, project, revision, profile, key, scope_digest, time.time()),
+                execution_state,policy_outcome,collector_device,collector_inode)
+                VALUES (?,?,?,?,?,?,?,?,'running','unknown',?,?)""",
+                (
+                    run_id,
+                    principal,
+                    project,
+                    revision,
+                    profile,
+                    key,
+                    scope_digest,
+                    time.time(),
+                    *collector,
+                ),
             )
             return run_id, True
 
     def finish(self, run_id, *, execution_state, policy_outcome, result=None, error_code=None):
         result_json = json.dumps(result, allow_nan=False) if result is not None else None
         with self._write() as db:
-            changed = db.execute(
-                """UPDATE audit_runs SET ended_at=MAX(?,started_at),execution_state=?,
-                policy_outcome=?,result_json=?,error_code=? WHERE id=? AND execution_state='running'""",
-                (time.time(), execution_state, policy_outcome, result_json, error_code, run_id),
-            ).rowcount
-            if changed != 1:
+            current = db.execute(
+                "SELECT cancel_requested_at FROM audit_runs WHERE id=? AND execution_state='running'",
+                (run_id,),
+            ).fetchone()
+            if current is None:
                 raise sqlite3.DatabaseError("encerramento sem admissão ativa")
+            if current["cancel_requested_at"] is not None and result_json is not None:
+                execution_state, policy_outcome, result_json = "cancelled", "unknown", None
+            db.execute(
+                """UPDATE audit_runs
+                SET ended_at=MAX(?,started_at,COALESCE(cancel_requested_at,started_at)),
+                    execution_state=?,policy_outcome=?,result_json=?,error_code=?
+                WHERE id=?""",
+                (time.time(), execution_state, policy_outcome, result_json, error_code, run_id),
+            )
+
+    def request_cancel(self, run_id):
+        with self._write() as db:
+            db.execute(
+                """UPDATE audit_runs SET cancel_requested_at=MAX(?,started_at)
+                WHERE id=? AND execution_state='running' AND cancel_requested_at IS NULL
+                    AND collector_inode IS NOT NULL""",
+                (time.time(), run_id),
+            )
+
+    def cancel_requested(self, run_id) -> bool:
+        with read_connection(self._path) as db:
+            self._check_version(db)
+            return (
+                db.execute(
+                    "SELECT 1 FROM audit_runs WHERE id=? AND cancel_requested_at IS NOT NULL",
+                    (run_id,),
+                ).fetchone()
+                is not None
+            )
+
+    def interrupt(self, run_id, collector):
+        with self._write() as db:
+            return (
+                db.execute(
+                    """UPDATE audit_runs
+                SET ended_at=MAX(?,started_at,COALESCE(cancel_requested_at,started_at)),
+                    execution_state='interrupted',error_code='audit_interrupted'
+                WHERE id=? AND execution_state='running' AND collector_device=? AND collector_inode=?""",
+                    (time.time(), run_id, *collector),
+                ).rowcount
+                == 1
+            )
 
     def get(self, run_id, principal):
         with read_connection(self._path) as db:

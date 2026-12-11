@@ -107,10 +107,11 @@ async def dispatch_audit_run(request: Request, *, service, origin: str, action: 
                 idempotency_key=key,
                 **_capture_selectors(data),
             )
-        case "get":
+        case "get" | "cancel":
             require(data.keys() == {"run_id", "grant"})
             _selection(data, run_id="run", grant="gr")
-            return await run_in_threadpool(service.get, principal=_PRINCIPAL, **data)
+            handler = service.get if action == "get" else service.cancel
+            return await run_in_threadpool(handler, principal=_PRINCIPAL, **data)
         case _:
             raise AuthorityDenied()
 

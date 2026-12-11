@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kairos_state import schema as _schema
-from kairos_state.audit_schema import AUDIT_SCHEMA_SQL
+from kairos_state.audit_schema import AUDIT_SCHEMA_SQL, AUDIT_SUPERVISION_SQL
 from kairos_state.connection import read_schema_version
 from kairos_state.cron_schema import CRON_SCHEMA_SQL
 from kairos_state.notepad_schema import NOTEPAD_SCHEMA_SQL
@@ -108,6 +108,10 @@ def _v14_audit_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, AUDIT_SCHEMA_SQL)
 
 
+def _v15_audit_supervision(conn: sqlite3.Connection) -> None:
+    execute_schema(conn, AUDIT_SUPERVISION_SQL)
+
+
 def _v3_cron_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, CRON_SCHEMA_SQL)
 
@@ -154,6 +158,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(12, "projetos vinculados às sessões de runtime", _v12_runtime_project_schema),
     Migration(13, "tarefas e dependências de turnos do runtime", _v13_runtime_task_schema),
     Migration(14, "execuções persistidas de auditoria estática", _v14_audit_schema),
+    Migration(15, "supervisão e cancelamento de auditorias", _v15_audit_supervision),
 )
 
 

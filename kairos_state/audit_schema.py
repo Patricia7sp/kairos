@@ -33,3 +33,59 @@ CREATE TABLE audit_runs (
     CHECK (policy_outcome != 'pass' OR execution_state = 'completed')
 );
 """
+
+AUDIT_SUPERVISION_SQL = """
+ALTER TABLE audit_runs RENAME TO audit_runs_v14;
+CREATE TABLE audit_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    principal TEXT NOT NULL,
+    project TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    profile TEXT NOT NULL CHECK(profile = 'snapshot_static'),
+    idempotency_key TEXT NOT NULL,
+    scope_digest TEXT NOT NULL,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    execution_state TEXT NOT NULL CHECK(execution_state IN (
+        'running', 'completed', 'partial', 'failed', 'cancelled', 'interrupted'
+    )),
+    policy_outcome TEXT NOT NULL CHECK(policy_outcome IN ('pass', 'fail', 'unknown')),
+    result_json TEXT,
+    error_code TEXT CHECK(error_code IN (
+        'authority_denied', 'audit_execution_failed', 'invalid_result', 'audit_interrupted'
+    )),
+    collector_device INTEGER,
+    collector_inode INTEGER,
+    cancel_requested_at REAL,
+    UNIQUE(principal, project, idempotency_key),
+    CHECK ((collector_device IS NULL) = (collector_inode IS NULL)),
+    CHECK (cancel_requested_at IS NULL OR collector_device IS NOT NULL),
+    CHECK ((execution_state = 'running') = (ended_at IS NULL)),
+    CHECK (ended_at IS NULL OR ended_at >= COALESCE(cancel_requested_at, started_at)),
+    CHECK (policy_outcome != 'pass' OR execution_state = 'completed'),
+    CHECK (
+        (execution_state IN ('completed', 'partial') AND result_json IS NOT NULL
+            AND error_code IS NULL)
+        OR (execution_state = 'failed' AND (
+            (result_json IS NOT NULL AND error_code IS NULL)
+            OR (result_json IS NULL AND error_code IS NOT NULL AND error_code IN (
+                'authority_denied', 'audit_execution_failed', 'invalid_result'
+            ) AND policy_outcome = 'unknown')
+        ))
+        OR (result_json IS NULL AND policy_outcome = 'unknown' AND (
+            (execution_state = 'running' AND error_code IS NULL)
+            OR (execution_state = 'cancelled' AND cancel_requested_at IS NOT NULL
+                AND error_code IS NULL)
+            OR (execution_state = 'interrupted' AND collector_device IS NOT NULL
+                AND error_code IS 'audit_interrupted')
+        ))
+    )
+);
+INSERT INTO audit_runs (
+    rowid, id, principal, project, revision, profile, idempotency_key, scope_digest, started_at,
+    ended_at, execution_state, policy_outcome, result_json, error_code
+)
+SELECT rowid, id, principal, project, revision, profile, idempotency_key, scope_digest, started_at,
+    ended_at, execution_state, policy_outcome, result_json, error_code FROM audit_runs_v14;
+DROP TABLE audit_runs_v14;
+"""
