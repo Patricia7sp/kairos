@@ -58,6 +58,13 @@ class Snapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class SnapshotAccess:
+    export_identity: str
+    fingerprint: str
+    policy_epoch: int
+
+
+@dataclass(frozen=True, slots=True)
 class RuntimeProject:
     principal: str
     project: str
@@ -275,7 +282,8 @@ class AuditAuthority(AuthorityStore):
             )
 
     @contextmanager
-    def _guard(self, principal, project, revision, grant):
+    def _snapshot_grant(self, principal, project, revision, grant):
+        require(type(grant) is str and re.fullmatch(r"gr_[a-f0-9]{64}", grant))
         with self.connection() as db:
             row = next(
                 current_grants(
@@ -285,6 +293,17 @@ class AuditAuthority(AuthorityStore):
             )
             if row is None:
                 raise AuthorityDenied()
+            yield row
+
+    @contextmanager
+    def snapshot_access(self, principal, project, revision, grant):
+        """Vincula metadados de auditoria ao grant vigente e à exportação atestada no cadastro."""
+        with self._snapshot_grant(principal, project, revision, grant) as row:
+            yield SnapshotAccess(row["root_identity"], row["fingerprint"], row["epoch"])
+
+    @contextmanager
+    def _guard(self, principal, project, revision, grant):
+        with self._snapshot_grant(principal, project, revision, grant) as row:
             yield tuple(
                 row[k]
                 for k in (

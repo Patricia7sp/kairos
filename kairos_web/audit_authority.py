@@ -11,8 +11,9 @@ from starlette.requests import ClientDisconnect, Request
 
 from kairos_security.models import SecurityReport
 from kairos_tools.audit_store import AuthorityDenied, require
+from kairos_tools.authorization import WEB_PROJECT_OPERATOR
 
-_PRINCIPAL = "web:operador"
+_PRINCIPAL = WEB_PROJECT_OPERATOR
 
 
 async def _authenticated_json(request: Request, origin: str):
@@ -91,6 +92,27 @@ def _selection(data, **refs):
             for field, prefix in refs.items()
         )
     )
+
+
+async def dispatch_audit_run(request: Request, *, service, origin: str, action: str):
+    """Despacho interno do registro canônico de auditorias, fora do loop interativo."""
+    data = await _authenticated_json(request, origin)
+    match action:
+        case "submit":
+            require(data.keys() == {"project", "revision", "grant", "idempotency_key"})
+            key = data.pop("idempotency_key")
+            return await run_in_threadpool(
+                service.submit,
+                principal=_PRINCIPAL,
+                idempotency_key=key,
+                **_capture_selectors(data),
+            )
+        case "get":
+            require(data.keys() == {"run_id", "grant"})
+            _selection(data, run_id="run", grant="gr")
+            return await run_in_threadpool(service.get, principal=_PRINCIPAL, **data)
+        case _:
+            raise AuthorityDenied()
 
 
 async def dispatch_audit_exception(request: Request, *, authority, origin: str, action: str):

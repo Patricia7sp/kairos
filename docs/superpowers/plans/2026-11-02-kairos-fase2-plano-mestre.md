@@ -376,6 +376,16 @@ Files propostos: kairos_state/audit_schema.py, repositories/audits.py e kairos_s
 
 Interfaces propostas: AuditService.submit(request: AuditRequest, *, principal: Principal, idempotency_key: str) -> AuditRunRef; get(run_id: str, *, principal: Principal) -> SecurityReport; cancel(run_id: str, *, principal: Principal) -> None.
 
+O primeiro incremento registra no `state.db` as coletas estáticas da exportação
+autorizada. Uma nova submissão com a mesma chave UUIDv4 devolve a referência
+original sem repetir a coleta. A leitura interna exige um grant vigente para
+o escopo e a geração de política registrados. A resposta inclui cobertura,
+política, versões e contagens por severidade. O estado
+`running` indica admissão sem encerramento confirmado. A supervisão de
+interrupções, o cancelamento, a guarda de restauração com âncora
+administrativa externa e as integrações com E2 e E4 ficam para incrementos
+seguintes.
+
 - [ ] RED: submissão repetida, chave conflitante, perda de disco, cancelamento, morte durante coleta e recuperação sem reexecução incerta.
 - [ ] Persistir solicitação/escopo antes de iniciar o trabalho; offload de detector não bloqueia o loop interativo. Resultado e artefatos usam o mesmo run_id/projeto.
 - [ ] Registrar partial/failed/cancelled e manter logs sanitizados. completed com finding não é crash da tarefa.
