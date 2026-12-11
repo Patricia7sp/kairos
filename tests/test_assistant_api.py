@@ -1,8 +1,9 @@
 import asyncio
 import time
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 
 import pytest
+from anyio.from_thread import start_blocking_portal
 from fastapi.testclient import TestClient
 from runtime_support import capabilities
 from starlette.websockets import WebSocketDisconnect
@@ -12,6 +13,8 @@ from test_runtime_service import FakeRuntime
 
 from kairos_integration.task_contract import RuntimeTaskGrant, RuntimeTaskRequest
 from kairos_runtime import RuntimeEvent, RuntimeSession
+from kairos_runtime.client import RuntimeClient
+from kairos_runtime.host import _Host
 from kairos_runtime.service import AgentRuntimeService
 from kairos_runtime.store import RuntimeStore
 from kairos_state import connect, migrate
@@ -22,12 +25,43 @@ pytest_plugins = ("test_assistant_authority",)
 
 
 @pytest.fixture
-def bound_project_sessions(projects, tmp_path, monkeypatch):
+def assistant_broker(projects, tmp_path, monkeypatch):
+    authority, roots, _ = projects
+    runtime_store = RuntimeStore(tmp_path / "state.db")
+    socket_path = tmp_path / "broker.sock"
+
+    class Runtime(FakeRuntime):
+        async def cancel_turn(self, session, external_turn_id):
+            await self.events.put({"kind": "turn", "payload": {"state": "cancelled"}})
+
+    @asynccontextmanager
+    async def run():
+        runtime = Runtime()
+        service = AgentRuntimeService(
+            runtime_store,
+            runtime,
+            allowed_directories=tuple(map(str, roots)),
+            project_authority=authority,
+        )
+        host = _Host(config=None, service=service, project_authority=authority)
+        async with await asyncio.start_unix_server(host.handle, path=socket_path):
+            try:
+                yield runtime
+            finally:
+                await service.aclose()
+
+    monkeypatch.setattr(server.app.state, "kairos_home", tmp_path, raising=False)
+    client = RuntimeClient(socket_path)
+    monkeypatch.setattr(server.app.state, "runtime_client", client, raising=False)
+    with start_blocking_portal() as portal, portal.wrap_async_context_manager(run()) as runtime:
+        yield client, runtime
+
+
+@pytest.fixture
+def bound_project_sessions(projects, tmp_path, assistant_broker):
     authority, roots, (first, second) = projects
     expires = int(time.time()) + 120
     view = authority.grant(OPERATOR, first, REV, expires=expires, action="view_assistant_project")
-    monkeypatch.setattr(server.app.state, "kairos_home", tmp_path, raising=False)
-    monkeypatch.setattr(server.app.state, "assistant_authority", authority, raising=False)
     with closing(connect(tmp_path / "state.db")) as db:
         migrate(db)
         repo = RuntimeRepository(db)
@@ -61,7 +95,7 @@ def bound_project_sessions(projects, tmp_path, monkeypatch):
 
 
 def test_overview_reads_only_bound_project_and_revalidates_grant(
-    projects, bound_project_sessions, monkeypatch
+    projects, bound_project_sessions, assistant_broker, monkeypatch
 ):
     authority, roots, (first, second) = projects
     view, task = bound_project_sessions
@@ -98,13 +132,14 @@ def test_overview_reads_only_bound_project_and_revalidates_grant(
     assert client.get("/api/sessions", params={"q": "conteúdo interno"}).json()["total"] == 2
     assert client.post("/api/sessions/one/shares", json={}).status_code == 404
 
-    class Runtime:
+    class Runtime(RuntimeClient):
         async def subscribe(self, session_id, _cursor):
             yield RuntimeEvent(1, "first", session_id, task.turn_id, 1, "v1:one:1", "text", {})
             authority.revoke(view)
             yield RuntimeEvent(1, "second", session_id, task.turn_id, 2, "v1:one:2", "text", {})
 
-    monkeypatch.setattr(server.app.state, "runtime_client", Runtime(), raising=False)
+    broker, _ = assistant_broker
+    monkeypatch.setattr(server.app.state, "runtime_client", Runtime(broker.socket_path))
     ticket = client.post("/api/auth/ws-ticket").json()["ticket"]
     with client.websocket_connect(f"/ws/runtime?token={ticket}") as ws:
         ws.send_json({"type": "subscribe", "session_id": "one"})
@@ -153,10 +188,31 @@ def test_bad_export_does_not_hide_other_projects(projects, bound_project_session
     }
 
 
-def test_revoked_view_still_allows_owner_to_stop_active_runtime(
-    projects, bound_project_sessions, tmp_path, monkeypatch
+def test_broker_unavailable_hides_bound_sessions_only(
+    bound_project_sessions, tmp_path, monkeypatch
 ):
-    authority, roots, (_, project) = projects
+    monkeypatch.setattr(
+        server.app.state, "runtime_client", RuntimeClient(tmp_path / "missing.sock")
+    )
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get("/api/assistant/projects").status_code == 503
+    assert client.get("/api/assistant/projects/unavailable/revisions").status_code == 503
+    assert client.get("/api/sessions/one/messages").status_code == 503
+    assert client.get("/api/sessions/legacy/messages").status_code == 200
+    assert [row["id"] for row in client.get("/api/sessions").json()["sessions"]] == ["legacy"]
+    ticket = client.post("/api/auth/ws-ticket").json()["ticket"]
+    with client.websocket_connect(f"/ws/runtime?token={ticket}") as ws:
+        ws.send_json({"type": "subscribe", "session_id": "one"})
+        with pytest.raises(WebSocketDisconnect) as disconnected:
+            ws.receive_json()
+        assert disconnected.value.code == 1013
+
+
+def test_revoked_view_still_allows_owner_to_stop_active_runtime(
+    projects, bound_project_sessions, assistant_broker, tmp_path, monkeypatch
+):
+    authority, _, (_, project) = projects
     _, other_task = bound_project_sessions
     view = authority.grant(
         OPERATOR, project, REV, expires=int(time.time()) + 120, action="view_assistant_project"
@@ -164,66 +220,51 @@ def test_revoked_view_still_allows_owner_to_stop_active_runtime(
     origin = "https://kairos.test"
     monkeypatch.setenv("KAIROS_ASSISTANT_ORIGIN", origin)
 
-    class Runtime(FakeRuntime):
-        async def cancel_turn(self, session, external_turn_id):
-            await self.events.put({"kind": "turn", "payload": {"state": "cancelled"}})
-
+    broker, _ = assistant_broker
     store = RuntimeStore(tmp_path / "state.db")
-    service = AgentRuntimeService(store, Runtime(), allowed_directories=tuple(map(str, roots)))
-    monkeypatch.setattr(server.app.state, "runtime_client", service, raising=False)
 
     async def start():
         async with asyncio.timeout(5):
-            turn_id = await service.submit("two", "conteúdo interno", "first")
-            while (await store.get_turn(turn_id))["state"] != "running":
+            turn_id = await broker.submit("two", "conteúdo interno", "first")
+            while (await store.get_turn(turn_id))["send_state"] != "confirmed":
                 await asyncio.sleep(0.01)
         return turn_id
 
     with TestClient(server.app) as client:
-        try:
-            turn = client.portal.call(start)
-            authority.revoke(view)
-            control = "/api/runtime/sessions/two"
-            payload = {"turn_id": turn}
-            trusted = {"origin": origin}
-            assert client.post(f"{control}/cancel", json=payload).status_code == 401
-            header_only = {**trusted, server.TOKEN_HEADER: server.SESSION_TOKEN}
-            assert (
-                client.post(f"{control}/cancel", headers=header_only, json=payload).status_code
-                == 404
-            )
-            client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
-            assert client.get("/api/sessions/two/messages").status_code == 404
-            assert client.post(f"{control}/cancel", json=payload).status_code == 403
-            assert client.post(f"{control}/end").status_code == 403
-            wrong_turn = client.post(
-                f"{control}/cancel", headers=trusted, json={"turn_id": other_task.turn_id}
-            )
-            assert wrong_turn.status_code == 422
-            response = client.post(f"{control}/cancel", headers=trusted, json=payload)
-            assert response.status_code == 200
-            assert client.portal.call(store.get_turn, turn)["state"] == "cancelled"
-            end = client.post(f"{control}/end", headers=trusted)
-            assert end.status_code == 200
-            assert client.portal.call(service.get, "two")["state"] == "ended"
-            assert client.get("/api/sessions/two").status_code == 404
-        finally:
-            client.portal.call(service.aclose)
+        turn = client.portal.call(start)
+        authority.revoke(view)
+        control = "/api/runtime/sessions/two"
+        payload = {"turn_id": turn}
+        trusted = {"origin": origin}
+        assert client.post(f"{control}/cancel", json=payload).status_code == 401
+        header_only = {**trusted, server.TOKEN_HEADER: server.SESSION_TOKEN}
+        assert (
+            client.post(f"{control}/cancel", headers=header_only, json=payload).status_code == 404
+        )
+        client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+        assert client.get("/api/sessions/two/messages").status_code == 404
+        assert client.post(f"{control}/cancel", json=payload).status_code == 403
+        assert client.post(f"{control}/end").status_code == 403
+        wrong_turn = client.post(
+            f"{control}/cancel", headers=trusted, json={"turn_id": other_task.turn_id}
+        )
+        assert wrong_turn.status_code == 422
+        response = client.post(f"{control}/cancel", headers=trusted, json=payload)
+        assert response.status_code == 200
+        assert client.portal.call(store.get_turn, turn)["state"] == "cancelled"
+        end = client.post(f"{control}/end", headers=trusted)
+        assert end.status_code == 200
+        assert client.portal.call(broker.get, "two")["state"] == "ended"
+        assert client.get("/api/sessions/two").status_code == 404
 
 
-def test_scoped_runtime_creation_passes_only_authorized_selectors(projects, monkeypatch):
+def test_scoped_runtime_creation_passes_only_authorized_selectors(
+    projects, assistant_broker, monkeypatch
+):
     authority, _, (project, _) = projects
     expires = int(time.time()) + 120
     grant = authority.grant(OPERATOR, project, REV, expires=expires, action="bind_runtime_project")
-    calls = []
-
-    class Runtime:
-        async def create_project(self, project_id, revision, grant_ref, session_id=None):
-            calls.append((project_id, revision, grant_ref, session_id))
-            return {"session_id": "scoped", "sandbox_profile": "read_only"}
-
-    monkeypatch.setattr(server.app.state, "assistant_authority", authority, raising=False)
-    monkeypatch.setattr(server.app.state, "runtime_client", Runtime(), raising=False)
+    _, runtime = assistant_broker
     monkeypatch.setenv("KAIROS_ASSISTANT_ORIGIN", "https://kairos.test")
     client = TestClient(server.app)
     client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
@@ -239,7 +280,7 @@ def test_scoped_runtime_creation_passes_only_authorized_selectors(projects, monk
     )
     accepted = client.post("/api/runtime/sessions", headers=headers, json=payload)
     assert accepted.status_code == 200 and accepted.json()["sandbox"] == "read_only"
-    assert grant not in accepted.text and calls == [(project, REV, grant, None)]
+    assert grant not in accepted.text
     authority.revoke(grant)
     assert client.post("/api/runtime/sessions", headers=headers, json=payload).status_code == 404
-    assert len(calls) == 1
+    assert runtime.creates == 1

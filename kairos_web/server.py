@@ -318,8 +318,7 @@ async def require_session_token(request, call_next):
     for prefix in ("/api/sessions/", "/api/runtime/sessions/", "/api/chat/sessions/"):
         if path.startswith(prefix):
             session_id, _, action = path[len(prefix) :].partition("/")
-            failure, _ = await asyncio.to_thread(
-                project_session_access,
+            failure, _ = await project_session_access(
                 request,
                 session_id,
                 sharing=action.split("/", 1)[0] == "shares",
@@ -812,7 +811,11 @@ async def list_sessions(
                 {"error": "invalid_session_status", "allowed": sorted(estados)},
                 status_code=400,
             )
-        principal, visible = await asyncio.to_thread(visible_session_projects, request)
+        principal, visible = (
+            await visible_session_projects(request)
+            if conn.execute("SELECT 1 FROM runtime_session_projects LIMIT 1").fetchone()
+            else (None, [])
+        )
         where = [
             "substr(s.id,1,10) != 'protected_'",
             "NOT EXISTS(SELECT 1 FROM runtime_session_projects p WHERE p.session_id=s.id "
@@ -1448,21 +1451,17 @@ async def _serve_chat_messages(websocket: WebSocket) -> None:
             envelope = interaction_envelope_from_json(data)
         except (TypeError, ValueError):
             continue
-        failure, bound = await asyncio.to_thread(
-            project_session_access, websocket, envelope.conversation_id
-        )
+        failure, bound = await project_session_access(websocket, envelope.conversation_id)
         if failure is not None:
-            await websocket.close(1008)
+            await websocket.close(1013 if failure.status_code == 503 else 1008)
             return
         service = websocket.app.state.interaction_service
         async with aclosing(service.stream(envelope)) as stream:
             async for event in stream:
                 if bound:
-                    failure, _ = await asyncio.to_thread(
-                        project_session_access, websocket, envelope.conversation_id
-                    )
+                    failure, _ = await project_session_access(websocket, envelope.conversation_id)
                     if failure is not None:
-                        await websocket.close(1008)
+                        await websocket.close(1013 if failure.status_code == 503 else 1008)
                         return
                 if isinstance(event, RuntimeEvent):
                     payload = runtime_event_to_json(event)

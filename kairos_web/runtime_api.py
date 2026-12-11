@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sqlite3
 from pathlib import Path
 from typing import Literal
 
@@ -214,6 +213,8 @@ def _runtime_error(exc: RuntimeErrorInfo) -> JSONResponse:
         "thread_missing",
     }:
         status = 503
+    elif exc.code == "project_not_found":
+        return JSONResponse({"error": "project_not_found"}, status_code=404)
     elif exc.code in {"invalid_directory", "invalid_policy", "invalid_event", "sequence_gap"}:
         status = 422
     else:
@@ -324,39 +325,19 @@ async def runtime_session_create(
 
 
 async def _create_project_session(payload: RuntimeProjectCreateRequest, request: Request):
-    from starlette.concurrency import run_in_threadpool
-
-    from kairos_filesystem.contract import FilesystemError
-    from kairos_tools.audit_store import AuthorityDenied
-    from kairos_web.assistant_api import (
-        browser_operator,
-        project_authority,
-        trusted_project_origin,
-    )
+    from kairos_web.assistant_api import browser_operator, trusted_project_origin
 
     operator = browser_operator(request)
     if operator is None:
         return JSONResponse({"error": "invalid_session_token"}, status_code=401)
     if not trusted_project_origin(request):
         return JSONResponse({"error": "invalid_origin"}, status_code=403)
-    authority = project_authority(request)
-    if authority is None:
-        return JSONResponse({"error": "assistant_authority_unavailable"}, status_code=503)
-    try:
-        project = await run_in_threadpool(
-            authority.runtime_project, operator, payload.project_id, payload.revision
-        )
-    except AuthorityDenied:
-        return JSONResponse({"error": "project_not_found"}, status_code=404)
-    except (OSError, sqlite3.Error, FilesystemError):
-        return JSONResponse({"error": "assistant_authority_unavailable"}, status_code=503)
     return _session_response(
         await _call(
             request,
             "create_project",
             payload.project_id,
             payload.revision,
-            project.grant_ref,
             session_id=payload.session_id,
         )
     )
