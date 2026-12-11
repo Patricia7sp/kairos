@@ -89,3 +89,22 @@ SELECT rowid, id, principal, project, revision, profile, idempotency_key, scope_
     ended_at, execution_state, policy_outcome, result_json, error_code FROM audit_runs_v14;
 DROP TABLE audit_runs_v14;
 """
+
+AUDIT_RESTORE_SQL = """
+CREATE TABLE audit_state_guard (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    token TEXT NOT NULL CHECK(length(token) = 64)
+);
+CREATE TRIGGER audit_guard_insert BEFORE INSERT ON audit_state_guard
+WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit state requires seal'); END;
+CREATE TRIGGER audit_guard_update BEFORE UPDATE ON audit_state_guard
+WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit state requires seal'); END;
+CREATE TRIGGER audit_guard_delete BEFORE DELETE ON audit_state_guard
+WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit state requires seal'); END;
+CREATE TRIGGER audit_runs_insert BEFORE INSERT ON audit_runs
+WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit runs require seal'); END;
+CREATE TRIGGER audit_runs_update BEFORE UPDATE ON audit_runs
+WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit runs require seal'); END;
+CREATE TRIGGER audit_runs_delete BEFORE DELETE ON audit_runs
+WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit runs require seal'); END;
+"""

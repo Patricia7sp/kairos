@@ -9,11 +9,10 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
-from test_audit_service import PRINCIPAL, make_audit_setup
+from test_audit_service import PRINCIPAL, audit_service, make_audit_setup
 from test_security_snapshot import ORIGIN, request
 
 from kairos_security import snapshot as scanner
-from kairos_security.service import AuditRunFailed, AuditService
 from kairos_state import connect, initialize_schema
 from kairos_state.migrations import migrate
 from kairos_tools.audit_store import COLLECTOR_LOCK
@@ -28,7 +27,7 @@ def audit_setup(tmp_path):
 
 def test_cancelamento_so_encerra_depois_que_o_coletor_para(audit_setup, monkeypatch):
     authority, selectors, state = audit_setup
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     scanner_started = Event()
     finish = Event()
     audit = scanner.audit_snapshot
@@ -98,9 +97,11 @@ def wait_in_detector(_):
         signal.pause()
 
 snapshot.audit_snapshot = wait_in_detector
-AuditService(AuditAuthority(Path(sys.argv[1])), Path(sys.argv[2])).submit(**json.loads(sys.argv[4]))
+authority = AuditAuthority(Path(sys.argv[1]))
+anchor = authority.home.parent / "admin"
+AuditService(authority, Path(sys.argv[2]), anchor=anchor).submit(**json.loads(sys.argv[4]))
 """
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     process = subprocess.Popen(
         [
             sys.executable,
@@ -130,7 +131,7 @@ AuditService(AuditAuthority(Path(sys.argv[1])), Path(sys.argv[2])).submit(**json
         pytest.fail("a recuperação não pode executar outra coleta")
 
     monkeypatch.setattr(authority, "capture", deny_replay)
-    reopened = AuditService(authority, state)
+    reopened = audit_service(authority, state)
     assert reopened.submit(principal=PRINCIPAL, idempotency_key=key, **selectors) == run_id
     result = reopened.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
     assert result.execution_state == "interrupted" and result.policy_outcome == "unknown"
@@ -140,7 +141,7 @@ AuditService(AuditAuthority(Path(sys.argv[1])), Path(sys.argv[2])).submit(**json
 
 def test_cancelamento_durante_captura_impede_iniciar_detector(audit_setup, monkeypatch):
     authority, selectors, state = audit_setup
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     key = str(uuid4())
     capture = authority.capture
     entered = Event()
@@ -175,7 +176,7 @@ def test_cancelamento_durante_captura_impede_iniciar_detector(audit_setup, monke
 def test_trava_substituida_nao_comprova_inatividade(audit_setup, monkeypatch):
     authority, selectors, state = audit_setup
     key = str(uuid4())
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
 
     def stop(_snapshot):
         raise KeyboardInterrupt
@@ -193,7 +194,7 @@ def test_trava_substituida_nao_comprova_inatividade(audit_setup, monkeypatch):
 
 def test_migracao_conserva_resultado_e_nao_inventa_supervisao_anterior(audit_setup, tmp_path):
     authority, selectors, state = audit_setup
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     completed = service.submit(principal=PRINCIPAL, idempotency_key=str(uuid4()), **selectors)
     grant = selectors["grant"]
     expected = service.get(completed, principal=PRINCIPAL, grant=grant)
@@ -219,9 +220,13 @@ def test_migracao_conserva_resultado_e_nao_inventa_supervisao_anterior(audit_set
             )
         db.execute("DETACH DATABASE current")
         initialize_schema(db)
-
-    restored = AuditService(authority, prior)
-    assert restored.get(completed, principal=PRINCIPAL, grant=grant) == expected
-    assert restored.get(outstanding, principal=PRINCIPAL, grant=grant).execution_state == "running"
-    with pytest.raises(AuditRunFailed, match="audit_collector_unverified"):
-        restored.cancel(outstanding, principal=PRINCIPAL, grant=grant)
+        old = db.execute(
+            "SELECT execution_state, collector_inode, result_json FROM audit_runs WHERE id=?",
+            (completed,),
+        ).fetchone()
+        pending = db.execute(
+            "SELECT execution_state, collector_inode, ended_at FROM audit_runs WHERE id=?",
+            (outstanding,),
+        ).fetchone()
+    assert tuple(old) == (expected.execution_state, None, json.dumps(expected.result))
+    assert tuple(pending) == ("running", None, None)

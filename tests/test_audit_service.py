@@ -14,6 +14,7 @@ from test_security_snapshot import MARKER, ORIGIN, SECRET, register, request
 
 from kairos_runtime.projects import export_project
 from kairos_security import snapshot as scanner
+from kairos_security.service import AuditService
 from kairos_state import connect, initialize_schema
 from kairos_state.migrations import migrate
 from kairos_tools.authorization import BIND_RUNTIME_PROJECT, AuthorityDenied
@@ -26,10 +27,16 @@ def make_audit_setup(tmp_path):
         tmp_path,
         {f"{MARKER}.py": f'API_KEY = "{SECRET}"\n'.encode(), "invalid.py": b"\xff"},
     )
-    state = tmp_path / "state.db"
+    state = tmp_path / "live" / "state.db"
     with closing(connect(state)) as db:
         initialize_schema(db)
+    (tmp_path / "admin").mkdir(mode=0o700)
+    audit_service(authority, state).provision()
     return authority, selectors, state
+
+
+def audit_service(authority, state):
+    return AuditService(authority, state, anchor=authority.home.parent / "admin")
 
 
 @pytest.fixture
@@ -38,11 +45,10 @@ def setup(tmp_path):
 
 
 def test_despacho_persiste_resultado_sanitizado_com_cobertura_parcial(setup):
-    from kairos_security.service import AuditService
     from kairos_web.audit_authority import dispatch_audit_run
 
     authority, selectors, state = setup
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     run_id = asyncio.run(
         dispatch_audit_run(
             request({**selectors, "idempotency_key": str(uuid4())}),
@@ -54,7 +60,7 @@ def test_despacho_persiste_resultado_sanitizado_com_cobertura_parcial(setup):
     result = asyncio.run(
         dispatch_audit_run(
             request({"run_id": run_id, "grant": selectors["grant"]}),
-            service=AuditService(authority, state),
+            service=audit_service(authority, state),
             origin=ORIGIN,
             action="get",
         )
@@ -73,10 +79,8 @@ def test_despacho_persiste_resultado_sanitizado_com_cobertura_parcial(setup):
 
 
 def test_repeticao_concorrente_devolve_mesma_referencia_sem_reexecutar(setup, monkeypatch):
-    from kairos_security.service import AuditService
-
     authority, selectors, state = setup
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     key = str(uuid4())
     capture = authority.capture
     entered = Event()
@@ -105,10 +109,8 @@ def test_repeticao_concorrente_devolve_mesma_referencia_sem_reexecutar(setup, mo
 
 
 def test_leitura_respeita_principal_grant_vigente_e_acao(setup):
-    from kairos_security.service import AuditService
-
     authority, selectors, state = setup
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     key = str(uuid4())
     grant = selectors["grant"]
     run_id = service.submit(principal=PRINCIPAL, idempotency_key=key, **selectors)
@@ -142,10 +144,10 @@ def test_leitura_respeita_principal_grant_vigente_e_acao(setup):
 
 
 def test_falha_na_analise_fica_registrada_sem_texto_bruto(setup, monkeypatch, caplog):
-    from kairos_security.service import AuditRunFailed, AuditService
+    from kairos_security.service import AuditRunFailed
 
     authority, selectors, state = setup
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     key = str(uuid4())
 
     def fail(_snapshot):
@@ -163,7 +165,6 @@ def test_falha_na_analise_fica_registrada_sem_texto_bruto(setup, monkeypatch, ca
 
 
 def test_mesma_chave_para_outra_revisao_autorizada_conflita(setup, tmp_path):
-    from kairos_security.service import AuditService
     from kairos_state.repositories.audits import AuditRequestConflict
 
     authority, selectors, state = setup
@@ -188,7 +189,7 @@ def test_mesma_chave_para_outra_revisao_autorizada_conflita(setup, tmp_path):
     project = authority.register(catalog, revision)
     assert project == selectors["project"]
     grant = authority.grant(PRINCIPAL, project, revision, expires=int(time.time()) + 120)
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     key = str(uuid4())
     run_id = service.submit(principal=PRINCIPAL, idempotency_key=key, **selectors)
     with pytest.raises(AuditRequestConflict):
@@ -203,10 +204,10 @@ def test_mesma_chave_para_outra_revisao_autorizada_conflita(setup, tmp_path):
 
 
 def test_falha_ao_confirmar_resultado_exige_referencia_sem_repetir_coleta(setup, monkeypatch):
-    from kairos_security.service import AuditRunFailed, AuditService
+    from kairos_security.service import AuditRunFailed
 
     authority, selectors, state = setup
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     key = str(uuid4())
     with closing(connect(state)) as db, db:
         db.execute(
@@ -222,7 +223,7 @@ def test_falha_ao_confirmar_resultado_exige_referencia_sem_repetir_coleta(setup,
     monkeypatch.setattr(authority, "capture", deny_capture)
     with closing(connect(state)) as db, db:
         db.execute("DROP TRIGGER falha_de_confirmacao")
-    run_id = AuditService(authority, state).submit(
+    run_id = audit_service(authority, state).submit(
         principal=PRINCIPAL, idempotency_key=key, **selectors
     )
     run = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
@@ -231,7 +232,7 @@ def test_falha_ao_confirmar_resultado_exige_referencia_sem_repetir_coleta(setup,
 
 
 def test_banco_indisponivel_impede_captura(setup, tmp_path, monkeypatch):
-    from kairos_security.service import AuditRunFailed, AuditService
+    from kairos_security.service import AuditRunFailed
 
     authority, selectors, _ = setup
     missing = tmp_path / "indisponivel" / "state.db"
@@ -240,19 +241,17 @@ def test_banco_indisponivel_impede_captura(setup, tmp_path, monkeypatch):
         pytest.fail("a captura começou sem admissão durável")
 
     monkeypatch.setattr(authority, "capture", deny_capture)
-    with pytest.raises(AuditRunFailed, match="audit_storage_failed"):
-        AuditService(authority, missing).submit(
+    with pytest.raises(AuditRunFailed, match="audit_restore_unverified"):
+        audit_service(authority, missing).submit(
             principal=PRINCIPAL, idempotency_key=str(uuid4()), **selectors
         )
     assert not missing.exists()
 
 
 def test_revogacao_durante_coleta_impede_devolver_referencia(setup, monkeypatch):
-    from kairos_security.service import AuditService
-
     authority, selectors, state = setup
     audit = scanner.audit_snapshot
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     key = str(uuid4())
 
     def audit_after_revocation(snapshot):
@@ -268,46 +267,46 @@ def test_revogacao_durante_coleta_impede_devolver_referencia(setup, monkeypatch)
     run_id = service.submit(
         principal=PRINCIPAL, idempotency_key=key, **(selectors | {"grant": renewed})
     )
-    assert service.get(run_id, principal=PRINCIPAL, grant=renewed).ended_at is not None
+    run = service.get(run_id, principal=PRINCIPAL, grant=renewed)
+    assert run.ended_at is not None and run.error_code == "authority_denied"
+    assert run.result is None
 
 
-def test_migracao_de_v13_e_restauracao_conservam_a_execucao(setup, tmp_path):
-    from kairos_security.service import AuditService
+def test_migracao_de_v13_e_backup_preservam_a_execucao_sem_ativar_copia(tmp_path):
+    from kairos_security.service import AuditRunFailed
 
-    authority, selectors, _ = setup
-    previous = tmp_path / "previous.db"
-    restored = tmp_path / "restored.db"
+    authority, selectors, _ = register(tmp_path, {"example.py": b"value = 42\n"})
+    previous = tmp_path / "live" / "previous.db"
+    restored = tmp_path / "other" / "restored.db"
+    restored.parent.mkdir()
+    (tmp_path / "admin").mkdir(mode=0o700)
     with closing(connect(previous)) as db:
         migrate(db, target=13)
         initialize_schema(db)
-    service = AuditService(authority, previous)
+    service = audit_service(authority, previous)
+    service.provision()
     run_id = service.submit(principal=PRINCIPAL, idempotency_key=str(uuid4()), **selectors)
     with closing(connect(previous)) as db, closing(sqlite3.connect(restored)) as copy:
         db.backup(copy)
-    assert AuditService(authority, restored).get(
-        run_id, principal=PRINCIPAL, grant=selectors["grant"]
-    ) == service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
+        assert copy.execute("SELECT id FROM audit_runs").fetchone()[0] == run_id
+    with pytest.raises(AuditRunFailed, match="audit_restore_unverified"):
+        audit_service(authority, restored).get(
+            run_id, principal=PRINCIPAL, grant=selectors["grant"]
+        )
 
 
-def test_copia_anterior_a_troca_de_geracao_bloqueia_reuso_da_chave(setup, tmp_path):
-    from kairos_security.service import AuditService
+def test_troca_de_geracao_bloqueia_reuso_da_chave(setup):
     from kairos_state.repositories.audits import AuditRequestConflict
 
     authority, selectors, state = setup
-    restored = tmp_path / "restored.db"
-    service = AuditService(authority, state)
+    service = audit_service(authority, state)
     key = str(uuid4())
     run_id = service.submit(principal=PRINCIPAL, idempotency_key=key, **selectors)
-    with closing(connect(state)) as db, closing(sqlite3.connect(restored)) as copy:
-        db.backup(copy)
     authority.invalidate_policy()
     renewed = authority.grant(
         PRINCIPAL, selectors["project"], selectors["revision"], expires=int(time.time()) + 120
     )
-    restored_service = AuditService(authority, restored)
     with pytest.raises(AuditRequestConflict):
-        restored_service.submit(
-            principal=PRINCIPAL, idempotency_key=key, **(selectors | {"grant": renewed})
-        )
+        service.submit(principal=PRINCIPAL, idempotency_key=key, **(selectors | {"grant": renewed}))
     with pytest.raises(AuthorityDenied):
-        restored_service.get(run_id, principal=PRINCIPAL, grant=renewed)
+        service.get(run_id, principal=PRINCIPAL, grant=renewed)

@@ -282,7 +282,7 @@ class AuditAuthority(AuthorityStore):
             )
 
     @contextmanager
-    def _snapshot_grant(self, principal, project, revision, grant):
+    def _snapshot_grant(self, principal, project, revision, grant, *, durable=False):
         require(type(grant) is str and re.fullmatch(r"gr_[a-f0-9]{64}", grant))
         with self.connection() as db:
             row = next(
@@ -293,12 +293,14 @@ class AuditAuthority(AuthorityStore):
             )
             if row is None:
                 raise AuthorityDenied()
+            if durable:
+                self.require_active_audit_state(db)
             yield row
 
     @contextmanager
     def snapshot_access(self, principal, project, revision, grant):
         """Vincula metadados de auditoria ao grant vigente e à exportação atestada no cadastro."""
-        with self._snapshot_grant(principal, project, revision, grant) as row:
+        with self._snapshot_grant(principal, project, revision, grant, durable=True) as row:
             yield SnapshotAccess(row["root_identity"], row["fingerprint"], row["epoch"])
 
     @contextmanager

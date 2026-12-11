@@ -3,12 +3,10 @@
 import json
 import sqlite3
 import time
-from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from kairos_state.connection import connect, read_connection, read_schema_version
-from kairos_state.schema import SCHEMA_VERSION
+from kairos_state.audit_guard import AuditStateGuard
 
 
 class AuditRequestConflict(RuntimeError):
@@ -33,23 +31,15 @@ class AuditRun:
 
 
 class AuditRunRepository:
-    def __init__(self, db_path: Path):
-        self._path = db_path
+    def __init__(self, db_path: Path, anchor: Path, authority_home: Path):
+        self._state = AuditStateGuard(db_path, anchor, authority_home)
 
-    @contextmanager
+    def provision(self):
+        with self._state.connection(write=True, provision=True):
+            pass
+
     def _write(self):
-        # Valide a versão antes de abrir para escrita, inclusive se o banco sumiu.
-        with read_connection(self._path) as db:
-            self._check_version(db)
-        with closing(connect(self._path)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            self._check_version(db)
-            yield db
-
-    @staticmethod
-    def _check_version(db):
-        if read_schema_version(db) != SCHEMA_VERSION:
-            raise sqlite3.DatabaseError("versão de state.db incompatível")
+        return self._state.connection(write=True)
 
     def admit(self, *, run_id, principal, project, revision, profile, key, scope_digest, collector):
         with self._write() as db:
@@ -114,8 +104,7 @@ class AuditRunRepository:
             )
 
     def cancel_requested(self, run_id) -> bool:
-        with read_connection(self._path) as db:
-            self._check_version(db)
+        with self._state.connection() as db:
             return (
                 db.execute(
                     "SELECT 1 FROM audit_runs WHERE id=? AND cancel_requested_at IS NOT NULL",
@@ -138,8 +127,7 @@ class AuditRunRepository:
             )
 
     def get(self, run_id, principal):
-        with read_connection(self._path) as db:
-            self._check_version(db)
+        with self._state.connection() as db:
             row = db.execute(
                 "SELECT * FROM audit_runs WHERE id=? AND principal=?", (run_id, principal)
             ).fetchone()

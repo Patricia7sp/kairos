@@ -16,7 +16,9 @@ from kairos_filesystem.contract import FilesystemError
 from kairos_security import snapshot as scanner
 from kairos_security.models import AuditProfile
 from kairos_security.policy import AUDIT_POLICY_VERSION, PROFILE_VERSION, assess_audit
+from kairos_state.audit_guard import AuditRestoreUnverified
 from kairos_state.repositories.audits import AuditRun, AuditRunRepository
+from kairos_tools.audit_store import AuditStateUnbound
 from kairos_tools.authorization import AuditAuthority, AuthorityDenied, SnapshotAccess, require
 
 _LOG = logging.getLogger(__name__)
@@ -39,6 +41,17 @@ def _storage_errors():
         yield
     except AuthorityDenied:
         raise
+    except (AuditRestoreUnverified, AuditStateUnbound) as exc:
+        code = "audit_restore_unverified"
+        _LOG.warning(
+            "Selo de auditoria sem confirmação",
+            extra={"audit_error": code, "audit_reason": str(exc)},
+        )
+        raise AuditRunFailed(code) from None
+    except BlockingIOError:
+        code = "audit_storage_busy"
+        _LOG.warning("Armazenamento de auditoria ocupado", extra={"audit_error": code})
+        raise AuditRunFailed(code) from None
     except (OSError, sqlite3.Error, FilesystemError):
         code = "audit_storage_failed"
         _LOG.warning("Armazenamento de auditoria indisponível", extra={"audit_error": code})
@@ -46,9 +59,14 @@ def _storage_errors():
 
 
 class AuditService:
-    def __init__(self, authority: AuditAuthority, db_path: Path):
+    def __init__(self, authority: AuditAuthority, db_path: Path, *, anchor: Path):
         self._authority = authority
-        self._runs = AuditRunRepository(db_path)
+        self._runs = AuditRunRepository(db_path, anchor, authority.home)
+
+    def provision(self):
+        """Vincula a base migrada. O operador local executa a ação offline."""
+        with _storage_errors(), self._authority.install_audit_state():
+            self._runs.provision()
 
     def submit(
         self, *, principal: str, project: str, revision: str, grant: str, idempotency_key: str
@@ -121,7 +139,8 @@ class AuditService:
 
     @contextmanager
     def _authorized_run(self, run_id, principal, grant):
-        row = self._runs.get(run_id, principal)
+        with self._authority.active_audit_state():
+            row = self._runs.get(run_id, principal)
         if row is None:
             raise AuthorityDenied()
         with self._authority.snapshot_access(
@@ -131,9 +150,10 @@ class AuditService:
             yield row
 
     def _finish_if_cancelled(self, run_id):
-        if not self._runs.cancel_requested(run_id):
-            return False
-        self._runs.finish(run_id, execution_state="cancelled", policy_outcome="unknown")
+        with self._authority.active_audit_state():
+            if not self._runs.cancel_requested(run_id):
+                return False
+            self._runs.finish(run_id, execution_state="cancelled", policy_outcome="unknown")
         return True
 
     def _collect(self, run_id, *, principal, project, revision, grant, scope):
@@ -177,22 +197,35 @@ class AuditService:
         except AuthorityDenied:
             self._fail(run_id, "authority_denied")
             raise
-        except (AuditRunFailed, sqlite3.Error):
+        except (
+            AuditRunFailed,
+            AuditRestoreUnverified,
+            AuditStateUnbound,
+            BlockingIOError,
+            sqlite3.Error,
+        ):
             raise
         except Exception:  # noqa: BLE001 - Erro do coletor vira falha observável e sanitizada.
             self._fail(run_id, "audit_execution_failed")
             raise AuditRunFailed("audit_execution_failed") from None
-        self._runs.finish(
-            run_id,
-            execution_state=assessment.execution_state,
-            policy_outcome=assessment.policy_outcome,
-            result=result,
-        )
+        try:
+            with self._authority.snapshot_access(principal, project, revision, grant) as current:
+                require(current == scope)
+                self._runs.finish(
+                    run_id,
+                    execution_state=assessment.execution_state,
+                    policy_outcome=assessment.policy_outcome,
+                    result=result,
+                )
+        except AuthorityDenied:
+            self._fail(run_id, "authority_denied")
+            raise
 
     def _fail(self, run_id, code):
-        _LOG.warning(
-            "Falha em execução de auditoria", extra={"audit_error": code, "run_id": run_id}
-        )
-        self._runs.finish(
-            run_id, execution_state="failed", policy_outcome="unknown", error_code=code
-        )
+        with self._authority.active_audit_state():
+            _LOG.warning(
+                "Falha em execução de auditoria", extra={"audit_error": code, "run_id": run_id}
+            )
+            self._runs.finish(
+                run_id, execution_state="failed", policy_outcome="unknown", error_code=code
+            )

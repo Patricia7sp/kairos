@@ -390,9 +390,40 @@ consulta reconcilia uma interrupção ao obter a trava exclusiva no mesmo
 arquivo privado que o coletor manteve aberto durante a execução. Enquanto
 qualquer coletor ainda detiver a trava compartilhada, a consulta mantém
 `running` para execuções sem encerramento confirmado. Admissões legadas sem
-identidade da trava continuam inconclusivas. A guarda de restauração com
-âncora administrativa externa, o prazo do coletor e as integrações com E2
-e E4 ficam para incrementos seguintes.
+identidade da trava continuam inconclusivas.
+
+A migração v16 protege o registro de auditoria com selo mantido em um
+diretório privado fora dos backups. Cada mutação de auditoria atualiza o selo
+antes do commit SQLite. Se o selo ou a base divergirem, o serviço fecha a
+admissão e a consulta. Uma cópia antiga no mesmo inode também perde o vínculo
+se houve mutação de auditoria depois da cópia. O reset da autoridade fecha
+admissão, consulta e mutações mesmo com o selo intacto. Backups que também
+reponham a custódia externa anulam essa comparação e ficam fora do protocolo.
+A reabertura coordenada, a consulta histórica administrativa, os limites de
+prazo e capacidade do coletor, as integrações com E2 e E4 e a publicação em
+produção ficam para incrementos seguintes.
+
+Para a primeira ativação interna, migre a base e pare os consumidores. Execute
+o provisionamento abaixo com o UID do serviço. O terceiro argumento deve ser
+um diretório absoluto existente de modo `0700` mantido fora da base, da
+autoridade e do diretório de backup do Kairos. Preserve esse diretório, sua
+trava e o selo na custódia administrativa. Use o mesmo diretório na criação
+do serviço interno.
+
+```bash
+uv run python -c 'import sys; from pathlib import Path; from kairos_security.service import AuditService; from kairos_tools.authorization import AuditAuthority; home, state, anchor = map(Path, sys.argv[1:]); AuditService(AuditAuthority(home), state, anchor=anchor).provision()' "$AUTHORITY_HOME" "$STATE_DB" "$AUDIT_ANCHOR"
+```
+
+Uma ativação inicial interrompida pode ser repetida com os mesmos caminhos.
+Se uma instalação já ativa perder o selo ou tiver uma restauração, mantenha
+o serviço fechado e preserve as duas bases, o selo, a trava e o log. O código
+`audit_restore_unverified` identifica o bloqueio e `audit_reason` registra o
+motivo local sem incluir o token. Uma renumeração do dispositivo após reboot
+ou remontagem, ou a troca do inode, também bloqueia a operação. O prazo de
+espera da trava do selo limita a contenção desse mecanismo. Se a gravação
+final expirar aguardando o selo, a consulta posterior reconcilia a execução
+interrompida quando puder comprovar a parada. O SQLite usa a durabilidade
+`FULL` com o modo de journal selecionado pela conexão do projeto.
 
 - [ ] RED: submissão repetida, chave conflitante, perda de disco, cancelamento, morte durante coleta e recuperação sem reexecução incerta.
 - [ ] Persistir solicitação/escopo antes de iniciar o trabalho; offload de detector não bloqueia o loop interativo. Resultado e artefatos usam o mesmo run_id/projeto.

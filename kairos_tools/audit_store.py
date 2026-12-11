@@ -19,6 +19,12 @@ DB = "audit-authority.sqlite3"
 LOCK = "audit-authority.lock"
 COLLECTOR_LOCK = "audit-collector.lock"
 SCHEMA_VERSION = 2
+AUDIT_INSTALLATION = """
+CREATE TABLE IF NOT EXISTS audit_state_installation (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    active INTEGER NOT NULL CHECK(active IN (0,1))
+)
+"""
 SCHEMA = """
 CREATE TABLE policy (singleton INTEGER PRIMARY KEY CHECK(singleton=1), epoch INTEGER NOT NULL);
 INSERT INTO policy VALUES(1,1);
@@ -75,6 +81,10 @@ PRAGMA user_version=2;
 class AuthorityDenied(PermissionError):
     def __init__(self):
         super().__init__("Auditoria não autorizada.")
+
+
+class AuditStateUnbound(RuntimeError):
+    """A autoridade ainda não ativou o estado operacional de auditoria."""
 
 
 def require(condition):
@@ -145,19 +155,16 @@ class AuthorityStore:
         self.home = home
 
     @contextmanager
-    def collector_lock(self, *, recover=False):
+    def collector_lock(self, *, recover=False, provision=False):
         """Vincula coleta e prova de inatividade ao mesmo inode privado."""
         with ExitStack() as stack:
             directory, chain = open_directory(stack, self.home)
             _private(directory, directory=True)
             flags = os.O_RDWR | os.O_NONBLOCK
             try:
-                fd = open_fd(
-                    stack,
-                    COLLECTOR_LOCK,
-                    flags if recover else flags | os.O_CREAT,
-                    parent=directory,
-                )
+                if not recover or provision:
+                    flags |= os.O_CREAT
+                fd = open_fd(stack, COLLECTOR_LOCK, flags, parent=directory)
             except FileNotFoundError:
                 if not recover:
                     raise
@@ -174,7 +181,7 @@ class AuthorityStore:
                 return
             check_chain(chain)
             same_entry(directory, COLLECTOR_LOCK, fd)
-            if not recover:
+            if not recover or provision:
                 os.fsync(directory)
             handle = os.fstat(fd)
             yield handle.st_dev, handle.st_ino
@@ -185,7 +192,9 @@ class AuthorityStore:
             yield conn
 
     @contextmanager
-    def _connection(self, *, initialize=False, write=False, migrate=False, restore=False):
+    def _connection(
+        self, *, initialize=False, write=False, migrate=False, restore=False, nowait=False
+    ):
         with ExitStack() as stack:
             directory, _ = open_directory(stack, self.home)
             _private(directory, directory=True)
@@ -194,7 +203,8 @@ class AuthorityStore:
                 flags |= os.O_CREAT | os.O_EXCL
             lock = open_fd(stack, LOCK, flags, parent=directory)
             _private(lock)
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock_mode = fcntl.LOCK_EX | fcntl.LOCK_NB if nowait else fcntl.LOCK_EX
+            fcntl.flock(lock, lock_mode)
             same_entry(directory, LOCK, lock)
             fd = open_fd(stack, DB, flags, parent=directory)
             _private(fd)
@@ -223,6 +233,39 @@ class AuthorityStore:
                     )
                 yield conn, binding
 
+    @contextmanager
+    def install_audit_state(self):
+        """Ativa o selo inicial sob as travas administrativas e de coleta."""
+        with self._connection(write=True, nowait=True) as (db, _):
+            if self.audit_state_status(db) is not None:
+                raise AuditStateUnbound("already_installed")
+            with self.collector_lock(recover=True, provision=True) as quiescent:
+                if quiescent is None:
+                    raise BlockingIOError()
+                yield
+                db.execute(AUDIT_INSTALLATION)
+                db.execute("INSERT INTO audit_state_installation VALUES (1,1)")
+
+    @staticmethod
+    def audit_state_status(db):
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='audit_state_installation'"
+        ).fetchone()
+        if exists is None:
+            return None
+        row = db.execute("SELECT active FROM audit_state_installation WHERE singleton=1").fetchone()
+        return bool(row["active"]) if row is not None else None
+
+    def require_active_audit_state(self, db):
+        if self.audit_state_status(db) is not True:
+            raise AuditStateUnbound("authority_inactive")
+
+    @contextmanager
+    def active_audit_state(self):
+        with self.connection() as db:
+            self.require_active_audit_state(db)
+            yield
+
     def initialize(self):
         with self.connection(initialize=True):
             pass
@@ -246,5 +289,10 @@ class AuthorityStore:
             conn.execute("DELETE FROM grants")
             conn.execute("DELETE FROM exports")
             conn.execute("DELETE FROM projects")
+            conn.execute(AUDIT_INSTALLATION)
+            conn.execute(
+                """INSERT INTO audit_state_installation VALUES (1,0)
+                ON CONFLICT(singleton) DO UPDATE SET active=0"""
+            )
             conn.execute("DELETE FROM binding")
             conn.execute("INSERT INTO binding VALUES(?,?,?,?)", binding)
