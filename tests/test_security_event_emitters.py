@@ -203,6 +203,7 @@ class ProtectedChatDenialTests(_Home):
         private = self.base / "private"
         private.mkdir(mode=0o700)
         target = writer.register(SESSION, private, "notes.txt", expires_at=time.time() + 300)
+        self.writer, self.target = writer, target
         self.flow = ProtectedChatFlow(
             writer,
             {
@@ -250,6 +251,40 @@ class ProtectedChatDenialTests(_Home):
         text = _journal_text(self.home)
         self.assertNotIn(self.server.SESSION_TOKEN, text)
         self.assertNotIn("evil.test", text)
+
+    def test_token_channel_on_protected_route_is_a_transport_mismatch(self):
+        self.client.cookies.set(self.server.SESSION_COOKIE, self.server.SESSION_TOKEN)
+        response = self.client.post(
+            f"/api/chat/sessions/{SESSION}/tool-approvals/{'c' * 32}",
+            json={"decision": "allow"},
+            headers={"Origin": ORIGIN, self.server.TOKEN_HEADER: self.server.SESSION_TOKEN},
+        )
+        self.assertEqual(response.status_code, 403)
+        (event,) = self.events()
+        self.assertEqual(event["reason"], "transport_mismatch")
+        self.assertNotIn(self.server.SESSION_TOKEN, _journal_text(self.home))
+
+    def test_catalog_generation_mismatch_is_bound_to_session(self):
+        from kairos_integration.protected_channel import CatalogDestination
+
+        # Sessão de catálogo própria: o cadastro exige sessão ainda inexistente.
+        catalog_session = "protected_" + "d" * 32
+        self.writer.ledger.register_catalog(
+            catalog_session, b"r" * 32, "notes.txt", "Projeto", "Catálogo"
+        )
+        stale = ProtectedBinding(
+            "Projeto",
+            "Workspace",
+            CatalogDestination("notes.txt", "0" * 32),
+            ProviderModelRef("openrouter", "test/model"),
+        )
+        with self.assertRaises(ChatApprovalDenied):
+            asyncio.run(self.flow.verify_text_binding(catalog_session, stale))
+        (event,) = self.events()
+        self.assertEqual(
+            (event["code"], event["reason"], event["session_id"]),
+            ("protected_chat.grant_denied", "catalog_scope_mismatch", catalog_session),
+        )
 
     def test_refused_grant_is_bound_to_session_and_project(self):
         self.assertEqual(self._post(SESSION).status_code, 404)
