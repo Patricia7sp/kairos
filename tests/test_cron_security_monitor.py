@@ -430,7 +430,8 @@ def test_grant_revogado_vira_falha_de_coleta_sem_resolver(audit):
     assert len(llm.envelopes) == 1 and "collection_failed" in llm.envelopes[0].content
 
 
-def test_sem_backend_configurado_falha_explicita(audit):
+def test_sem_backend_configurado_falha_explicita(audit, monkeypatch):
+    monkeypatch.delenv("KAIROS_AUDIT_ANCHOR", raising=False)
     store, job = create_job(audit)
     activate_security_audit_job(store, audit.authority, job["id"], grant=audit.selectors["grant"])
     make_due(store, job["id"], NOW)
@@ -542,3 +543,72 @@ def test_job_guarda_so_principal_projeto_e_revisao(audit):
     store, job = create_job(audit)
     assert set(job["monitor"]) == {"type", "principal", "project", "revision", "profile"}
     assert audit.selectors["grant"] not in store.path.read_text()
+
+
+# -- montagem real do AuditService (sem backend injetado) -------------------
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """Instalação como a documentada no E1.5: autoridade, `state.db` do
+    KAIROS_HOME e âncora privada fora dos backups, provisionada offline."""
+    from kairos_security.service import AuditService
+
+    authority, selectors, _ = register(tmp_path, {"app.py": b"print('ok')\n"})
+    home = tmp_path / "kairos"
+    home.mkdir()
+    state = home / "state.db"
+    with closing(connect(state)) as db:
+        initialize_schema(db)
+    anchor = tmp_path / "admin"
+    anchor.mkdir(mode=0o700)
+    AuditService(authority, state, anchor=anchor).provision()
+    monkeypatch.setenv("KAIROS_HOME", str(home))
+    monkeypatch.setenv("KAIROS_PROJECT_AUTHORITY_HOME", str(authority.home))
+    monkeypatch.setenv("KAIROS_AUDIT_ANCHOR", str(anchor))
+    store = JobStore(home)
+    job = create_security_audit_job(
+        store,
+        authority,
+        principal=PRINCIPAL,
+        name="Auditoria",
+        schedule={"kind": "interval", "minutes": 60},
+        **selectors,
+    )
+    activate_security_audit_job(store, authority, job["id"], grant=selectors["grant"])
+    return SimpleNamespace(home=home, store=store, job=job, anchor=anchor)
+
+
+def test_tick_do_scheduler_usa_o_audit_service_configurado(installed):
+    due = datetime.now(UTC) - timedelta(minutes=1)
+    make_due(installed.store, installed.job["id"], due)
+    llm = Service()
+    asyncio.run(Scheduler(installed.home, llm).tick())
+    status = security_status(installed.store.get(installed.job["id"]))
+    assert status["last_run_id"] is not None and status["last_outcome"] == "no_change"
+    assert status["summary"]["failure"] is None
+    assert status["summary"]["policy_outcome"] == "pass"
+    assert llm.envelopes == []
+
+
+def test_kairos_cron_tick_da_cli_coleta_pela_montagem_real(installed, capsys):
+    from kairos_cli.main import main
+
+    make_due(installed.store, installed.job["id"], datetime.now(UTC) - timedelta(minutes=1))
+    assert main(["cron", "tick", "--json"]) == 0
+    capsys.readouterr()
+    status = security_status(installed.store.get(installed.job["id"]))
+    assert status["last_run_id"] is not None
+    assert status["summary"]["execution_state"] == "completed"
+
+
+def test_ancora_ausente_ou_relativa_e_falha_visivel(installed, monkeypatch):
+    for value in (None, "admin-relativo"):
+        if value is None:
+            monkeypatch.delenv("KAIROS_AUDIT_ANCHOR")
+        else:
+            monkeypatch.setenv("KAIROS_AUDIT_ANCHOR", value)
+        make_due(installed.store, installed.job["id"], datetime.now(UTC) - timedelta(minutes=1))
+        asyncio.run(Scheduler(installed.home, Service()).tick())
+        status = security_status(installed.store.get(installed.job["id"]))
+        assert status["summary"]["failure"] == "audit_unavailable"

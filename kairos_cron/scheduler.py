@@ -42,14 +42,20 @@ def tick_lock(home: Path):
         os.close(fd)
 
 
+#: Sentinela: resolver a montagem configurada da instalação a cada tick.
+_CONFIGURED = object()
+
+
 class Scheduler:
-    def __init__(self, home: Path, service, *, timeout: float = 300, audit_backend=None):
+    def __init__(self, home: Path, service, *, timeout: float = 300, audit_backend=_CONFIGURED):
         self.home = Path(home)
         self.store = JobStore(home)
         self.service = service
         self.timeout = timeout
         #: ``AuditBackend`` (autoridade + AuditService) para monitores de
-        #: auditoria. Ausente ⇒ a coleta falha explicitamente (``audit_unavailable``).
+        #: auditoria. Padrão: a montagem da instalação, resolvida no tick
+        #: (``configured_audit_backend``); sem configuração válida a coleta
+        #: falha explicitamente (``audit_unavailable``).
         self.audit_backend = audit_backend
         self.last_tick = None
         self.last_error = None
@@ -325,6 +331,7 @@ class Scheduler:
         from kairos_cron.security_monitor import (
             AuditSummary,
             collect_audit,
+            configured_audit_backend,
             default_security_state,
             evaluate_audit_change,
             latest_due,
@@ -336,9 +343,10 @@ class Scheduler:
             return None
         due, missed = latest_due(job["schedule"], job["next_run_at"], now)
         key = occurrence_key(job["id"], due.isoformat())
-        run_id, observed = await asyncio.to_thread(
-            collect_audit, self.audit_backend, job["monitor"], key
-        )
+        backend = self.audit_backend
+        if backend is _CONFIGURED:
+            backend = configured_audit_backend(self.home)
+        run_id, observed = await asyncio.to_thread(collect_audit, backend, job["monitor"], key)
         state = validate_monitor_state(
             job.get("monitor_state") or default_security_state(), kind="security_audit"
         )

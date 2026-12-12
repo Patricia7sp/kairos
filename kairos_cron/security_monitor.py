@@ -41,6 +41,7 @@ __all__ = [
     "AuditSummary",
     "activate_security_audit_job",
     "collect_audit",
+    "configured_audit_backend",
     "create_security_audit_job",
     "default_security_state",
     "evaluate_audit_change",
@@ -666,6 +667,24 @@ class AuditBackend:
 
     authority: Any
     service: Any
+
+
+def configured_audit_backend(home) -> AuditBackend | None:
+    """Montagem de produção: autoridade e ``AuditService`` da instalação.
+
+    A base é o ``state.db`` do mesmo ``KAIROS_HOME`` do cron. ``None`` sem
+    configuração válida — o tick registra ``audit_unavailable``.
+    """
+    from pathlib import Path
+
+    from kairos_security.audit_composition import configured_audit_service
+    from kairos_tools.authorization import configured_project_authority
+
+    service = configured_audit_service(Path(home).absolute() / "state.db")
+    authority = configured_project_authority()
+    if service is None or authority is None:
+        return None
+    return AuditBackend(authority=authority, service=service)
 
 
 def _current_read_grant(authority, principal: str, project: str, revision: str) -> str | None:
