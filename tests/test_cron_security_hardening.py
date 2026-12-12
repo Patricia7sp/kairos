@@ -300,6 +300,19 @@ def test_limite_de_ocorrencias_e_recusado(audit):
     assert store.list() == []
 
 
+def test_limite_e_recusado_antes_de_consultar_a_autoridade(audit):
+    with pytest.raises(ValueError, match="limite"):
+        create_security_audit_job(
+            JobStore(audit.home),
+            audit.authority,
+            principal=PRINCIPAL,
+            name="x",
+            schedule={"kind": "interval", "minutes": 60},
+            times=3,
+            **(audit.selectors | {"grant": "gr_" + "0" * 64}),
+        )
+
+
 def test_jobstore_recusa_limite_mesmo_autorizado(tmp_path):
     store = JobStore(tmp_path)
     with pytest.raises(ValueError, match="limite"):
