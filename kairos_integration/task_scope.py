@@ -47,6 +47,7 @@ DENIAL_CODES = frozenset(
         "deadline_exceeded",
         "output_invalid",
         "result_unavailable",
+        "capacity_unavailable",
     }
 )
 

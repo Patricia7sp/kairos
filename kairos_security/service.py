@@ -22,7 +22,12 @@ from kairos_security.audit_process import (
 from kairos_security.audit_worker import AuditProcessCancelled, InvalidAuditResult
 from kairos_security.models import AuditProfile
 from kairos_state.audit_guard import AuditRestoreUnverified
-from kairos_state.repositories.audits import AuditCollectorMismatch, AuditRun, AuditRunRepository
+from kairos_state.repositories.audits import (
+    AuditCollectorMismatch,
+    AuditRun,
+    AuditRunRepository,
+    HeavyCapacityUnavailable,
+)
 from kairos_tools.audit_store import AuditStateUnbound
 from kairos_tools.authorization import AuditAuthority, AuthorityDenied, require
 from kairos_tools.authorization import scope_digest as _scope_digest
@@ -44,6 +49,8 @@ def _storage_errors():
         raise
     except AuditCollectorMismatch:
         raise AuditRunFailed("audit_collector_unverified") from None
+    except HeavyCapacityUnavailable:
+        raise AuditRunFailed("audit_capacity_unavailable") from None
     except (AuditRestoreUnverified, AuditStateUnbound) as exc:
         code = "audit_restore_unverified"
         _LOG.warning(

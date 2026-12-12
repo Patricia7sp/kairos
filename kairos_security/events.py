@@ -225,6 +225,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
                 {
                     "invalid_request",
                     "authority_not_migrated",
+                    "capacity_unavailable",
                     "tool_denied",
                     "destination_denied",
                     "limit_denied",

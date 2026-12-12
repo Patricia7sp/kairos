@@ -57,3 +57,113 @@ def test_status_reports_observed_usage_and_unknown_limits_explicitly(delegation)
     assert status.usage["elapsed_seconds"] >= 0
     assert "memory_bytes" in status.unknown
     assert not set(status.usage) & set(status.unknown)
+
+
+# -- vaga pesada global -------------------------------------------------------
+
+
+def _slot(delegation):
+    with delegation.db() as db:
+        return dict(db.execute("SELECT * FROM task_heavy_slot").fetchone())
+
+
+def _hold_collection(delegation, monkeypatch):
+    """Segura a coleta dentro da captura real até o teste liberar."""
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    capture = delegation.authority.capture
+
+    def held(*args, **kwargs):
+        entered.set()
+        assert release.wait(20)
+        return capture(*args, **kwargs)
+
+    monkeypatch.setattr(delegation.authority, "capture", held)
+    return entered, release
+
+
+def test_running_collection_holds_the_global_slot_and_releases_it(delegation, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered, release = _hold_collection(delegation, monkeypatch)
+    before = _slot(delegation)["generation"]
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(delegation.delegate)
+        assert entered.wait(20)
+        held = _slot(delegation)
+        assert held["source_kind"] == "audit_run" and held["generation"] == before + 1
+        # Segunda admissão pesada recusada sem gravar; controles não disputam a vaga.
+        with pytest.raises(Exception, match="capacity_unavailable"):
+            delegation.delegate()
+        assert delegation.count("runtime_tasks") == 2  # pai + primeiro filho
+        release.set()
+        task = future.result(20)
+    assert _slot(delegation)["source_id"] is None
+    assert held["source_id"] == task.audit_run_id
+
+
+def test_slot_held_by_another_backend_refuses_every_heavy_admission(delegation):
+    from uuid import uuid4
+
+    from kairos_security.service import AuditRunFailed, AuditService
+
+    with delegation.db() as db, db:
+        db.execute(
+            "UPDATE task_heavy_slot SET generation=generation+1,source_kind='runtime_turn',"
+            "source_id='turno-pesado',holder='runtime:broker',acquired_at=1 WHERE slot=1"
+        )
+    _refused(delegation, "capacity_unavailable")
+    audit = AuditService(delegation.authority, delegation.state, anchor=delegation.anchor)
+    with pytest.raises(AuditRunFailed, match="audit_capacity_unavailable"):
+        audit.submit(
+            principal=PRINCIPAL,
+            idempotency_key=str(uuid4()),
+            project=delegation.project,
+            revision=delegation.revision,
+            grant=delegation.selectors["grant"],
+        )
+    assert delegation.count("audit_runs") == 0
+    with delegation.db() as db, db:
+        db.execute(
+            "UPDATE task_heavy_slot SET source_kind=NULL,source_id=NULL,holder=NULL,"
+            "acquired_at=NULL WHERE slot=1"
+        )
+    assert delegation.delegate().audit_run_id
+
+
+class _Crash(BaseException):
+    """Morte do processo no meio do efeito."""
+
+
+def test_crash_during_effect_reconciles_and_frees_the_slot_without_redispatch(
+    delegation, monkeypatch
+):
+    calls = []
+    capture = delegation.authority.capture
+
+    def counted(*args, **kwargs):
+        calls.append(None)
+        return capture(*args, **kwargs)
+
+    monkeypatch.setattr(delegation.authority, "capture", counted)
+
+    def crash(*_args, **_kwargs):
+        raise _Crash()
+
+    with monkeypatch.context() as dying:
+        dying.setattr(delegation.service._audit, "_run_snapshot", crash)
+        with pytest.raises(_Crash):
+            delegation.delegate("efeito-incerto")
+    held = _slot(delegation)
+    assert held["source_kind"] == "audit_run"
+    # Reinício: a repetição devolve a referência sem novo despacho.
+    task = delegation.delegate("efeito-incerto")
+    assert held["source_id"] == task.audit_run_id and calls == []
+    status = delegation.service.status(
+        task.id, principal=PRINCIPAL, grant=delegation.selectors["grant"]
+    )
+    assert status.state == "interrupted"
+    assert _slot(delegation)["source_id"] is None
+    assert delegation.delegate().audit_run_id != task.audit_run_id
+    assert len(calls) == 1

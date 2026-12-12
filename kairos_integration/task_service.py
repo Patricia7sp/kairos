@@ -239,6 +239,12 @@ class TaskService:
                 if created:
                     self._dispatch(request, task, ancestor, collector.descriptor)
                 return task
+        except AuditRunFailed as exc:
+            # Trava do coletor ocupada ou vaga pesada com outra execução: a
+            # admissão não grava nada e o chamador pode repetir depois.
+            if str(exc) == "audit_capacity_unavailable":
+                raise DelegationDenied("capacity_unavailable") from None
+            raise
         except AuthorityNotMigrated:
             raise DelegationDenied("authority_not_migrated") from None
         except AuthorityDenied:

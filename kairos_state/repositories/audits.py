@@ -17,6 +17,36 @@ class AuditCollectorMismatch(RuntimeError):
     """Uma admissão aberta pertence a outro domínio de trava."""
 
 
+class HeavyCapacityUnavailable(RuntimeError):
+    """A vaga global de trabalho pesado está com outra execução."""
+
+
+def release_heavy_slot(db, run_id) -> None:
+    """Libera a vaga na transação que registra o fim da coleta."""
+    db.execute(
+        """UPDATE task_heavy_slot SET source_kind=NULL,source_id=NULL,holder=NULL,acquired_at=NULL
+        WHERE slot=1 AND source_kind='audit_run' AND source_id=?""",
+        (run_id,),
+    )
+
+
+def _acquire_heavy_slot(db, run_id, collector) -> None:
+    # Reserva de coleta sem execução aberta é resíduo: a coleta já terminou.
+    db.execute(
+        """UPDATE task_heavy_slot SET source_kind=NULL,source_id=NULL,holder=NULL,acquired_at=NULL
+        WHERE slot=1 AND source_kind='audit_run' AND source_id NOT IN
+            (SELECT id FROM audit_runs WHERE execution_state='running')"""
+    )
+    acquired = db.execute(
+        """UPDATE task_heavy_slot SET generation=generation+1,source_kind='audit_run',
+            source_id=?,holder=?,acquired_at=?
+        WHERE slot=1 AND source_id IS NULL""",
+        (run_id, "collector:{}:{}".format(*collector), time.time()),
+    ).rowcount
+    if acquired != 1:
+        raise HeavyCapacityUnavailable()
+
+
 @dataclass(frozen=True, slots=True)
 class AuditRun:
     """Um estado `running` registra admissão sem encerramento confirmado."""
@@ -131,6 +161,7 @@ class AuditRunRepository:
                 *collector,
             ),
         )
+        _acquire_heavy_slot(db, run_id, collector)
 
     def finish(self, run_id, *, execution_state, policy_outcome, result=None, error_code=None):
         result_json = json.dumps(result, allow_nan=False) if result is not None else None
@@ -153,6 +184,7 @@ class AuditRunRepository:
                 WHERE id=?""",
                 (time.time(), execution_state, policy_outcome, result_json, error_code, run_id),
             )
+            release_heavy_slot(db, run_id)
             return execution_state
 
     def request_cancel(self, run_id):
@@ -176,6 +208,7 @@ class AuditRunRepository:
 
     def interrupt(self, run_id, collector):
         with self._write() as db:
+            release_heavy_slot(db, run_id)
             return (
                 db.execute(
                     """UPDATE audit_runs

@@ -346,6 +346,11 @@ class AuditStateGuard:
             WHERE execution_state='running'""",
             (time.time(),),
         )
+        # A restauração interrompe as coletas; a vaga pesada delas fica livre.
+        db.execute(
+            """UPDATE task_heavy_slot SET source_kind=NULL,source_id=NULL,holder=NULL,
+                acquired_at=NULL WHERE slot=1 AND source_kind='audit_run'"""
+        )
         db.execute(
             """INSERT INTO audit_state_guard (singleton,token) VALUES (1,?)
             ON CONFLICT(singleton) DO UPDATE SET token=excluded.token""",
