@@ -557,6 +557,14 @@ Ressalvas da revisão independente (PR #172), fechadas:
 - `times` recusado no monitor de auditoria; processo Web recusa abrir a autoridade (`audit_unavailable_web_process`); vaga do coletor ocupada vira `pending` sem alerta.
 - Testes de mutação em tests/test_cron_security_hardening.py: as 23 mutações listadas na revisão morrem.
 
+Segunda rodada da revisão (PR #172), fechada:
+
+- Espera por vaga ou execução em curso com teto `max(2 cadências, 1 h)`, medida desde a primeira ocorrência não coletada (`pending_since`); acima dele, `audit_collection_stalled` alerta uma vez por episódio, com `audit.collection_failed` (`collection_stalled`), e a volta alerta `collection_recovered`.
+- Monitor de auditoria não é trocado nem removido pela via genérica; ativar, pausar e remover emitem `audit.monitor_changed`.
+- Ativação gravada em `monitor_state.activation` (digest do grant revalidado) e exigida no tick (`audit_activation_missing`); quem escreve em `KAIROS_HOME` fica fora do modelo de ameaça (docs/agendamentos.md).
+- `_from_run` valida com `validate_audit_result(..., legacy=True)`, que aceita resultados sem `findings` e versões anteriores; ordinal da ocorrência estável por (fingerprint, severidade); `authorized` exige `True`.
+- Mutações da rodada em tests/test_cron_security_round2.py: 17 mortas.
+
 Pendências:
 
 - E1.4a: consulta pública `AuditAuthority.current_read_grant(principal, project, revision) -> str | None`; o monitor usa `current_grants` do módulo de autorização, como audit_exceptions.
