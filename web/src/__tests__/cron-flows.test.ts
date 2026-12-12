@@ -101,7 +101,7 @@ it('notepad flow: save a durable note and remove it',async()=>{
   expect(root.textContent).toContain('Bloco de notas persistente (0)');
 });
 
-it('blueprint catalog renders ready-made automations and fills the slot form into POST jobs',async()=>{
+it('envia os campos da automação e devolve o foco ao botão do catálogo atualizado',async({onTestFinished})=>{
  const blueprint={key:'mail-check',title:'Monitor de e-mail importante',category:'email',description:'Avisa só o que importa.',scheduleHuman:'a cada 30 minutos',command:'/blueprint mail-check interval_min=30',fields:[
   {name:'interval_min',type:'enum',label:'De quanto em quanto?',default:'30',options:['15','30','60'],optional:false,strict:true,help:'minutos',},
   {name:'criteria',type:'text',label:'Só me avise se…',default:'precisa de resposta hoje',optional:false,strict:false,help:'',options:[]},
@@ -118,7 +118,8 @@ it('blueprint catalog renders ready-made automations and fills the slot form int
   }
   return json({jobs:[]});
  }));
- const root=document.createElement('main');
+ const root=document.body.appendChild(document.createElement('main'));
+ onTestFinished(()=>root.remove());
  await cronView(root,{});
  await flush();await flush();
  expect(root.querySelector('[data-blueprint-grid]')!.textContent).toContain('Monitor de e-mail importante');
@@ -132,6 +133,8 @@ it('blueprint catalog renders ready-made automations and fills the slot form int
  form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
  await flush();await flush();
  expect(writes).toEqual([{values:{interval_min:'15',criteria:'menciona prazo',deliver:'wpp:+5511999990000'}}]);
+ expect(root.querySelector<HTMLElement>('[data-blueprint-form]')!.hidden).toBe(true);
+ expect(document.activeElement).toBe(root.querySelector('[data-blueprint-use="mail-check"]'));
 });
 
 it('delivery: manual create sends plataforma:destino, local is omitted and datalist comes from adapters',async()=>{
