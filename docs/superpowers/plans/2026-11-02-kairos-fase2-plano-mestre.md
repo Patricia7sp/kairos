@@ -636,6 +636,10 @@ Estado (branch `feat/e42-autoridade-delegada`, sem revisão independente nem CI)
 
 Decisões pendentes: (1) a concessão `delegate_snapshot_audit` liga o perfil pela própria ação, porque `grants` não tem coluna de perfil; um segundo perfil delegável exige ação nova ou migração da autoridade; (2) a origem administrativa do escopo da tarefa raiz (ferramentas, destinos e limites) depende da concessão `admit_runtime_task`, pendente desde E4.1, e hoje chega pelo chamador confiável em `RuntimeTaskGrant.scope`; (3) se uma recusa sem pai atribuível deve gerar evento global.
 
+Correções da revisão independente do PR #171: o destino próprio é obrigatório no escopo do filho (um pedido vazio não escapa mais ao pai); o grant delegado só vale na coleta da própria tarefa, conferida pela chave `task:<id>`, e é recusado em submissão, leitura e cancelamento Web e na captura sem tarefa; a entrega ao pai revalida o grant delegado e o prazo da tarefa; pedido malformado é `invalid_request`; referência a tarefa fica restrita às irmãs e ao próprio pai; o coletor recebe `TMPDIR`.
+
+Deploy: a autoridade passa ao esquema 3 (`delegated_grants`). Uma autoridade v2 continua servindo as demais ações e recusa a delegação até a migração offline, com o serviço parado e o UID do serviço: `uv run python -c 'import sys; from pathlib import Path; from kairos_tools.authorization import AuditAuthority; AuditAuthority(Path(sys.argv[1])).migrate()' "$AUTHORITY_HOME"`.
+
 Verificação: `uv run pytest -q tests/test_task_schema.py tests/test_task_authority.py tests/test_task_recovery.py`, mais as regressões de E4.1, E1.5 e autoridade.
 
 ### E4.3 Fila, orçamento, cancelamento e reinício
