@@ -776,19 +776,219 @@ async def test_changes_ipc_roundtrip_waits_for_host_mutation_fence(tmp_path):
     socket_path = tmp_path / "changes.sock"
     server = await asyncio.start_unix_server(host.handle, path=str(socket_path))
     client = RuntimeClient(socket_path)
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    async def recovery():
+        async with host.mutations.exclusive():
+            held.set()
+            await release.wait()
+
+    owner = asyncio.create_task(recovery())
     try:
-        await host.mutations.acquire()
+        await held.wait()
         pending = asyncio.create_task(client.changes("session-1"))
         await asyncio.sleep(0.02)
         assert not called.is_set()
-        host.mutations.release()
+        release.set()
         assert await asyncio.wait_for(pending, 2) == {
             "session_id": "session-1",
             "review_id": "review",
         }
     finally:
-        if host.mutations.locked():
-            host.mutations.release()
+        release.set()
+        await owner
         await client.aclose()
         server.close()
         await server.wait_closed()
+
+
+@async_test
+async def test_mutation_fence_shares_sessions_and_isolates_recovery():
+    from kairos_runtime.host import MutationFence
+
+    fence = MutationFence()
+    order = []
+    release_reader = asyncio.Event()
+
+    async def reader(name, gate=None):
+        async with fence.shared():
+            order.append(f"{name}:in")
+            if gate is not None:
+                await gate.wait()
+            order.append(f"{name}:out")
+
+    async def writer():
+        async with fence.exclusive():
+            order.append("writer:in")
+            await asyncio.sleep(0)
+            order.append("writer:out")
+
+    slow = asyncio.create_task(reader("slow", release_reader))
+    await asyncio.sleep(0)
+    await asyncio.wait_for(reader("other"), 1)  # leitores não se bloqueiam
+    recovery = asyncio.create_task(writer())
+    await asyncio.sleep(0)
+    late = asyncio.create_task(reader("late"))
+    await asyncio.sleep(0.05)
+    assert "writer:in" not in order and "late:in" not in order
+    release_reader.set()
+    await asyncio.wait_for(asyncio.gather(slow, recovery, late), 1)
+    assert order.index("slow:out") < order.index("writer:in")
+    assert order.index("writer:out") < order.index("late:in")
+
+
+async def _settle(cycles=20):
+    for _ in range(cycles):
+        await asyncio.sleep(0)
+
+
+@async_test
+async def test_mutation_fence_cancelled_writer_releases_waiting_readers():
+    from kairos_runtime.host import MutationFence
+
+    fence = MutationFence()
+    release_active = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def active_reader():
+        async with fence.shared():
+            await release_active.wait()
+
+    async def late_reader():
+        async with fence.shared():
+            entered.set()
+
+    async def writer():
+        async with fence.exclusive():
+            pass
+
+    active = asyncio.create_task(active_reader())
+    await _settle()
+    waiting_writer = asyncio.create_task(writer())
+    await _settle()
+    late = asyncio.create_task(late_reader())
+    await _settle()
+    assert not entered.is_set()  # preferência do escritor
+    waiting_writer.cancel()
+    await asyncio.gather(waiting_writer, return_exceptions=True)
+    await asyncio.wait_for(entered.wait(), 0.5)  # sem esperar o leitor ativo
+    release_active.set()
+    await asyncio.wait_for(asyncio.gather(active, late), 1)
+
+
+@async_test
+async def test_mutation_fence_release_survives_repeated_cancellation():
+    from kairos_runtime.host import MutationFence
+
+    fence = MutationFence()
+    for mode in ("shared", "exclusive"):
+        inside = asyncio.Event()
+        leave = asyncio.Event()
+
+        async def holder(mode=mode, inside=inside, leave=leave):
+            async with getattr(fence, mode)():
+                inside.set()
+                try:
+                    await leave.wait()
+                finally:
+                    # Cancelamentos chegando durante a saída da cerca.
+                    current = asyncio.current_task()
+                    for _ in range(3):
+                        current.cancel()
+
+        task = asyncio.create_task(holder())
+        await inside.wait()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        for _ in range(3):
+            task.cancel()
+        await _settle()
+
+        async def writer():
+            async with fence.exclusive():
+                return True
+
+        assert await asyncio.wait_for(writer(), 0.5)
+
+
+@async_test
+async def test_docker_monitor_recovers_with_exclusive_fence():
+    from kairos_runtime.host import _monitor_docker
+
+    class Process:
+        def __init__(self):
+            self.exited = asyncio.Event()
+
+        async def wait(self):
+            await self.exited.wait()
+
+    class Runtime:
+        generation = "process-1"
+
+        async def aclose(self):
+            calls.append("aclose")
+
+    calls = []
+
+    class Service:
+        runtime = Runtime()
+
+        async def pause_runtime(self, generation):
+            calls.append(("pause", generation))
+
+    process = Process()
+    supervisor = SimpleNamespace(process=process)
+    host = _Host(config=_Config(True, "codex", (), False), service=Service(), supervisor=supervisor)
+    release = asyncio.Event()
+
+    async def session_operation():
+        async with host.mutations.shared():
+            await release.wait()
+
+    operation = asyncio.create_task(session_operation())
+    await _settle()
+    monitor = asyncio.create_task(_monitor_docker(host, supervisor, host.service))
+    process.exited.set()
+    await _settle()
+    assert calls == []  # a recuperação espera a operação de sessão em curso
+    assert not host.accepting
+    release.set()
+    await asyncio.wait_for(asyncio.gather(operation, monitor), 1)
+    assert calls == [("pause", "process-1"), "aclose"]
+
+
+@async_test
+async def test_account_status_does_not_wait_behind_session_operations():
+    calls = []
+
+    class Auth:
+        async def status(self):
+            calls.append("status")
+            return {"state": "logged_in"}
+
+        async def logout(self):
+            calls.append("logout")
+
+    class Service:
+        async def ensure_account_idle(self):
+            return None
+
+    host = _Host(config=_Config(True, "codex", (), False), service=Service(), auth=Auth())
+    release = asyncio.Event()
+
+    async def bound_submit_waiting_authority():
+        async with host.mutations.shared():
+            await release.wait()
+
+    operation = asyncio.create_task(bound_submit_waiting_authority())
+    await _settle()
+    assert await asyncio.wait_for(host._dispatch("account.status", {}), 0.5) == {
+        "state": "logged_in"
+    }
+    logout = asyncio.create_task(host._dispatch("account.logout", {}))
+    await _settle()
+    assert "logout" not in calls  # trocar a conta continua exclusivo
+    release.set()
+    await asyncio.wait_for(asyncio.gather(operation, logout), 1)
+    assert calls == ["status", "logout"]

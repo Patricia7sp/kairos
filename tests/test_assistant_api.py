@@ -417,3 +417,374 @@ def test_socket_session_reads_omit_export_path_of_bound_session(
         assert response["project_id"] == first
         assert response["requested_cwd"] is None and response["canonical_cwd"] is None
         assert str(roots[0]) not in repr(response)
+
+
+def test_bound_admission_gives_up_on_busy_authority_lock(
+    projects, assistant_broker, tmp_path, monkeypatch
+):
+    import fcntl
+    import os
+
+    from kairos_runtime import RuntimeErrorInfo
+    from kairos_runtime import store as runtime_store
+    from kairos_tools.audit_store import LOCK
+
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    with closing(connect(tmp_path / "state.db")) as db:
+        repo = RuntimeRepository(db)
+        repo.create_session(
+            RuntimeSession("legacy", "codex", str(roots[1]), "read_only"),
+            "web",
+            allowed_directories=(str(roots[1]),),
+        )
+        repo.bind_thread("legacy", "thread-legacy", capabilities("text"))
+    monkeypatch.setattr(runtime_store, "AUTHORITY_LOCK_TIMEOUT", 0.3)
+    broker, _ = assistant_broker
+
+    async def submit(session, key):
+        async with asyncio.timeout(5):
+            return await broker.submit(session, "conteúdo interno", key)
+
+    holder = os.open(authority.home / LOCK, os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with start_blocking_portal() as portal:
+            started = time.monotonic()
+            with pytest.raises(RuntimeErrorInfo) as busy:
+                portal.call(submit, "bound", "while-locked")
+            assert time.monotonic() - started < 3
+            assert busy.value.code == "unavailable" and busy.value.retryable
+            assert portal.call(submit, "legacy", "legacy-unaffected")
+            fcntl.flock(holder, fcntl.LOCK_UN)
+            assert portal.call(submit, "bound", "after-release")
+    finally:
+        os.close(holder)
+
+
+def test_bound_admission_with_missing_authority_home_is_unavailable(
+    projects, assistant_broker, tmp_path
+):
+    import shutil
+
+    from kairos_runtime import RuntimeErrorInfo
+
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    moved = authority.home.with_name("authority-moved")
+    shutil.move(authority.home, moved)
+    broker, _ = assistant_broker
+
+    async def submit():
+        async with asyncio.timeout(5):
+            return await broker.submit("bound", "conteúdo interno", "missing-home")
+
+    with start_blocking_portal() as portal, pytest.raises(RuntimeErrorInfo) as failure:
+        portal.call(submit)
+    assert failure.value.code == "unavailable"
+
+
+def test_bound_creation_with_missing_authority_home_is_unavailable(projects, assistant_broker):
+    import shutil
+
+    from kairos_runtime import RuntimeErrorInfo
+
+    authority, _roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    shutil.move(authority.home, authority.home.with_name("authority-moved"))
+    broker, _ = assistant_broker
+
+    async def create():
+        async with asyncio.timeout(5):
+            return await broker.create_project(first, REV)
+
+    with start_blocking_portal() as portal, pytest.raises(RuntimeErrorInfo) as failure:
+        portal.call(create)
+    assert failure.value.code == "unavailable"
+
+
+def _security_events(home, code):
+    from kairos_security.events import read_security_events
+
+    return [event for event in read_security_events(home)["events"] if event["code"] == code]
+
+
+def test_bound_submit_and_creation_denials_emit_security_events(
+    projects, assistant_broker, tmp_path, monkeypatch
+):
+    from kairos_runtime import RuntimeErrorInfo
+
+    authority, roots, (first, second) = projects
+    broker_home = tmp_path / "broker-home"
+    monkeypatch.setenv("KAIROS_HOME", str(broker_home))
+    bind = authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    authority.revoke(bind)
+    broker, _ = assistant_broker
+
+    async def submit():
+        async with asyncio.timeout(5):
+            return await broker.submit("bound", "conteúdo interno", "denied")
+
+    async def create():
+        async with asyncio.timeout(5):
+            return await broker.create_project(second, REV)
+
+    with start_blocking_portal() as portal:
+        for call in (submit, create):
+            with pytest.raises(RuntimeErrorInfo) as denied:
+                portal.call(call)
+            assert denied.value.code == "project_not_found"
+
+    (submitted,) = _security_events(broker_home, "runtime.project_denied")
+    assert (submitted["session_id"], submitted["project_id"]) == ("bound", first)
+    assert (submitted["result"], submitted["reason"]) == ("denied", "grant_unavailable")
+    (created,) = _security_events(broker_home, "assistant.project_denied")
+    assert (created["reason"], created["project_id"]) == ("bind_refused", None)
+    journal = "".join(path.read_text() for path in broker_home.rglob("*") if path.is_file())
+    assert str(roots[0]) not in journal and "conteúdo interno" not in journal
+
+
+def test_web_read_denial_emits_global_security_event(projects, bound_project_sessions, tmp_path):
+    _authority, roots, (_first, second) = projects
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get(f"/api/assistant/projects/{second}/overview").status_code == 404
+    assert client.get("/api/sessions/two/messages").status_code == 404
+    events = _security_events(tmp_path, "assistant.project_denied")
+    assert {(event["reason"], event["target_ref"]) for event in events} == {
+        ("read_refused", "assistant:overview"),
+        ("read_refused", "assistant:session"),
+    }
+    assert all(event["project_id"] is None and event["session_id"] is None for event in events)
+    journal = "".join(path.read_text() for path in (tmp_path / "logs").rglob("*") if path.is_file())
+    assert second not in journal and str(roots[1]) not in journal
+
+
+def _legacy_session(roots, tmp_path, name):
+    with closing(connect(tmp_path / "state.db")) as db:
+        migrate(db)
+        repo = RuntimeRepository(db)
+        repo.create_session(
+            RuntimeSession(name, "codex", str(roots[1]), "read_only"),
+            "web",
+            allowed_directories=(str(roots[1]),),
+        )
+        repo.bind_thread(name, f"thread-{name}", capabilities("text"))
+
+
+def test_busy_authority_lock_never_stalls_legacy_sessions(
+    projects, assistant_broker, tmp_path, monkeypatch
+):
+    import fcntl
+    import os
+
+    from kairos_runtime import RuntimeErrorInfo
+    from kairos_runtime import store as runtime_store
+    from kairos_tools.audit_store import LOCK
+
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    for name in ("legacy-a", "legacy-b"):
+        _legacy_session(roots, tmp_path, name)
+    monkeypatch.setattr(runtime_store, "AUTHORITY_LOCK_TIMEOUT", 1.5)
+    broker, _ = assistant_broker
+
+    async def quickly(operation):
+        started = time.monotonic()
+        async with asyncio.timeout(5):
+            result = await operation
+        return result, time.monotonic() - started
+
+    async def scenario():
+        bound_submit = asyncio.create_task(broker.submit("bound", "conteúdo", "busy-submit"))
+        bound_create = asyncio.create_task(broker.create_project(first, REV))
+        await asyncio.sleep(0.2)
+        turn, submit_delay = await quickly(broker.submit("legacy-a", "conteúdo", "legacy"))
+        _, get_delay = await quickly(broker.get("legacy-a"))
+        _, cancel_delay = await quickly(broker.cancel("legacy-a", turn))
+        _, end_delay = await quickly(broker.end("legacy-b"))
+        outcomes = []
+        for task in (bound_submit, bound_create):
+            started = time.monotonic()
+            with pytest.raises(RuntimeErrorInfo) as busy:
+                async with asyncio.timeout(5):
+                    await task
+            outcomes.append((busy.value.code, busy.value.retryable, time.monotonic() - started))
+        return [submit_delay, get_delay, cancel_delay, end_delay], outcomes
+
+    holder = os.open(authority.home / LOCK, os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with start_blocking_portal() as portal:
+            delays, outcomes = portal.call(scenario)
+    finally:
+        os.close(holder)
+    assert max(delays) < 1.0, delays
+    assert [(code, retryable) for code, retryable, _ in outcomes] == [
+        ("unavailable", True),
+        ("unavailable", True),
+    ]
+
+
+def test_concurrent_bound_creation_and_admission_do_not_deadlock(
+    projects, assistant_broker, tmp_path
+):
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    names = [f"bound-{index}" for index in range(4)]
+    for name in names:
+        _bound_session(authority, roots, first, tmp_path, name=name)
+    broker, _ = assistant_broker
+
+    async def scenario():
+        async with asyncio.timeout(20):
+            return await asyncio.gather(
+                *(broker.submit(name, "conteúdo", "parallel") for name in names),
+                *(broker.create_project(first, REV) for _ in range(4)),
+            )
+
+    with start_blocking_portal() as portal:
+        results = portal.call(scenario)
+    assert len(results) == 8 and all(results)
+
+
+def test_denial_events_are_written_off_the_event_loop(
+    projects, bound_project_sessions, assistant_broker, tmp_path, monkeypatch
+):
+    import uuid
+
+    from kairos_runtime import RuntimeErrorInfo
+    from kairos_security import events as security_events
+
+    _authority, _roots, (_first, second) = projects
+    original = security_events.emit_security_event
+    on_loop = []
+
+    def recording(code, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(code)
+        except RuntimeError:
+            pass
+        return original(code, **kwargs)
+
+    monkeypatch.setattr(security_events, "emit_security_event", recording)
+    broker, _ = assistant_broker
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get(f"/api/assistant/projects/{second}/overview").status_code == 404
+    assert client.get(f"/api/assistant/projects/{second}/revisions").status_code == 404
+    assert client.get("/api/sessions/two/messages").status_code == 404
+
+    async def create():
+        async with asyncio.timeout(5):
+            return await broker.create_project(str(uuid.uuid4()), REV)
+
+    with start_blocking_portal() as portal, pytest.raises(RuntimeErrorInfo):
+        portal.call(create)
+    assert on_loop == []
+
+
+def test_busy_authority_is_retryable_at_store_and_service(projects, tmp_path, monkeypatch):
+    import fcntl
+    import os
+
+    from kairos_runtime import RuntimeErrorInfo
+    from kairos_tools.audit_store import LOCK
+
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    store = RuntimeStore(tmp_path / "state.db", authority_lock_timeout=0.2)
+    service = AgentRuntimeService(
+        store, FakeRuntime(), allowed_directories=(str(roots[0]),), project_authority=authority
+    )
+
+    async def attempts():
+        failures = []
+        for operation in (
+            lambda: store.admit("bound", "conteúdo", "busy", project_authority=authority),
+            lambda: service.create_project(first, REV),
+        ):
+            with pytest.raises(RuntimeErrorInfo) as busy:
+                await operation()
+            failures.append((busy.value.code, busy.value.retryable))
+        await service.aclose()
+        return failures
+
+    holder = os.open(authority.home / LOCK, os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        assert asyncio.run(attempts()) == [("unavailable", True), ("unavailable", True)]
+    finally:
+        os.close(holder)
+
+
+def _read_denials(home):
+    return sorted(
+        event["target_ref"] for event in _security_events(home, "assistant.project_denied")
+    )
+
+
+def test_revisions_denial_emits_read_event(projects, bound_project_sessions, tmp_path):
+    _authority, _roots, (_first, second) = projects
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get(f"/api/assistant/projects/{second}/revisions").status_code == 404
+    assert _read_denials(tmp_path) == ["assistant:revisions"]
+
+
+def test_overview_final_revalidation_emits_read_event(
+    projects, bound_project_sessions, tmp_path, monkeypatch
+):
+    from kairos_web import assistant_api
+
+    authority, _roots, (first, _) = projects
+    view, _task = bound_project_sessions
+    source = assistant_api._runtime_source
+
+    def revoke_while_reading(*args, **kwargs):
+        authority.revoke(view)
+        return source(*args, **kwargs)
+
+    monkeypatch.setattr(assistant_api, "_runtime_source", revoke_while_reading)
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get(f"/api/assistant/projects/{first}/overview").status_code == 404
+    assert _read_denials(tmp_path) == ["assistant:overview"]
+
+
+def test_session_of_another_principal_emits_read_event(projects, bound_project_sessions, tmp_path):
+    authority, roots, (first, _) = projects
+    authority.grant(
+        "web:other", first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    with closing(connect(tmp_path / "state.db")) as db:
+        RuntimeRepository(db).create_session(
+            RuntimeSession("foreign", "codex", str(roots[0]), "read_only"),
+            "web",
+            allowed_directories=(str(roots[0]),),
+            project=authority.runtime_project("web:other", first, REV),
+        )
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get("/api/sessions/foreign/messages").status_code == 404
+    assert _read_denials(tmp_path) == ["assistant:session"]
