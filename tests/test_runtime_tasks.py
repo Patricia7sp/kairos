@@ -308,3 +308,31 @@ async def test_bound_session_without_configured_authority_is_unavailable(task_db
         assert await store.nonterminal_turns() == ()
     finally:
         await service.aclose()
+
+
+@pytest.mark.parametrize("evidence", ["lease", "queue", "dispatch"])
+def test_settle_refuses_task_turn_with_dispatch_evidence(task_db, evidence):
+    db, repo = task_db
+    task = admit(repo, "parent", f"evidence-{evidence}")
+    now = time.time()
+    if evidence == "dispatch":
+        repo.append(task.turn_id, f"dispatching:{task.turn_id}", "dispatching", {"generation": "g"})
+    else:
+        with db:
+            if evidence == "lease":
+                db.execute(
+                    "INSERT INTO runtime_directory_leases(canonical_cwd,turn_id,holder,generation,"
+                    "acquired_at,expires_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                    ("/lease", task.turn_id, "holder", 1, now, now + 60, now, now),
+                )
+            else:
+                db.execute(
+                    "INSERT INTO runtime_queue(turn_id,canonical_cwd,state,created_at,updated_at) "
+                    "VALUES (?,?,'waiting',?,?)",
+                    (task.turn_id, "/queue", now, now),
+                )
+    _expire(db, task)
+    for cancel in (True, False):
+        assert repo.settle_undispatched_task(task.turn_id, time.time, cancel=cancel) is None
+    turn = repo.get_turn(task.turn_id)
+    assert (turn["state"], turn["send_state"]) == ("queued", "not_sent")
