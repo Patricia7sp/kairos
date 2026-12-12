@@ -19,7 +19,20 @@ class AuditRecovery:
         return row["epoch"]
 
     def prepare(self) -> str:
-        """Fecha os consumidores antes que o operador instale backups."""
+        """Fecha os consumidores antes que o operador instale backups.
+
+        Recusa com `restore_never_provisioned` quando a autoridade nunca criou o
+        coletor (a saída é o provisionamento inicial) e com `restore_busy` quando
+        um coletor ou a trava administrativa ainda estão em uso.
+        """
+        if not self._authority.collector_provisioned():
+            raise AuditRestoreUnverified("restore_never_provisioned")
+        try:
+            return self._prepare()
+        except BlockingIOError:
+            raise AuditRestoreUnverified("restore_busy") from None
+
+    def _prepare(self) -> str:
         with self._authority.coordinate_restore(preparing=True) as (db, binding, collector):
             if self._authority.audit_state_status(db) is None:
                 raise AuditRestoreUnverified("restore_installation_missing")

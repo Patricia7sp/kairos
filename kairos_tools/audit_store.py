@@ -199,6 +199,18 @@ class AuthorityStore:
             identity = (handle.st_dev, handle.st_ino)
             yield CollectorLease(fd, identity) if descriptor else identity
 
+    def collector_provisioned(self) -> bool:
+        """Informa se esta autoridade já criou o inode privado do coletor."""
+        with ExitStack() as stack:
+            directory, chain = open_directory(stack, self.home)
+            _private(directory, directory=True)
+            check_chain(chain)
+            try:
+                os.stat(COLLECTOR_LOCK, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            return True
+
     def attest_collector(self, fd):
         with ExitStack() as stack:
             directory, chain = open_directory(stack, self.home)
@@ -268,14 +280,22 @@ class AuthorityStore:
     def install_audit_state(self):
         """Ativa o selo inicial sob as travas administrativas e de coleta."""
         with self._connection(write=True, nowait=True) as (db, _):
-            if self.audit_state_status(db) is not None:
+            status = self.audit_state_status(db)
+            # O reset de restauração grava o marcador inativo mesmo numa autoridade
+            # que nunca provisionou. Sem o inode do coletor, que só o
+            # provisionamento cria, não há auditoria a reabrir: o provisionamento
+            # inicial continua sendo a saída, e o selo de state.db segue validado.
+            if status is True or (status is False and self.collector_provisioned()):
                 raise AuditStateUnbound("already_installed")
             with self.collector_lock(recover=True, provision=True) as quiescent:
                 if quiescent is None:
                     raise BlockingIOError()
                 yield
                 db.execute(AUDIT_INSTALLATION)
-                db.execute("INSERT INTO audit_state_installation VALUES (1,1)")
+                db.execute(
+                    """INSERT INTO audit_state_installation (singleton,active) VALUES (1,1)
+                    ON CONFLICT(singleton) DO UPDATE SET active=1 WHERE active=0"""
+                )
 
     @staticmethod
     def audit_state_status(db):

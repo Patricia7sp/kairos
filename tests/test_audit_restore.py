@@ -279,3 +279,36 @@ def test_trava_ocupada_no_encerramento_preserva_resultado_incerto(environment, m
             release.set()
     observed = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
     assert observed.execution_state == "interrupted" and observed.result is None
+
+
+def _restore_authority_copy(authority):
+    saved = authority.home / "restored.sqlite3"
+    with authority.connection() as source, closing(sqlite3.connect(saved)) as backup:
+        source.backup(backup)
+    saved.chmod(0o600)
+    os.replace(saved, authority.home / DB)
+    authority.reset_after_restore()
+
+
+def test_reset_antes_de_provisionar_mantem_saida_pelo_provisionamento(environment, tmp_path):
+    from kairos_security.recovery import AuditRecovery
+    from kairos_state.audit_guard import AuditRestoreUnverified
+
+    authority, selectors, state, anchor = environment
+    _restore_authority_copy(authority)
+    with pytest.raises(AuditRestoreUnverified, match="restore_never_provisioned"):
+        AuditRecovery(authority, state, anchor=anchor).prepare()
+
+    service = inline_audit_service(authority, state, anchor=anchor)
+    service.provision()
+    revision = selectors["revision"]
+    project = authority.register(tmp_path / "catalog", revision)
+    grant = authority.grant(PRINCIPAL, project, revision, expires=int(time()) + 60)
+    run_id = service.submit(
+        principal=PRINCIPAL,
+        project=project,
+        revision=revision,
+        grant=grant,
+        idempotency_key=str(uuid4()),
+    )
+    assert service.get(run_id, principal=PRINCIPAL, grant=grant).execution_state == "completed"

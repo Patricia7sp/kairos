@@ -125,7 +125,7 @@ def test_queda_antes_de_reabrir_preserva_bloqueio_e_permite_repetir(installation
 
 def test_preparo_recusa_enquanto_coletor_esta_ativo(installation):
     authority, _, _, _, recovery = installation
-    with authority.collector_lock(), pytest.raises(BlockingIOError):
+    with authority.collector_lock(), pytest.raises(AuditRestoreUnverified, match="restore_busy"):
         recovery.prepare()
 
 
