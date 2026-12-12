@@ -106,7 +106,7 @@ Estado em 12/12, ~14:30 UTC:
 | #151 | Harness Playwright e UI | **na `main`** (`ffb4b84`); gate `OK` com 90% de cobertura em código novo, depois de tratar `qa/` como teste no Sonar |
 | #161 | Triagem de taint e defesa em profundidade no `worker_admin` | **na `main`** (`97c2d22`) |
 | #162 | Telegram por usuário (SEC-2) | **na `main`** (`3a10b3c`) |
-| #163 | Frente E2/E4.1/E1.5 | **na `main`** (`604f7f9`). Antes do merge, backup de produção verificado (`~/.local/share/kairos-production-backups/20261212T151448Z-pre-pr163/`, SHA-256 `d37bbe89…`, `integrity_check` ok); o deploy migra o `state.db` de produção para v17 |
+| #163 | Frente E2/E4.1/E1.5 | **na `main`** (`604f7f9`). Antes do merge, backup de produção verificado (`~/.local/share/kairos-production-backups/20261212T151448Z-pre-pr163/`, SHA-256 `d37bbe89…`, `integrity_check` ok); CI e deploy verdes; produção migrada para v17: `integrity_check` ok, 5 tabelas novas, 1.771 sessões e 183 mensagens preservadas (iguais ao backup), conexão nova só com `main` |
 | #161 | Triagem dos alertas de taint | rascunho; CI em execução |
 
 **Quality Gate da `main`:** `ERROR` por `new_security_rating` = 3 desde `a41a166`
@@ -116,7 +116,7 @@ alertas de taint do PR #145 em `worker_admin.py`/`worker_stream.py`. Triagem
 revisão (Fable). Marcar os falsos positivos como seguros exige a UI do Sonar
 (operadora).
 
-Próximos: `fix/ui-runtime-menu` (Astra rebaseando) → `fix/e2-fup-sec3` (Opus) → `fix/fd1-publicacao-descritores` (Opus) → QA-CI.
+Próximos: #164 (`fix/ui-runtime-menu`, aguarda CI) → `fix/e2-fup-sec3` (em revisão pelo Fable) → `fix/fd1-publicacao-descritores` (Opus) → `ci/playwright-qa` (Astra, empilhado sobre o #164).
 
 ## Bloqueios que dependem da usuária
 
