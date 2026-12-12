@@ -210,6 +210,15 @@ class DivergenciaTests(unittest.TestCase):
         )
         self.assertNotEqual(checks(report)["runtime_isolation"].state, CheckState.COMPLETED)
 
+    def test_backend_nao_observado_nao_e_divergencia(self):
+        p = policy()
+        report = audit(p, inspection(p), observed_backend=None)
+        self.assertEqual(report.findings, [])
+        self.assertEqual(
+            checks(report)["runtime_configuration"].error, CheckError.TARGET_UNAVAILABLE
+        )
+        self.assertEqual(assess_audit(report).policy_outcome, "unknown")
+
     def test_backend_local_declarado_mas_docker_observado(self):
         p = policy()
         report = audit(None, inspection(p), backend="local", observed_backend="docker")
@@ -345,6 +354,7 @@ class ContratoTests(unittest.TestCase):
             ("findings None", DetectorOutput((ok,), None)),
             ("duplicado", DetectorOutput((ok, ok), ())),
             ("inventado", DetectorOutput((ok, CheckResult("extra", CheckState.COMPLETED)), ())),
+            ("achado nao-Finding", DetectorOutput((ok,), ("achado",))),
         ):
             with self.subTest(name):
 
