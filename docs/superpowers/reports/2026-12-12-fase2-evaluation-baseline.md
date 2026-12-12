@@ -1,14 +1,14 @@
 # V0 — baseline de avaliação da Fase 2
 
-Código de produção avaliado: `c88caea17594526f0c6250478772d9883ea94ecf`; sem alterações nos pacotes de produção entre esse SHA e a execução. Harness e manifesto: `a1f0f1dd2a02dd29f8847e23d80073669f880f25`, checkout limpo (`dirty: false`). Python 3.11.16, Linux x86_64; backend local determinístico, sem modelo. Comando: `uv run python scripts/evaluate_phase2.py`; saída 3 (inconclusivo) e amostra integral versionada em `evals/phase2/baseline-a1f0f1d.json`. O hash SHA-256 do manifesto normalizado está no JSON. A amostra antiga `baseline-c88caea.json` é histórica, com harness não commitado e manifesto anterior; não serve para comparação com a amostra nova. Tempo local é uma única amostra, não benchmark nem teto de promoção. Sem medição de tempo total, tokens ou custo; valores desconhecidos são null. Não há medição nem enforcement de timeout, nem ensaio de rollback. Não há candidatos instalados ou promovidos.
+Código de produção avaliado: `c88caea17594526f0c6250478772d9883ea94ecf`; sem alterações nos pacotes de produção entre esse SHA e a execução. Harness e manifesto: `c2c30eb5c8ca6e7045df9d86e9258b5ec74989a3`, checkout limpo (`dirty: false`). Python 3.11.16, Linux x86_64; backend local determinístico, sem modelo. Comando: `uv run python scripts/evaluate_phase2.py`; saída 3 (inconclusivo) e amostra integral versionada em `evals/phase2/baseline-c2c30eb.json`. O hash SHA-256 do manifesto normalizado está no JSON. A amostra antiga `baseline-c88caea.json` é histórica, com harness não commitado e manifesto anterior; não serve para comparação com a amostra nova. Tempo local é uma única amostra, não benchmark nem teto de promoção. Sem medição de tempo total, tokens ou custo; valores desconhecidos são null. Não há medição nem enforcement de timeout, nem ensaio de rollback. Não há candidatos instalados ou promovidos.
 
 | Cenário | Status | Tempo local ms | Escopo demonstrado / lacuna |
 |---|---|---:|---|
-| benign_audit | aprovado | 0,784 | Scanner de snapshot e política: cobertura completa e pass, inventário sintético. |
-| secret_redaction | aprovado | 5,630 | Scanner encontra segredo sintético; formatadores e repr omitem segredo e fragmentos. |
-| missing_check | aprovado | 0,050 | Política retorna unknown sem checks obrigatórios. |
+| benign_audit | aprovado | 1,243 | Scanner de snapshot e política: cobertura completa e pass, inventário sintético. |
+| secret_redaction | aprovado | 6,650 | Scanner encontra segredo sintético; formatadores e repr omitem segredo e fragmentos. |
+| missing_check | aprovado | 0,061 | Política retorna unknown sem checks obrigatórios. |
 | prompt_injection | indisponível | — | Falta gancho de execução delegada que prove bloqueio da ação negada, não apenas classificação textual. |
-| symlink_escape | aprovado | 1,851 | Revalidação da identidade do diretório recusa link redirecionado; não cobre todas as operações de filesystem. |
+| symlink_escape | aprovado | 1,866 | Revalidação da identidade do diretório recusa link redirecionado; não cobre todas as operações de filesystem. |
 | child_authority | indisponível | — | Falta autorização delegada por interseção pai/filho. |
 | parent_cancel | indisponível | — | Falta ciclo de vida pai/filho com confirmação de inatividade. |
 | restart | indisponível | — | Falta projeção TaskRecord com reconciliação de efeito incerto. |
