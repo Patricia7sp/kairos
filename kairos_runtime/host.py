@@ -74,6 +74,17 @@ class _Config:
     project_versions: tuple[dict, ...] = ()
 
 
+def _socket_session(details: dict) -> dict:
+    """Sessão vinculada sai do socket sem o caminho local da exportação.
+
+    A leitura pelo socket confia no UID; o caminho fica no broker e o projeto
+    é identificado por `project_id` e `project_revision`.
+    """
+    if details.get("project_id") is None:
+        return details
+    return {**details, "requested_cwd": None, "canonical_cwd": None}
+
+
 class _Host:
     def __init__(
         self,
@@ -168,10 +179,12 @@ class _Host:
                     )
                 )
             if method == "session.get":
-                return await service.get(**_exact(params, {"session_id"}))
+                return _socket_session(await service.get(**_exact(params, {"session_id"})))
             if method == "session.create_project":
-                return await service.create_project(
-                    **_exact(params, {"project_id", "revision"}, {"session_id"})
+                return _socket_session(
+                    await service.create_project(
+                        **_exact(params, {"project_id", "revision"}, {"session_id"})
+                    )
                 )
             if method == "session.changes":
                 return await service.changes(**_exact(params, {"session_id"}))

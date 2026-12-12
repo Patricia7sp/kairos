@@ -394,3 +394,26 @@ def test_concurrent_revocation_cannot_slip_between_check_and_admission(
         portal.call(submit)
     # A revogação concorrente espera a admissão terminar: nunca a precede.
     assert observed == [True]
+
+
+def test_socket_session_reads_omit_export_path_of_bound_session(
+    projects, assistant_broker, tmp_path
+):
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    broker, _ = assistant_broker
+
+    async def read():
+        async with asyncio.timeout(5):
+            created = await broker.create_project(first, REV)
+            return created, await broker.get("bound"), await broker.get(created["session_id"])
+
+    with start_blocking_portal() as portal:
+        responses = portal.call(read)
+    for response in responses:
+        assert response["project_id"] == first
+        assert response["requested_cwd"] is None and response["canonical_cwd"] is None
+        assert str(roots[0]) not in repr(response)
