@@ -210,9 +210,8 @@ jobs:
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           enable-cache: true
-      # `--frozen`: só o que está no uv.lock, sem resolver de novo. O único
-      # build é o do próprio projeto (editável), que o harness executa.
-      - run: uv sync --python "$PYTHON_VERSION" --extra dev --frozen
+      # O harness executa o módulo da CLI no checkout. Instale apenas wheels do lock.
+      - run: uv sync --python "$PYTHON_VERSION" --extra dev --frozen --no-build --no-install-project
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: "22"

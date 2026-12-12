@@ -8,6 +8,8 @@ const { test: base, expect } = require('@playwright/test');
 
 const cwd = resolve(__dirname, '..');
 const bin = join(cwd, '.venv/bin');
+const python = join(bin, 'python');
+const cli = ['-m', 'kairos_cli.main'];
 
 const test = base.extend({
   painel: async ({ page }, use, info) => {
@@ -33,16 +35,16 @@ const test = base.extend({
     const saida = [];
     let concluido = false;
     try {
-      execFileSync(join(bin, 'kairos'), ['token', 'new'], { cwd, env });
+      execFileSync(python, [...cli, 'token', 'new'], { cwd, env });
       // O broker atende ao status e ao catálogo do Assistente mesmo desabilitado.
       // Só ele recebe a autoridade privada, sem projetos nem permissões.
       const autoridade = join(home, 'autoridade');
       await mkdir(autoridade, { mode: 0o700 });
       const broker = { ...env, KAIROS_PROJECT_AUTHORITY_HOME: autoridade };
-      execFileSync(join(bin, 'python'), [
+      execFileSync(python, [
         '-c', 'from kairos_tools.authorization import configured_project_authority; configured_project_authority().initialize()',
       ], { cwd, env: broker });
-      runtime = spawn(join(bin, 'kairos'), ['runtime', 'serve'], { cwd, env: broker, stdio: 'ignore' });
+      runtime = spawn(python, [...cli, 'runtime', 'serve'], { cwd, env: broker, stdio: 'ignore' });
       // events.once rejeita em 'error' (inclusive ENOENT) antes de 'spawn'.
       await once(runtime, 'spawn');
       const socket = join(home, 'run', 'runtime.sock');
@@ -53,7 +55,7 @@ const test = base.extend({
         await new Promise(r => setTimeout(r, 100));
       }
       const token = (await readFile(join(home, 'web-token'), 'utf8')).trim();
-      servidor = spawn(join(bin, 'python'), [
+      servidor = spawn(python, [
         '-m', 'uvicorn', 'kairos_web.server:app', '--host', '127.0.0.1', '--port', '0',
         '--no-access-log',
       ], { cwd, env });

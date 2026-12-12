@@ -770,15 +770,13 @@ execução. Cada largura tem capturas PNG e diagnósticos JSON por rota. Abra o
 trace do teste com `npx --prefix qa playwright show-trace caminho/trace.zip`.
 O trace pode conter o token descartável daquela execução.
 
-Endurecimento da instalação do job `qa`, a partir dos alertas do SonarCloud no
-PR #165: `uv sync --frozen` (só o `uv.lock`, sem nova resolução), `npm ci
---ignore-scripts` (o `@playwright/test` não precisa de scripts de instalação) e
-o binário local `qa/node_modules/.bin/playwright` em vez de `npx`, que poderia
-baixar pacotes sob demanda. `--no-build` não é viável: impede instalar o próprio
-Kairos em modo editável, que o harness executa. O alerta `githubactions:S8541`
-que sobra se refere a construir o próprio projeto (código deste repositório) e é
-da mesma classe dos alertas já abertos nos outros `uv sync` do `ci.yml`; a
-avaliação manual no SonarCloud cabe à operadora.
+O job `qa` instala as dependências do `uv.lock` com
+`--frozen --no-build --no-install-project`. Se faltar uma wheel compatível, a
+instalação falha. O harness executa `.venv/bin/python -m kairos_cli.main` na
+raiz do checkout para gerar o token e iniciar o broker. A construção do pacote
+e o executável instalado continuam cobertos pelos testes de imagem e da CLI.
+O job instala as dependências do Playwright com `npm ci --ignore-scripts`
+e usa o binário local de `qa/node_modules/.bin`.
 
 ### D-CI.SONAR — Análise SonarQube Cloud, advisory e subordinada ao Ruff
 

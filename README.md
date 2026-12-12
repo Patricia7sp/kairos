@@ -186,12 +186,15 @@ Cada passo é pulado com aviso, não silenciosamente, quando a ferramenta falta.
 ### UI ponta a ponta (Playwright)
 
 O job `qa` usa Chromium, a Web real e um broker local em diretório descartável.
-Para reproduzir com Node 22 e Python 3.11:
+O harness chama a CLI diretamente do checkout. Para reproduzir o job com
+Node 22 e Python 3.11, use uma worktree limpa. A sincronização abaixo
+remove a instalação editável da venv. Para voltar ao ambiente de
+desenvolvimento, execute `uv sync --python 3.11 --extra dev`.
 
 ```bash
-uv sync --python 3.11 --extra dev
+uv sync --python 3.11 --extra dev --frozen --no-build --no-install-project
 npm ci --prefix qa --ignore-scripts
-npx --prefix qa playwright install --with-deps chromium
+qa/node_modules/.bin/playwright install --with-deps chromium
 CI=true npm test --prefix qa
 npm run resumo --prefix qa
 ```
