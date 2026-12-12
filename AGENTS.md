@@ -62,6 +62,10 @@ uv run pytest -q                          # caminho normal
   - Testes de gancho/isolamento usam o padrão existente: monkeypatch de
     operações de daemon (`shutil.which` para docker etc.), não de mocks que
     escondem o caminho real.
+  - Estado da app Web (`server.app.state`): use a fixture `app_state_patcher`
+    (`tests/conftest.py`), nunca `monkeypatch.setattr/delattr`. O `State` do
+    Starlette guarda os valores em `_state`, e a partir do pytest 9.2 o desfazer
+    do monkeypatch apaga em vez de restaurar.
 - Testes de integração opcionais exigem env: `KAIROS_EXTERNAL_SANDBOX_TEST=1`,
   `KAIROS_RUNTIME_SANDBOX_TEST=1` (sandbox interna), `KAIROS_RUNTIME_LIVE=1`.
 
