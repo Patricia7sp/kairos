@@ -65,6 +65,92 @@ class FakeRouter:
         self.decisions.append((approval_id, session_id, decision))
 
 
+class ApprovalRouter(FakeRouter):
+    """Router com a mesma semântica de aprovação do ``InteractionService``.
+
+    O turno emite ``tool_approval_request`` e fica bloqueado no Future até a
+    decisão; ``decide_tool_approval`` só resolve a aprovação pendente da mesma
+    conversa e recusa a desconhecida — o turno, então, segura o lock do chat
+    enquanto espera, como no serviço real.
+    """
+
+    def __init__(self, approval_id: str = "ap1") -> None:
+        super().__init__()
+        self.approval_id = approval_id
+        self.pending: dict[str, tuple[str, asyncio.Future[str]]] = {}
+        self.requested = asyncio.Event()
+        self.outcomes: list[str] = []
+
+    async def stream(self, envelope: Any) -> Any:
+        self.envelopes.append(envelope)
+        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        self.pending[self.approval_id] = (envelope.conversation_id, future)
+        try:
+            yield FakeEvent(
+                "tool_approval_request",
+                tool_approval_id=self.approval_id,
+                tool_call=FakeCall(name="bash", arguments="rm -rf /tmp/x"),
+            )
+            self.requested.set()
+            decision = await asyncio.wait_for(future, timeout=5)
+        finally:
+            self.pending.pop(self.approval_id, None)
+        self.outcomes.append(decision)
+        yield FakeEvent("delta", text=f"decisão: {decision}")
+        yield FakeEvent("turn_end")
+
+    def decide_tool_approval(self, *, approval_id: str, session_id: str, decision: str) -> None:
+        self.decisions.append((approval_id, session_id, decision))
+        pending = self.pending.get(approval_id)
+        if pending is None:
+            raise RuntimeError("aprovação não encontrada ou já expirada")
+        expected, future = pending
+        if expected != session_id:
+            raise RuntimeError("aprovação pertence a outra conversa")
+        future.set_result(decision)
+
+
+GROUP = -1001234567890
+OTHER_USER = 444555666
+
+
+def _callback(update_id: int, data: str, user_id: int | None, *, chat_id: int = GROUP):
+    return TelegramUpdate(
+        update_id=update_id,
+        callback_data=data,
+        callback_query_id=f"cq{update_id}",
+        callback_chat_id=chat_id,
+        chat_id=chat_id,
+        user_id=user_id,
+    )
+
+
+async def _abre_pedido(
+    inbound: TelegramInbound,
+    router: ApprovalRouter,
+    *,
+    user_id: int,
+    chat_id: int = GROUP,
+    user_name: str = "Ana",
+) -> asyncio.Task:
+    """Inicia o turno de ``user_id`` e espera o teclado de aprovação sair."""
+    turno = asyncio.create_task(
+        inbound._dispatch(
+            TelegramUpdate(
+                update_id=1,
+                message_id=1,
+                chat_id=chat_id,
+                chat_type="supergroup",
+                user_id=user_id,
+                user_name=user_name,
+                text="limpe",
+            )
+        )
+    )
+    await asyncio.wait_for(router.requested.wait(), 5)
+    return turno
+
+
 def make_handler(log: list[tuple[str, str, dict]] | None = None, *, extra: None = None):
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content or b"{}")
@@ -135,6 +221,32 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(u.callback_data, "ka:ap1:allow")
         self.assertEqual(u.callback_chat_id, CHAT)
         self.assertEqual(u.chat_id, CHAT)
+
+    def test_callback_em_grupo_identifica_quem_clicou_nao_o_chat(self):
+        raw = {
+            "update_id": 9,
+            "callback_query": {
+                "id": "cq9",
+                "from": {"id": OTHER_USER, "first_name": "Bia"},
+                "data": "ka:ap1:allow",
+                "message": {
+                    "message_id": 3,
+                    "chat": {"id": GROUP, "type": "supergroup"},
+                    "from": {"id": 42, "is_bot": True},
+                },
+            },
+        }
+        u = _parse_update(raw)
+        assert u is not None
+        self.assertEqual(u.user_id, OTHER_USER)
+        self.assertEqual(u.callback_chat_id, GROUP)
+
+    def test_mensagem_guarda_o_nome_visivel_do_remetente(self):
+        raw = message_update(7, "oi")
+        raw["message"]["from"]["first_name"] = "Ana"
+        u = _parse_update(raw)
+        assert u is not None
+        self.assertEqual(u.user_name, "Ana")
 
     def test_update_irrelevante_ignorado(self):
         self.assertIsNone(_parse_update({"update_id": 9}))
@@ -360,30 +472,22 @@ class InboundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([b["callback_data"] for b in dados], ["ka:ap1:allow", "ka:ap1:deny"])
 
     async def test_callback_allow_decide_e_responde(self):
-        inbound, fake = self._make()
-        await inbound._dispatch(
-            TelegramUpdate(
-                update_id=16,
-                callback_data="ka:ap1:allow",
-                callback_query_id="cq1",
-                callback_chat_id=CHAT,
-                user_id=AUTH_USER,
-            )
-        )
-        self.assertEqual(fake.decisions, [("ap1", f"telegram:{CHAT}", "allow")])
+        router = ApprovalRouter()
+        inbound, _ = self._make(router)
+        turno = await _abre_pedido(inbound, router, user_id=AUTH_USER, chat_id=CHAT)
+        await inbound._dispatch(_callback(16, "ka:ap1:allow", AUTH_USER, chat_id=CHAT))
+        await asyncio.wait_for(turno, 5)
+        self.assertEqual(router.decisions, [("ap1", f"telegram:{CHAT}", "allow")])
+        self.assertEqual(router.outcomes, ["allow"])
 
     async def test_callback_deny_decide_e_responde(self):
-        inbound, fake = self._make()
-        await inbound._dispatch(
-            TelegramUpdate(
-                update_id=17,
-                callback_data="ka:ap1:deny",
-                callback_query_id="cq2",
-                callback_chat_id=CHAT,
-                user_id=AUTH_USER,
-            )
-        )
-        self.assertEqual(fake.decisions, [("ap1", f"telegram:{CHAT}", "deny")])
+        router = ApprovalRouter()
+        inbound, _ = self._make(router)
+        turno = await _abre_pedido(inbound, router, user_id=AUTH_USER, chat_id=CHAT)
+        await inbound._dispatch(_callback(17, "ka:ap1:deny", AUTH_USER, chat_id=CHAT))
+        await asyncio.wait_for(turno, 5)
+        self.assertEqual(router.decisions, [("ap1", f"telegram:{CHAT}", "deny")])
+        self.assertEqual(router.outcomes, ["deny"])
 
     async def test_callback_de_remetente_fora_da_allowlist_nao_decide(self):
         # Em grupo, qualquer membro vê o teclado inline do pedido feito por um
@@ -446,6 +550,174 @@ class InboundTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.assertEqual(fake.decisions, [])
+
+    # --- vínculo da aprovação ao usuário que fez o pedido ---
+
+    def _logged(self) -> tuple[TelegramChannel, list[tuple[str, str, dict]]]:
+        log: list[tuple[str, str, dict]] = []
+        chan = TelegramChannel(
+            FAKE_ACCOUNT, client=httpx.AsyncClient(transport=httpx.MockTransport(make_handler(log)))
+        )
+        return chan, log
+
+    @staticmethod
+    def _respostas(log: list[tuple[str, str, dict]], cq: str) -> list[str]:
+        return [
+            p.get("text", "")
+            for _, path, p in log
+            if path.endswith("/answerCallbackQuery") and p.get("callback_query_id") == cq
+        ]
+
+    async def test_grupo_quem_pediu_aprova_e_decide(self):
+        router = ApprovalRouter()
+        chan, log = self._logged()
+        inbound, _ = self._make(router, chan, allowed=(AUTH_USER, OTHER_USER))
+        turno = await _abre_pedido(inbound, router, user_id=AUTH_USER)
+        await inbound._dispatch(_callback(30, "ka:ap1:allow", AUTH_USER))
+        await asyncio.wait_for(turno, 5)
+        self.assertEqual(router.decisions, [("ap1", f"telegram:{GROUP}", "allow")])
+        self.assertEqual(router.outcomes, ["allow"])
+        self.assertEqual(self._respostas(log, "cq30"), ["Aprovado"])
+
+    async def test_grupo_outro_autorizado_nao_decide_e_quem_pediu_ainda_pode(self):
+        router = ApprovalRouter()
+        chan, log = self._logged()
+        inbound, _ = self._make(router, chan, allowed=(AUTH_USER, OTHER_USER))
+        turno = await _abre_pedido(inbound, router, user_id=AUTH_USER)
+        for update_id, decision in ((31, "allow"), (32, "deny")):
+            await inbound._dispatch(_callback(update_id, f"ka:ap1:{decision}", OTHER_USER))
+        self.assertEqual(router.decisions, [])
+        self.assertFalse(turno.done())
+        for cq in ("cq31", "cq32"):
+            self.assertEqual(self._respostas(log, cq), ["Somente quem fez o pedido pode decidir."])
+        await inbound._dispatch(_callback(33, "ka:ap1:deny", AUTH_USER))
+        await asyncio.wait_for(turno, 5)
+        self.assertEqual(router.decisions, [("ap1", f"telegram:{GROUP}", "deny")])
+        self.assertEqual(router.outcomes, ["deny"])
+
+    async def test_aviso_de_aprovacao_diz_quem_pode_decidir(self):
+        router = ApprovalRouter()
+        chan, log = self._logged()
+        inbound, _ = self._make(router, chan, allowed=(AUTH_USER, OTHER_USER))
+        turno = await _abre_pedido(inbound, router, user_id=AUTH_USER, user_name="Ana")
+        avisos = [
+            p for _, path, p in log if path.endswith("/sendMessage") and p.get("reply_markup")
+        ]
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("Somente Ana pode decidir", avisos[0]["text"])
+        await inbound._dispatch(_callback(34, "ka:ap1:deny", AUTH_USER))
+        await asyncio.wait_for(turno, 5)
+
+    async def test_aprovacao_desconhecida_recusa_sem_decidir(self):
+        router = ApprovalRouter()
+        chan, log = self._logged()
+        inbound, _ = self._make(router, chan, allowed=(AUTH_USER, OTHER_USER))
+        await inbound._dispatch(_callback(35, "ka:inexistente:allow", AUTH_USER))
+        self.assertEqual(router.decisions, [])
+        self.assertEqual(self._respostas(log, "cq35"), ["Aprovação expirada ou desconhecida."])
+
+    async def test_processo_reiniciado_nao_conhece_o_vinculo_e_recusa(self):
+        router = ApprovalRouter()
+        chan, log = self._logged()
+        antes, _ = self._make(router, chan, allowed=(AUTH_USER, OTHER_USER))
+        turno = await _abre_pedido(antes, router, user_id=AUTH_USER)
+        depois = TelegramInbound(self.home, router, token=FAKE_ACCOUNT, channel=chan)
+        await depois._dispatch(_callback(36, "ka:ap1:allow", AUTH_USER))
+        self.assertEqual(router.decisions, [])
+        self.assertFalse(turno.done())
+        self.assertEqual(self._respostas(log, "cq36"), ["Aprovação expirada ou desconhecida."])
+        await antes._dispatch(_callback(37, "ka:ap1:deny", AUTH_USER))
+        await asyncio.wait_for(turno, 5)
+
+    async def test_botao_de_outro_chat_nao_decide(self):
+        router = ApprovalRouter()
+        chan, log = self._logged()
+        inbound, _ = self._make(router, chan, allowed=(AUTH_USER, OTHER_USER))
+        turno = await _abre_pedido(inbound, router, user_id=AUTH_USER)
+        await inbound._dispatch(_callback(38, "ka:ap1:allow", AUTH_USER, chat_id=CHAT))
+        self.assertEqual(router.decisions, [])
+        self.assertEqual(self._respostas(log, "cq38"), ["Aprovação expirada ou desconhecida."])
+        await inbound._dispatch(_callback(39, "ka:ap1:deny", AUTH_USER))
+        await asyncio.wait_for(turno, 5)
+
+    async def test_apos_decidir_o_vinculo_some_e_segundo_clique_nao_decide(self):
+        router = ApprovalRouter()
+        chan, log = self._logged()
+        inbound, _ = self._make(router, chan, allowed=(AUTH_USER, OTHER_USER))
+        turno = await _abre_pedido(inbound, router, user_id=AUTH_USER)
+        await inbound._dispatch(_callback(40, "ka:ap1:allow", AUTH_USER))
+        await inbound._dispatch(_callback(41, "ka:ap1:deny", AUTH_USER))
+        await asyncio.wait_for(turno, 5)
+        self.assertEqual(router.decisions, [("ap1", f"telegram:{GROUP}", "allow")])
+        self.assertEqual(self._respostas(log, "cq41"), ["Aprovação expirada ou desconhecida."])
+
+    async def test_fim_do_turno_remove_o_vinculo(self):
+        # Pedido que expira no serviço (o turno termina sem decisão pelo botão):
+        # o clique tardio é recusado aqui mesmo, sem chegar ao router.
+        fake = FakeRouter(
+            events=[
+                FakeEvent(
+                    "tool_approval_request",
+                    tool_approval_id="ap9",
+                    tool_call=FakeCall(name="bash", arguments="x"),
+                )
+            ]
+        )
+        chan, log = self._logged()
+        inbound, _ = self._make(fake, chan)
+        await inbound._dispatch(
+            TelegramUpdate(update_id=42, message_id=1, chat_id=CHAT, user_id=AUTH_USER, text="x")
+        )
+        await inbound._dispatch(_callback(43, "ka:ap9:allow", AUTH_USER, chat_id=CHAT))
+        self.assertEqual(fake.decisions, [])
+        self.assertEqual(self._respostas(log, "cq43"), ["Aprovação expirada ou desconhecida."])
+
+    async def test_webhook_aplica_o_mesmo_vinculo(self):
+        router = ApprovalRouter()
+        chan, log = self._logged()
+
+        def callback_raw(update_id: int, data: str, user_id: int) -> bytes:
+            return json.dumps(
+                {
+                    "update_id": update_id,
+                    "callback_query": {
+                        "id": f"cq{update_id}",
+                        "from": {"id": user_id, "first_name": "X"},
+                        "data": data,
+                        "message": {"message_id": 5, "chat": {"id": GROUP, "type": "supergroup"}},
+                    },
+                }
+            ).encode()
+
+        async def espera_resposta(cq: str) -> None:
+            for _ in range(500):
+                if self._respostas(log, cq):
+                    return
+                await asyncio.sleep(0.01)
+            self.fail(f"sem answerCallbackQuery para {cq}")
+
+        with patch("kairos_gateway.inbound.platform_secret", side_effect=webhook_secret_stub):
+            inbound, _ = self._make(router, chan, mode="webhook", allowed=(AUTH_USER, OTHER_USER))
+        pedido = {
+            "update_id": 60,
+            "message": {
+                "message_id": 600,
+                "chat": {"id": GROUP, "type": "supergroup"},
+                "from": {"id": AUTH_USER, "first_name": "Ana"},
+                "text": "limpe",
+            },
+        }
+        await inbound.accept_webhook(json.dumps(pedido).encode(), WEBHOOK_TOKEN)
+        await asyncio.wait_for(router.requested.wait(), 5)
+        await inbound.accept_webhook(callback_raw(61, "ka:ap1:allow", OTHER_USER), WEBHOOK_TOKEN)
+        await espera_resposta("cq61")
+        self.assertEqual(router.decisions, [])
+        self.assertEqual(self._respostas(log, "cq61"), ["Somente quem fez o pedido pode decidir."])
+        await inbound.accept_webhook(callback_raw(62, "ka:ap1:allow", AUTH_USER), WEBHOOK_TOKEN)
+        await espera_resposta("cq62")
+        await asyncio.wait_for(asyncio.gather(*list(inbound._tasks)), 5)
+        self.assertEqual(router.decisions, [("ap1", f"telegram:{GROUP}", "allow")])
+        self.assertEqual(router.outcomes, ["allow"])
 
     async def test_slash_start_envia_ajuda_sem_turno(self):
         log: list[tuple[str, str, dict]] = []

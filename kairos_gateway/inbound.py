@@ -101,6 +101,7 @@ class TelegramUpdate:
     chat_id: int | None = None
     chat_type: str = ""
     user_id: int | None = None
+    user_name: str = ""
     text: str | None = None
     callback_data: str | None = None
     callback_query_id: str | None = None
@@ -116,6 +117,8 @@ def _parse_update(raw: dict[str, Any]) -> TelegramUpdate | None:
     cbq = raw.get("callback_query")
     if isinstance(cbq, dict):
         cb_msg = cbq.get("message")
+        # Quem clicou é ``callback_query.from`` — nunca o chat nem o autor da
+        # mensagem do teclado (o bot): em grupo, o chat é de todos.
         cb_from = cbq.get("from")
         cb_chat = {}
         if isinstance(cb_msg, dict):
@@ -131,6 +134,7 @@ def _parse_update(raw: dict[str, Any]) -> TelegramUpdate | None:
             callback_chat_id=cb_chat.get("id"),
             chat_id=cb_chat.get("id"),
             user_id=cb_from.get("id"),
+            user_name=_visible_name(cb_from),
         )
 
     msg = raw.get("message")
@@ -148,8 +152,18 @@ def _parse_update(raw: dict[str, Any]) -> TelegramUpdate | None:
         chat_id=chat.get("id"),
         chat_type=chat.get("type", ""),
         user_id=from_user.get("id"),
+        user_name=_visible_name(from_user),
         text=msg.get("text"),
     )
+
+
+def _visible_name(user: dict[str, Any]) -> str:
+    """Nome que o próprio Telegram já exibe no chat (nunca o ID numérico)."""
+    for key in ("first_name", "username"):
+        value = user.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:64]
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +324,11 @@ class TelegramInbound:
         self._state = _InboundState.load(self.home)
         self._chat_locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
+        # approval_id → (conversa, user_id de quem fez o pedido). Só em memória,
+        # com o ciclo de vida do Future no serviço: nasce quando o teclado sai,
+        # morre na decisão pelo botão ou no fim do turno (decidido, expirado ou
+        # cancelado). Processo novo não herda vínculo — o botão é recusado.
+        self._approval_owners: dict[str, tuple[str, int]] = {}
 
     @property
     def inbound_enabled(self) -> bool:
@@ -440,24 +459,23 @@ class TelegramInbound:
         user_id = update.user_id
         if chat_id is None:
             return
+        authorized = self._inbound_enabled and user_id in self._allowed
+        if update.callback_data and update.callback_data.startswith(_PREFIX):
+            # O botão fica FORA do lock do chat: o turno que pediu a aprovação
+            # segura esse lock enquanto espera a decisão, e o clique que esperasse
+            # por ele só chegaria depois do timeout (recusa).
+            # O teclado inline fica visível a todos no chat (grupos): o botão
+            # passa pela mesma allowlist que a mensagem, antes de decidir.
+            if not authorized:
+                if self._inbound_enabled:
+                    _record_inbound_denial(self.home, "inbound.sender_denied", "sender_not_allowed")
+                if update.callback_query_id is not None:
+                    await self._channel.answer_callback(update.callback_query_id, "Não autorizado.")
+                return
+            await self._handle_callback(update)
+            return
         lock = self._chat_locks.setdefault(str(chat_id), asyncio.Lock())
         async with lock:
-            authorized = self._inbound_enabled and user_id in self._allowed
-            if update.callback_data and update.callback_data.startswith(_PREFIX):
-                # O teclado inline fica visível a todos no chat (grupos): o botão
-                # passa pela mesma allowlist que a mensagem, antes de decidir.
-                if not authorized:
-                    if self._inbound_enabled:
-                        _record_inbound_denial(
-                            self.home, "inbound.sender_denied", "sender_not_allowed"
-                        )
-                    if update.callback_query_id is not None:
-                        await self._channel.answer_callback(
-                            update.callback_query_id, "Não autorizado."
-                        )
-                    return
-                await self._handle_callback(update)
-                return
             if not authorized:
                 if self._inbound_enabled:
                     _record_inbound_denial(self.home, "inbound.sender_denied", "sender_not_allowed")
@@ -494,7 +512,9 @@ class TelegramInbound:
         typing_task = asyncio.create_task(self._typing_loop(chat_id, stop_typing))
         try:
             envelope = self._build_envelope(conversation_id, update.text or "", update.update_id)
-            text, error = await self._stream_turn(envelope, chat_id, conversation_id)
+            text, error = await self._stream_turn(
+                envelope, chat_id, conversation_id, requester=update
+            )
         finally:
             stop_typing.set()
             await complete_cleanup(
@@ -539,9 +559,15 @@ class TelegramInbound:
         return value if isinstance(value, str) else None
 
     async def _stream_turn(
-        self, envelope: Any, chat_id: int, conversation_id: str
+        self,
+        envelope: Any,
+        chat_id: int,
+        conversation_id: str,
+        *,
+        requester: TelegramUpdate,
     ) -> tuple[str | None, str | None]:
         accumulated: list[str] = []
+        opened: list[str] = []
         try:
             async for event in self._router.stream(envelope):
                 kind = self._event_kind(event)
@@ -550,25 +576,42 @@ class TelegramInbound:
                 elif kind == "turn_end":
                     break
                 elif kind == "tool_approval_request":
-                    await self._handle_approval_event(chat_id, conversation_id, event)
+                    approval_id = await self._handle_approval_event(
+                        chat_id, conversation_id, event, requester
+                    )
+                    if approval_id is not None:
+                        opened.append(approval_id)
                 elif kind == "turn_error":
                     return None, getattr(event, "error", "falha desconhecida")
         except asyncio.CancelledError:
             raise
         except BaseException as exc:  # noqa: BLE001
             return None, f"falha ao executar: {exc}"
+        finally:
+            # O Future do serviço não sobrevive ao turno; o vínculo também não.
+            for approval_id in opened:
+                self._approval_owners.pop(approval_id, None)
         text = "".join(accumulated).strip()
         return (text or None), None
 
-    async def _handle_approval_event(self, chat_id: int, conversation_id: str, event: Any) -> None:
+    async def _handle_approval_event(
+        self, chat_id: int, conversation_id: str, event: Any, requester: TelegramUpdate
+    ) -> str | None:
         approval_id = getattr(event, "tool_approval_id", None)
         tool_call = getattr(event, "tool_call", None)
-        if not approval_id or tool_call is None:
-            return
+        if not approval_id or tool_call is None or requester.user_id is None:
+            return None
+        # Registra antes de mostrar o teclado: o clique pode chegar antes do
+        # retorno do sendMessage.
+        self._approval_owners[approval_id] = (conversation_id, requester.user_id)
         tool_name = getattr(tool_call, "name", "?")
         args = getattr(tool_call, "arguments", "")
         preview = args[:200] if isinstance(args, str) else ""
-        text = f"Aprovacao necessaria\nFerramenta: {tool_name}\nArgumentos: {preview}"
+        who = requester.user_name or "quem fez o pedido"
+        text = (
+            f"Aprovacao necessaria\nFerramenta: {tool_name}\nArgumentos: {preview}\n"
+            f"Somente {who} pode decidir."
+        )
         markup = {
             "inline_keyboard": [
                 [
@@ -578,6 +621,7 @@ class TelegramInbound:
             ]
         }
         await self._channel.send_text(chat_id, text, reply_markup=markup)
+        return approval_id
 
     async def _handle_callback(self, update: TelegramUpdate) -> None:
         data = update.callback_data or ""
@@ -588,6 +632,21 @@ class TelegramInbound:
         if decision not in {"allow", "deny"}:
             return
         conversation_id = f"telegram:{update.callback_chat_id}"
+        # Fail closed: sem vínculo conhecido (reinício, outro chat, já decidida,
+        # expirada) o botão não decide nada.
+        owner = self._approval_owners.get(approval_id)
+        if owner is None or owner[0] != conversation_id:
+            await self._channel.answer_callback(
+                update.callback_query_id, "Aprovação expirada ou desconhecida."
+            )
+            return
+        if owner[1] != update.user_id:
+            await self._channel.answer_callback(
+                update.callback_query_id, "Somente quem fez o pedido pode decidir."
+            )
+            return
+        # Consome o vínculo antes de decidir: um segundo clique não decide de novo.
+        del self._approval_owners[approval_id]
         try:
             self._router.decide_tool_approval(
                 approval_id=approval_id,
