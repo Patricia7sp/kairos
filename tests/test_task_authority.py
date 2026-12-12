@@ -870,8 +870,6 @@ def test_previous_authority_version_keeps_serving_but_refuses_delegation(authori
     authority.migrate()
     assert _user_version(authority) == 3
     assert _capture(authority, selectors, _issue(authority, selectors, ancestor)).fingerprint
-    with pytest.raises(AuthorityDenied):
-        authority.migrate()
 
 
 def test_collector_environment_keeps_temporary_directory_and_drops_secrets():
@@ -910,3 +908,39 @@ def test_unmigrated_authority_refuses_delegation_before_recording(delegation, tm
     assert delegation.authority.delegation_available()
     task = delegation.delegate(key)
     assert task.audit_run_id
+
+
+def test_migrate_is_a_no_op_on_the_current_version(authority_setup):
+    authority, selectors, _state, ancestor = authority_setup
+    delegated = _issue(authority, selectors, ancestor)
+    authority.migrate()
+    authority.migrate()
+    assert _user_version(authority) == 3
+    assert _capture(authority, selectors, delegated).fingerprint
+
+
+def test_migrate_adopts_a_leftover_table_with_the_expected_format(authority_setup):
+    from kairos_tools.audit_store import DELEGATION_SCHEMA
+
+    authority, selectors, _state, ancestor = authority_setup
+    _downgrade_to_v2(authority, keep_table=False)
+    table = DELEGATION_SCHEMA.split(";", maxsplit=1)[0].replace(
+        "CREATE TABLE", "CREATE TABLE IF NOT EXISTS"
+    )
+    with _authority_file(authority) as db, db:
+        db.execute(table)
+    authority.migrate()
+    assert _user_version(authority) == 3
+    assert _capture(authority, selectors, _issue(authority, selectors, ancestor)).fingerprint
+
+
+def test_migrate_refuses_a_leftover_table_with_another_format(authority_setup):
+    from kairos_tools.audit_store import AuthorityMigrationRefused
+
+    authority, _selectors, _state, _ancestor = authority_setup
+    _downgrade_to_v2(authority, keep_table=False)
+    with _authority_file(authority) as db, db:
+        db.execute("CREATE TABLE delegated_grants (id TEXT PRIMARY KEY, task_id TEXT)")
+    with pytest.raises(AuthorityMigrationRefused, match="delegated_grants"):
+        authority.migrate()
+    assert _user_version(authority) == 2

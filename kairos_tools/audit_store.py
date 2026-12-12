@@ -103,6 +103,10 @@ class AuthorityDenied(PermissionError):
         super().__init__("Auditoria não autorizada.")
 
 
+class AuthorityMigrationRefused(RuntimeError):
+    """A migração offline encontrou um estado que não sabe adotar com segurança."""
+
+
 class AuthorityNotMigrated(AuthorityDenied):
     """A autoridade ainda não está na versão que guarda grants delegados."""
 
@@ -176,6 +180,28 @@ class Clock:
 def _schema(conn, ddl):
     for statement in ddl.strip().rstrip(";").split(";"):
         conn.execute(statement)
+
+
+def _table_shape(conn, table="delegated_grants"):
+    """Colunas e índices únicos de uma tabela; ``None`` se ela não existe."""
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (table,)
+    ).fetchone()
+    if exists is None:
+        return None
+    columns = tuple(tuple(row)[1:] for row in conn.execute(f"PRAGMA table_info({table})"))
+    unique = sorted(
+        tuple(info[2] for info in conn.execute(f"PRAGMA index_info({index[1]})"))
+        for index in conn.execute(f"PRAGMA index_list({table})")
+        if index[2]
+    )
+    return columns, tuple(unique)
+
+
+def _expected_delegation_shape():
+    with closing(sqlite3.connect(":memory:")) as scratch:
+        scratch.execute(DELEGATION_SCHEMA.split(";", maxsplit=1)[0])
+        return _table_shape(scratch)
 
 
 def _flock_within(fd, timeout: float) -> None:
@@ -313,7 +339,7 @@ class AuthorityStore:
                     _schema(conn, DELEGATION_SCHEMA)
                     conn.execute("INSERT INTO binding VALUES(?,?,?,?)", binding)
                 version = conn.execute("PRAGMA user_version").fetchone()[0]
-                require(version in ((1, 2) if migrate else _SERVING_VERSIONS))
+                require(version in ((1, 2, SCHEMA_VERSION) if migrate else _SERVING_VERSIONS))
                 if not restore:
                     require(
                         [tuple(r) for r in conn.execute("SELECT * FROM binding LIMIT 2")]
@@ -373,9 +399,21 @@ class AuthorityStore:
         v2 → v3: tabela dos grants delegados por tarefa.
         """
         with self._connection(write=True, migrate=True) as (conn, _):
-            if conn.execute("PRAGMA user_version").fetchone()[0] == 1:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == SCHEMA_VERSION:
+                return
+            if version == 1:
                 _schema(conn, EXCEPTION_SCHEMA)
-            _schema(conn, DELEGATION_SCHEMA)
+            if _table_shape(conn) is None:
+                _schema(conn, DELEGATION_SCHEMA)
+                return
+            # Tabela avulsa criada sob demanda antes do esquema versionado.
+            if _table_shape(conn) != _expected_delegation_shape():
+                raise AuthorityMigrationRefused(
+                    "delegated_grants existente com formato divergente; "
+                    "preserve a base e trate a tabela offline antes de migrar"
+                )
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def reset_after_restore(self):
         """Operação local offline antes de servir um backup instalado em novo inode."""
