@@ -4,10 +4,11 @@ leitura de resultados antigos, ordinal estável e mutações sobreviventes."""
 import pytest
 import test_cron_security_monitor as base
 from test_audit_service import PRINCIPAL
-from test_cron_security_hardening import SECURITY_MONITOR
+from test_cron_security_hardening import SECURITY_MONITOR, _result
 from test_cron_security_monitor import (
     NOW,
     create_job,
+    run_with,
 )
 
 from kairos_cron.jobs import JobStore
@@ -16,8 +17,10 @@ from kairos_cron.security_monitor import (
     AuditBackend,
     activate_security_audit_job,
     collect_audit,
+    evaluate_audit_change,
     occurrence_key,
 )
+from kairos_security import audit_process
 from kairos_security.events import load_security_events
 from kairos_security.service import AuditRunFailed
 
@@ -33,6 +36,30 @@ def activated(audit):
 
 def codes(audit):
     return [(e["code"], e["reason"]) for e in load_security_events(audit.home).events]
+
+
+# -- 4. leitura de resultados antigos pelo monitor ---------------------------
+
+
+def test_monitor_le_resultado_antigo_de_outra_versao_de_politica():
+    old = run_with([("a", "high")], refs=False)
+    old.result["policy_version"] = 1
+    summary = evaluate_audit_change(None, old).summary
+    assert summary.failure is None and summary.policy_version == 1
+
+
+def test_monitor_recusa_resultado_fora_do_contrato():
+    broken = run_with([("a", "high")], refs=False)
+    broken.result["checks"][0]["id"] = "check_inventado"
+    assert evaluate_audit_change(None, broken).failure == "invalid_result"
+
+
+def test_validador_do_pai_continua_estrito_para_resultado_novo():
+    current = _result([])
+    current["policy_version"] = 1
+    with pytest.raises(audit_process.AuditProcessFailed):
+        audit_process.validate_audit_result(current)
+    audit_process.validate_audit_result(current, legacy=True)
 
 
 # -- 6. mutações sobreviventes --------------------------------------------

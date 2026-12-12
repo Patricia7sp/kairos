@@ -160,8 +160,9 @@ def _bump_policy(run, version):
 
 
 def test_base_de_politica_trocada_alerta_e_nao_resolve():
-    base = evaluate_audit_change(None, run_with([("a", "high")])).summary
-    change = evaluate_audit_change(base, _bump_policy(run_with([]), 3))
+    # Execução persistida sob a política anterior; a atual usa a vigente.
+    base = evaluate_audit_change(None, _bump_policy(run_with([("a", "high")]), 1)).summary
+    change = evaluate_audit_change(base, run_with([]))
     assert change.alert and "policy_changed" in change.reasons
     assert change.resolved == {} and change.summary.counts == (("high", 1),)
 

@@ -329,9 +329,17 @@ def _from_run(run) -> AuditSummary | AuditFailure:
     result = run.result
     if result is None:
         return AuditFailure(run.error_code or f"audit_{run.execution_state}")
+    from kairos_security.audit_process import AuditProcessFailed, validate_audit_result
+
+    try:
+        # Leitura de resultado persistido: aceita execuções antigas (sem
+        # ``findings``, versões anteriores) e recusa o que está fora do contrato.
+        validate_audit_result(result, legacy=True)
+    except (AuditProcessFailed, KeyError, TypeError):
+        return AuditFailure("invalid_result")
     # Execuções anteriores à identificação por achado não têm ``findings``;
     # ``None`` = acima do teto. Nos dois casos, comparação por contagem.
-    refs = result.get("findings") if isinstance(result, dict) else None
+    refs = result.get("findings")
     try:
         identified = None
         if refs is not None and len(refs) == sum(result["counts"].values()):

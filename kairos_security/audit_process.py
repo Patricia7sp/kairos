@@ -97,18 +97,23 @@ def _is_count(value) -> bool:
 def validate_audit_result(result, *, legacy: bool = False) -> dict:
     """Contrato do resultado sanitizado; ``AuditProcessFailed("invalid_result")``.
 
-    ``legacy=True`` é para **ler** resultados persistidos antes da
-    identificação por achado: aceita a ausência de ``findings`` (o consumidor
-    compara por contagem). Resultado novo do coletor sempre traz o campo.
+    ``legacy=True`` é para **ler** resultados persistidos: aceita a ausência
+    de ``findings`` (o consumidor compara por contagem) e versões anteriores
+    de perfil, política e detector (o consumidor compara a base). Resultado
+    novo do coletor é validado estrito: campo presente e versões vigentes.
     """
     keys = set(result) if type(result) is dict else None
     if keys != _RESULT_KEYS and not (legacy and keys == _RESULT_KEYS - {"findings"}):
         raise _invalid()
+
+    def version_ok(value, current):
+        if value == current and type(value) is type(current):
+            return True
+        return legacy and type(current) is int and type(value) is int and 0 < value <= current
+
     if (
-        type(result["profile_version"]) is not int
-        or result["profile_version"] != PROFILE_VERSION
-        or type(result["policy_version"]) is not int
-        or result["policy_version"] != AUDIT_POLICY_VERSION
+        not version_ok(result["profile_version"], PROFILE_VERSION)
+        or not version_ok(result["policy_version"], AUDIT_POLICY_VERSION)
         or type(result["threshold"]) is not str
         or result["threshold"] not in {s.value for s in Severity}
         or type(result["coverage_complete"]) is not bool
@@ -131,7 +136,7 @@ def validate_audit_result(result, *, legacy: bool = False) -> dict:
             type(check["error"]) is not str or check["error"] not in {e.value for e in CheckError}
         ):
             raise _invalid()
-        if check["detector_version"] != scanner.DETECTOR_VERSIONS.get(cid):
+        if not version_ok(check["detector_version"], scanner.DETECTOR_VERSIONS.get(cid)):
             raise _invalid()
     counts = result["counts"]
     if (
