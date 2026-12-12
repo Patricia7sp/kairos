@@ -48,6 +48,7 @@ um segmento por dia UTC). O diário operacional acima não muda.
 
 ```bash
 kairos security-events status               # uso do teto e degradação acumulada
+kairos security-events status --reset-degradation   # zera o acumulado (registrado)
 kairos security-events list --project meu-projeto --limit 20
 kairos security-events timeline --project meu-projeto --since 2026-12-01T00:00:00Z
 kairos security-events investigate --hours 24
@@ -80,9 +81,11 @@ abre um contexto de segurança; sem ele a negação continua valendo e a emissã
 aparece como `unbound` na degradação. Dentro de uma chamada de ferramenta, as
 recusas do workspace viram um evento por motivo com `count`.
 
-Tráfego sem credencial não esgota o diário: suas negações usam no máximo 25%
+Tráfego sem credencial não esgota o diário: suas negações usam no máximo 20%
 do teto e 60 por minuto por tipo/alvo; o excedente é resumido em
-`security_journal.suppressed` com a contagem. `status` mostra o uso, o
+`security_journal.suppressed` com a contagem (até 5% do teto, no máximo um
+resumo por hora por tipo sob inundação contínua). Contagens ainda não
+resumidas se perdem se o processo cair. `status` mostra o uso, o
 orçamento anônimo e a degradação acumulada entre processos.
 
 Retenção (`config.yaml`):

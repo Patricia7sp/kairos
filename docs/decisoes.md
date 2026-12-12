@@ -2853,15 +2853,27 @@ Complementos da mesma entrega:
   `project_ref`. Um rótulo livre cabia uma frase de raciocínio inteira.
 - **Orçamento anônimo e agregação** (revisão independente). Negações
   disparáveis sem credencial (cookie, assinatura/token de canal, remetente,
-  ingresso do Chat protegido) vão para arquivos `.anon` e não passam de 25% do
-  teto; os demais eventos usam o teto inteiro, então ao menos 75% fica
-  reservado a eventos vinculados e operacionais. Além disso há cota de 60 por
-  minuto por tipo/motivo/alvo, medida pelo relógio do evento. O excedente vira
-  `suppressed` e é agregado em `security_journal.suppressed` com `count`, no
-  máximo um resumo por tipo/causa por minuto; contagem que não pôde ser gravada
-  continua pendente. Avisos de retenção e resumos têm folga fixa de 64 KiB
-  acima do teto, para que o diário cheio ainda consiga avisar antes de
-  descartar.
+  ingresso do Chat protegido) vão para arquivos `.anon` e não passam de 20% do
+  teto; os resumos de supressão usam o restante da fatia anônima (até 25%).
+  Os demais eventos usam o teto inteiro, então ao menos 75% fica reservado a
+  eventos vinculados. Além disso há cota de 60 por minuto por
+  tipo/motivo/alvo, medida pelo relógio do evento. O excedente vira
+  `suppressed` e é agregado em `security_journal.suppressed` com `count`: o
+  primeiro resumo sai logo, e sob supressão contínua no máximo um por hora
+  por tipo/causa. Resumo que não cabe fica pendente em memória.
+- **Folga só para retenção.** Apenas `retention.discard_scheduled`,
+  `retention.discarded` e os eventos de hold podem usar a folga fixa de
+  64 KiB acima do teto. Com o diário cheio sob inundação contínua, a retenção
+  ainda grava o aviso, descarta no prazo e os eventos vinculados voltam a ser
+  gravados (testado com relógio controlado).
+- **Limites conhecidos.** A contagem pendente de supressão vive na memória do
+  processo: há uma tentativa de gravá-la ao encerrar (`atexit`), mas um crash
+  ou um diário sem espaço na saída perdem essa contagem. A degradação gravada
+  em `degradation.json` acumula sem reset automático; `kairos security-events
+  status --reset-degradation` zera e registra `security_journal.degradation_reset`.
+  Linhas v1 gravadas antes da introdução de `count` (só em homes de
+  desenvolvimento desta branch) não são lidas: apague `logs/security` nesses
+  homes.
 - **Agregação por operação.** Recusas do workspace dentro de uma chamada de
   ferramenta (`registry.dispatch` abre `denial_batch`) viram um evento por
   motivo com `count`; uma busca que encontra 300 links não é rajada.
