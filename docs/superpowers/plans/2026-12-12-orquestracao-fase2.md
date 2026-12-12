@@ -122,8 +122,8 @@ Ordem sugerida: #153 → #152 → #155 → #159 → #158 → #160 → #151 (reav
    pública, geração OpenRouter com `data_collection: deny`, Slack.
 5. **Retomada automática (autorizada em 12/12):** automação
    `aut_26a54ac390016y92E6f6JN7Pwa` envia um prompt de retomada a esta sessão a
-   cada 2 h até 19/12/2026 12:00 UTC. Um disparo de teste
-   (`aut_26a54ac4a001BAGjDYT7SCmJX6`, 13:00 UTC) valida a entrega.
+   cada 2 h até 19/12/2026 12:00 UTC. **Entrega validada:** o disparo de teste
+   (`aut_26a54ac4a001BAGjDYT7SCmJX6`) chegou a esta sessão e foi registrado às 2026-12-12T13:00:47Z.
 
 ## Higiene do repositório (HYG) — executada em 12/12 com autorização da usuária
 
