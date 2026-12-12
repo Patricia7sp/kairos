@@ -60,7 +60,8 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E1.5 | AuditRun persistido e supervisionado | Codex | em execução | E4-D | testes `test_audit_{service,persistence,recovery,restore,limits}` |
 | E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus | em execução | — | `tests/test_security_{runtime,dependency}_profile.py`; sem rede |
 | E1.3-ext | Consulta externa de advisories | — | bloqueado | decisão da usuária sobre o serviço e o egress | — |
-| E1.6 | Eventos de segurança, retenção e investigação | Opus | em execução | — | `tests/test_security_{events,retention,investigation}.py` |
+| E1.6 | Eventos de segurança, retenção e investigação | Opus (`claude-agent/opus`) | em revisão (Fable); `feat/e16-eventos-seguranca` até `8b08899`; 61 testes novos; suíte só com as falhas de ambiente | — | `tests/test_security_{events,event_emitters,retention,investigation,events_cli}.py` |
+| E1.6-ctx | Abrir `security_context` por turno e passar `tool_call_id` no `InteractionService` (sem isso, as recusas de ferramenta e de workspace ficam `unbound`) | Opus | aguarda | merge de E1.6; `interaction_service.py` sem outro escritor | evento `tool.denied` gravado num turno real |
 | E1.6-int | Emissão na autenticação HTTP (`server.py`) | — | aguarda | merge de E2-L | evento em 401/403 real |
 | E1.7 | Monitor cron de auditorias | Opus | aguarda | E1.5 | `tests/test_cron_security_monitor.py` |
 | E4.2 | Autoridade pai/filho e grant delegado | Opus | aguarda | E4.1, E1.5 | AG-01..AG-09 parciais |
@@ -71,8 +72,11 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | UI-2 | Menu com `aria-expanded` preso em `app.js` (390 e 900 px) | Astra | aguarda | merge de E2-L | harness verde |
 | UI-3 | Tela Runtime consulta `/api/runtime/account` (503) com o runtime desabilitado | Astra ou Codex | aguarda | merge de E2-L (`views/runtime.js`, `runtime_api.py`) | `npm test --prefix qa` verde |
 | QA-CI | Incluir `npm test --prefix qa` no `scripts/ci.sh` e no CI | Orquestrador | aguarda | UI-3 corrigido (a suíte precisa nascer verde; vermelho permanente esconde regressão nova) | job verde no CI |
-| V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | em execução: `1fd2ce6` tem baseline (4 aprovados, 8 indisponíveis); faltam autovalidação via `run_scenario`, guarda de regressão e suíte válida | — | manifesto fixado, baseline executado, candidato defeituoso recusado |
+| V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | em revisão (Fable); `1fd2ce6`, `f07b4e3`, `d84e86e`; baseline com 4 aprovados e 8 indisponíveis | — | candidato defeituoso recusado via `run_scenario` |
 | ENV-1 | `uv run pytest` falhava na coleta (4 módulos importam `scripts`) | Orquestrador | PR #152 em rascunho | — | coleta de 4.720 testes; os 4 módulos com 39 aprovados |
+| ENV-2 | A suíte local falha em 5 testes e 3 erros também na `main` limpa: Codex 0.177.3 no PATH ≠ 0.154.0 fixado; fixtures v8/v10 exigem `scripts/prepare-skill-v*.sh`; `KeyError: runtime_client` | Orquestrador | pronto | — | documentar o preparo do ambiente local ou isolar o binário fixado |
+| SEC-1 | Callback de aprovação do Telegram ignorava allowlist e canal desabilitado (alta) | Orquestrador | PR #153 em rascunho | — | 3 testes RED→GREEN; 78 testes de Telegram e inbound |
+| SEC-2 | A aprovação no Telegram fica vinculada ao chat, não ao usuário que pediu | — | bloqueado | decisão de produto | — |
 | REV | Revisão independente de E1.3, E1.6, QA-1 e UI-1 | Fable | QA-1/UI-1 aprovadas com ressalvas; E1.3/E1.6 aguardam | entregas | parecer sem achados bloqueantes |
 | HYG | Triagem de 73 branches e de cerca de 30 worktrees antigas | Orquestrador | pronto | — | lista com destino de cada uma; nada é apagado sem confirmação |
 | E3 | Voz | — | fora da fase mínima | autorização própria | — |
