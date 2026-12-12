@@ -58,17 +58,17 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
 | E4.1 | TaskRecord tipo `runtime` | Codex | em execução | E4-D, E2-L | `plans/2026-12-10-tarefas-runtime-e41.md` |
 | E1.5 | AuditRun persistido e supervisionado | Codex | em execução | E4-D | testes `test_audit_{service,persistence,recovery,restore,limits}` |
-| E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | rodada final: Fable aprovou com ressalvas (2ª rodada), 1 média (`setup.py` reconhecido pelo nome prende o próprio Kairos em inconclusivo) | — | auditoria do Kairos coerente; mutações mortas |
+| E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | PR #156 em rascunho (`bcfc9ea`); Fable aprovou (2 rodadas) e a rodada final foi conferida pelo orquestrador | — | 104 testes de segurança; 48 mutações mortas |
 | E1.3-int | Ligar os perfis ao runtime (inspeção do worker vivo), à Web e ao `AuditService` | Opus | aguarda | merge de E1.3 e E1.5 | perfis anunciados como ativos só quando ligados |
 | E1.3-ext | Consulta externa de advisories | — | bloqueado | decisão da usuária sobre o serviço e o egress | — |
-| E1.6 | Eventos de segurança, retenção e investigação | Opus (`claude-agent/opus`) | rodada final: Fable aprovou com ressalvas (2ª rodada), 1 média (resumos de supressão travam a retenção após ~35 h de inundação); suíte completa no `17b9c0a` com 4744 aprovados e só os 4 problemas de ENV-3 | — | retenção volta a descartar depois de inundação longa |
+| E1.6 | Eventos de segurança, retenção e investigação | Opus (`claude-agent/opus`) | PR #157 em rascunho (`fe484e5`, inclui o #153); Fable aprovou (2 rodadas) e a rodada final foi conferida pelo orquestrador com a sonda do revisor | #153 | 609 testes focados; inundação de 3.400 min: 43% do teto, retenção sem `warning_failed` |
 | E1.6-ctx | Abrir `security_context` por turno e passar `tool_call_id` no `InteractionService` (sem isso, as recusas de ferramenta e de workspace ficam `unbound`) | Opus | aguarda | merge de E1.6; `interaction_service.py` sem outro escritor | evento `tool.denied` gravado num turno real |
 | E1.6-int | Emissão na autenticação HTTP (`server.py`) | — | aguarda | merge de E2-L | evento em 401/403 real |
 | E1.7 | Monitor cron de auditorias | Opus | aguarda | E1.5 | `tests/test_cron_security_monitor.py` |
 | E4.2 | Autoridade pai/filho e grant delegado | Opus | aguarda | E4.1, E1.5 | AG-01..AG-09 parciais |
 | E4.3 | Fila, orçamento, cancelamento, kill switch | Opus | aguarda | E4.2 | testes de admissão pesada e crash |
 | E4.4 | Cenário auditor→executor→analista | Opus + Luna | aguarda | E4.3 | cenário ponta a ponta |
-| QA-1 | Harness Playwright e baseline de UI | Astra | PR #151 em rascunho (`4c7193f`); Fable aprovou e as ressalvas foram corrigidas; aguarda CI e merge | — | vitest 227/227, tsc e resumo do harness verificados pelo orquestrador |
+| QA-1 | Harness Playwright e baseline de UI | Astra | PR #151 em rascunho (`4c7193f`); Fable aprovou e as ressalvas foram corrigidas; CI verde; aguarda merge | — | vitest 227/227, tsc e resumo do harness verificados pelo orquestrador |
 | UI-1 | Correções de UI fora dos arquivos do Codex | Astra | PR #151 (junto com QA-1) | QA-1 | 39 telas sem overflow nem violação axe séria ou crítica |
 | UI-2 | Menu com `aria-expanded` preso em `app.js` (390 e 900 px) | Astra | aguarda | merge de E2-L | harness verde |
 | UI-3 | Tela Runtime consulta `/api/runtime/account` (503) com o runtime desabilitado | Astra ou Codex | aguarda | merge de E2-L (`views/runtime.js`, `runtime_api.py`) | `npm test --prefix qa` verde |
@@ -84,6 +84,20 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | HYG | Triagem de 73 branches e de cerca de 30 worktrees antigas | Orquestrador | pronto | — | lista com destino de cada uma; nada é apagado sem confirmação |
 | E3 | Voz | — | fora da fase mínima | autorização própria | — |
 | E5/E6/S | Evolução, extensões, testes ativos | — | fora da fase mínima | autorização própria | — |
+
+## PRs prontos para merge (CI verde, revisados)
+
+| PR | Conteúdo | CI |
+| --- | --- | --- |
+| #151 | Harness Playwright e correções de UI | verde |
+| #152 | `pythonpath` do pytest | verde |
+| #153 | Allowlist no callback do Telegram (segurança alta) | verde |
+| #154 | Harness de avaliação V0 | verde |
+| #155 | Testes do Codex fixado e notas de ambiente | verde |
+| #156 | E1.3 | em execução |
+| #157 | E1.6 (inclui #153) | em execução |
+
+Ordem sugerida: #153 → #152 → #155 → #151 → #154 → #156 → #157, rebaseando o #157 depois do #153.
 
 ## Bloqueios que dependem da usuária
 
