@@ -74,12 +74,13 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | UI-3 | Tela Runtime consulta `/api/runtime/account` (503) com o runtime desabilitado | Astra ou Codex | aguarda | merge de E2-L (`views/runtime.js`, `runtime_api.py`) | `npm test --prefix qa` verde |
 | QA-CI | Incluir `npm test --prefix qa` no `scripts/ci.sh` e no CI | Orquestrador | aguarda | UI-3 corrigido (a suíte precisa nascer verde; vermelho permanente esconde regressão nova) | job verde no CI |
 | SONAR-JS | Enviar a cobertura do vitest (`kairos_web/ui/js`) ao Sonar; hoje todo PR de SPA reprova `new_coverage` (#148: 66,3%, #151: 0%) | Astra (`openai/gpt-6.3-astra`) | PR #158 em rascunho (`3ff45e3`); conferir o artefato e o gate no CI | — | lcov local com 80,46% das linhas em 25 arquivos; 8 arquivos abaixo de 80% |
-| UI-COV | Testes de comportamento para as views com pouca cobertura | Astra | em revisão (Fable); `test/spa-cobertura` (`94cfa80`, sobre o #158): 7 arquivos a 100%, SPA de 80,46% para 92,78%, 257 testes | #158 | cobertura de linhas ≥ 80% por arquivo |
+| UI-COV | Testes de comportamento para as views com pouca cobertura | Astra | Fable aprovou com ressalvas (29/38 mutações mortas; cancelamento por `signal` e corrida sem teste; `em-breve.js` sem escape); Astra corrige | #158 | mutações de cancelamento e de corrida morrem |
 | V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | PR #154 em rascunho (`79af032`); duas rodadas do Fable, ressalvas tratadas; baseline inconclusivo (4 aprovados, 8 indisponíveis) | — | proveniência e candidato defeituoso verificados pelo orquestrador |
 | V0-ganchos | Ganchos de produção para os 8 cenários indisponíveis | Opus | aguarda | E4.1–E4.3, E1.5 | novo baseline com os cenários executados |
 | ENV-1 | `uv run pytest` falhava na coleta (4 módulos importam `scripts`) | Orquestrador | PR #152 em rascunho | — | coleta de 4.720 testes; os 4 módulos com 39 aprovados |
 | ENV-2 | Falhas de ambiente na suíte local: Codex de outra versão no PATH e fixtures v8/v10 ausentes em worktree nova | Orquestrador | PR #155 em rascunho (os testes do Codex pulam com motivo quando a versão diverge; nota no `AGENTS.md`) | — | 0.177.3: pulo explícito; 0.154.0: os 2 testes passam |
-| ENV-3 | Teardown `KeyError: runtime_client` em 3 testes (o monkeypatch desfaz um atributo que o lifespan já removeu) | Luna (`openai/gpt-6-luna`) | PR #159 em rascunho (`ff2c4d4`, só testes); em revisão (Fable) | — | 9 + 3 passed, nas duas ordens |
+| ENV-3 | Teardown `KeyError: runtime_client` em 3 testes. **Causa corrigida pelo Fable:** pytest 9.2.0 na venv (o lock fixa 9.1.1); no 9.2, o desfazer de `monkeypatch.setattr` sobre o `State` do Starlette vira `delattr` | Luna (`openai/gpt-6-luna`) | refazendo o #159 com fixture sobre `app.state._state`, independente da versão do pytest | ENV-4 | passa com pytest 9.1.1 e 9.2.0, nas duas ordens |
+| ENV-4 | O bootstrap documentado (`uv pip install -e ".[dev]"`) ignora o `uv.lock`; 4 de 5 worktrees ficaram com pytest 9.2.0 | Orquestrador | PR #155 (`f106bfd`): bootstrap passa a ser `uv sync --python 3.11 --extra dev`; venvs das worktrees sincronizadas | — | venvs locais com as versões do lock |
 | FD-1 | A publicação de skills retém um descritor por operação até o fim da sessão (`publication_files.py:169-185`), e `open_directory` abre um por componente do caminho. O teste de orçamento (160) passa com `TMPDIR` de 3 componentes e falha com 13. Produção não é afetada hoje (`/opt/data`, limite de 524.288) | Opus | aguarda | merge da frente do Codex (`kairos_filesystem/descriptors.py` é dela) | teste de orçamento passa com o caminho profundo; uso de descritores limitado pelo lote |
 | SEC-1 | Callback de aprovação do Telegram ignorava allowlist e canal desabilitado (alta) | Orquestrador | PR #153 em rascunho | — | 3 testes RED→GREEN; 78 testes de Telegram e inbound |
 | SEC-2 | A aprovação no Telegram fica vinculada ao chat, não ao usuário que pediu | — | bloqueado | decisão de produto | — |
@@ -140,6 +141,12 @@ squash-merge, porque a `main` evoluiu os mesmos arquivos depois.
   revisar antes de remover, porque o backup pode ser dado sensível.
 
 ## Histórico de decisões da orquestração
+
+- **D-ORQ.7 (12/12):** os testes locais rodaram com versões fora do lock
+  (pytest 9.2.0) porque o bootstrap documentado usa `uv pip install`. Parte
+  das "falhas idênticas na `main`" de ENV-3 era artefato disso. As suítes completas
+  locais anteriores a esta data valem só como indício; o gate é o CI e as suítes
+  locais com `uv sync --extra dev`.
 
 - **D-ORQ.6 (12/12):** registrei #151 e #154 como verdes depois de ler a
   saída truncada do `gh pr checks`. Os dois tinham o Quality Gate do Sonar
