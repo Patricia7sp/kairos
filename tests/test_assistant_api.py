@@ -699,3 +699,92 @@ def test_denial_events_are_written_off_the_event_loop(
     with start_blocking_portal() as portal, pytest.raises(RuntimeErrorInfo):
         portal.call(create)
     assert on_loop == []
+
+
+def test_busy_authority_is_retryable_at_store_and_service(projects, tmp_path, monkeypatch):
+    import fcntl
+    import os
+
+    from kairos_runtime import RuntimeErrorInfo
+    from kairos_tools.audit_store import LOCK
+
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    store = RuntimeStore(tmp_path / "state.db", authority_lock_timeout=0.2)
+    service = AgentRuntimeService(
+        store, FakeRuntime(), allowed_directories=(str(roots[0]),), project_authority=authority
+    )
+
+    async def attempts():
+        failures = []
+        for operation in (
+            lambda: store.admit("bound", "conteúdo", "busy", project_authority=authority),
+            lambda: service.create_project(first, REV),
+        ):
+            with pytest.raises(RuntimeErrorInfo) as busy:
+                await operation()
+            failures.append((busy.value.code, busy.value.retryable))
+        await service.aclose()
+        return failures
+
+    holder = os.open(authority.home / LOCK, os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        assert asyncio.run(attempts()) == [("unavailable", True), ("unavailable", True)]
+    finally:
+        os.close(holder)
+
+
+def _read_denials(home):
+    return sorted(
+        event["target_ref"] for event in _security_events(home, "assistant.project_denied")
+    )
+
+
+def test_revisions_denial_emits_read_event(projects, bound_project_sessions, tmp_path):
+    _authority, _roots, (_first, second) = projects
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get(f"/api/assistant/projects/{second}/revisions").status_code == 404
+    assert _read_denials(tmp_path) == ["assistant:revisions"]
+
+
+def test_overview_final_revalidation_emits_read_event(
+    projects, bound_project_sessions, tmp_path, monkeypatch
+):
+    from kairos_web import assistant_api
+
+    authority, _roots, (first, _) = projects
+    view, _task = bound_project_sessions
+    source = assistant_api._runtime_source
+
+    def revoke_while_reading(*args, **kwargs):
+        authority.revoke(view)
+        return source(*args, **kwargs)
+
+    monkeypatch.setattr(assistant_api, "_runtime_source", revoke_while_reading)
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get(f"/api/assistant/projects/{first}/overview").status_code == 404
+    assert _read_denials(tmp_path) == ["assistant:overview"]
+
+
+def test_session_of_another_principal_emits_read_event(projects, bound_project_sessions, tmp_path):
+    authority, roots, (first, _) = projects
+    authority.grant(
+        "web:other", first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    with closing(connect(tmp_path / "state.db")) as db:
+        RuntimeRepository(db).create_session(
+            RuntimeSession("foreign", "codex", str(roots[0]), "read_only"),
+            "web",
+            allowed_directories=(str(roots[0]),),
+            project=authority.runtime_project("web:other", first, REV),
+        )
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get("/api/sessions/foreign/messages").status_code == 404
+    assert _read_denials(tmp_path) == ["assistant:session"]
