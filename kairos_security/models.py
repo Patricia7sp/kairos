@@ -52,8 +52,11 @@ class CheckError(StrEnum):
     COLLECTION_ERROR = "collection_error"
     MISSING_RESULT = "missing_result"
     INVALID_RESULT = "invalid_result"
-    # E1.3: manifesto sem lock aplicável, fonte não aprovada e fonte fora do ar.
+    # E1.3: manifesto sem lock aplicável, dependência declarada fora do lock,
+    # manifesto conhecido sem suporte, fonte não aprovada e fonte fora do ar.
     LOCK_MISSING = "lock_missing"
+    LOCK_DIVERGENT = "lock_divergent"
+    UNSUPPORTED_MANIFEST = "unsupported_manifest"
     NOT_CONFIGURED = "not_configured"
     SOURCE_UNAVAILABLE = "source_unavailable"
 

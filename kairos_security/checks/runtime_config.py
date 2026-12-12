@@ -402,7 +402,7 @@ def audit_runtime_config(
         checks=output.checks,
         findings=list(output.findings),
         target_revision=context.revision,
-        scope_notes=_SCOPE,
+        scope_notes=(*_SCOPE, *output.notes),
     )
     report.duration_ms = round((time.monotonic() - started) * 1000, 2)
     return report

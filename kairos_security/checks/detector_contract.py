@@ -82,6 +82,8 @@ class AuditContext:
 class DetectorOutput:
     checks: tuple[CheckResult, ...]
     findings: tuple[Finding, ...] = ()
+    # Notas de escopo/proveniência (ex.: versão e digest da base consultada).
+    notes: tuple[str, ...] = ()
 
 
 class Detector(Protocol):
@@ -118,6 +120,8 @@ def run_detector(detector: Detector, snapshot: Any, context: AuditContext) -> De
         not isinstance(output, DetectorOutput)
         or type(output.checks) is not tuple
         or type(output.findings) is not tuple
+        or type(output.notes) is not tuple
+        or any(type(n) is not str for n in output.notes)
     ):
         return every(CheckState.FAILED, CheckError.INVALID_RESULT)
     findings = tuple(f for f in output.findings if isinstance(f, Finding))
@@ -125,4 +129,4 @@ def run_detector(detector: Detector, snapshot: Any, context: AuditContext) -> De
     if sorted(produced, key=str) != sorted(declared) or len(findings) != len(output.findings):
         return every(CheckState.FAILED, CheckError.INVALID_RESULT, findings)
     by_id = {c.check_id: c for c in output.checks}
-    return DetectorOutput(tuple(by_id[c] for c in declared), findings)
+    return DetectorOutput(tuple(by_id[c] for c in declared), findings, output.notes)
