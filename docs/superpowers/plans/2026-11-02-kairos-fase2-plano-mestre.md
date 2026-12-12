@@ -542,14 +542,17 @@ Entregue (detalhes em docs/agendamentos.md, "Monitor de auditoria de segurança"
 - Criação desativada com grant de leitura vigente; ativação só por `audit-activate` (revalida o grant); o job não guarda grant. Proposta `semanal-ampla` recusada até existirem perfis amplos no AuditService.
 - `audit.collection_failed` (E1.6) em falha de coleta e perda de cobertura; CLI `kairos cron audit-create|audit-activate|audit-status`, `GET /api/cron/jobs/{id}/audit` e o estado na tela de agendamentos.
 
-Pendências de interface (não implementadas aqui, fora do escopo de escrita):
+Interfaces fechadas no mesmo incremento:
 
-- E1.5: identidades de achado sanitizadas no `AuditRun.result` (por exemplo, digest com chave local do fingerprint + severidade) para comparar novo/agravado/reincidente por achado no cron; hoje a comparação do cron é por contagem.
-- E1.5: composição de produção do `AuditService` (base, âncora e autoridade) acessível ao processo do tick; sem ela o `Scheduler` recebe `audit_backend=None` e cada tick devido é `audit_unavailable`.
+- Composição de produção do `AuditService` em kairos_security/audit_composition.py (`configured_audit_service(state_db)`, autoridade de `KAIROS_PROJECT_AUTHORITY_HOME`, âncora de `KAIROS_AUDIT_ANCHOR`), usada pelo tick do serviço Web e do `kairos cron tick`. Sem configuração, `audit_unavailable`.
+- `AuditRun.result["findings"]`: por achado, `ref` (digest do fingerprint escopado ao projeto/perfil), severidade, check e regra; até 48 achados, acima disso `null`. Validado pelo pai em audit_process. Execuções antigas sem o campo comparam por contagem.
+- Grant da CLI por `--grant-stdin`, `--grant-file` (`0600`) ou `KAIROS_AUDIT_GRANT`; `--grant VALOR` recusado.
+- Evento `audit.findings_changed` no catálogo E1.6.
+
+Pendências:
+
 - E1.4a: consulta pública `AuditAuthority.current_read_grant(principal, project, revision) -> str | None`; o monitor usa `current_grants` do módulo de autorização, como audit_exceptions.
-- E1.6: um tipo de evento para mudança de achados (ex.: `audit.findings_changed`) se o diário de segurança precisar registrar alertas além de falha de coleta e perda de cobertura.
-
-Gate E1: perfis e cobertura honestos, sanitização, testes reais de política e integração cron/eventos; revisão independente; suíte/CI pertinentes verdes. Nenhuma alegação de pentest ou cobertura global a partir de um único perfil.
+- Implantação: o `compose.yaml` só entrega a autoridade ao `runtime-broker`; o contêiner que roda o tick precisa da autoridade e da âncora para o monitor coletar.
 
 ## E2 Interface própria e dashboard
 

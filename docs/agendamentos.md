@@ -179,26 +179,41 @@ achados abertos:
 evidência válida, cobertura completa, mesma base de política e mesmas versões de
 detector. Uma coleta parcial também não "melhora" o desfecho da política.
 
-Granularidade: o `AuditRun` do E1.5 publica só **contagens por severidade**,
-então o monitor compara por contagem (`granularity: "counts"`): uma troca de
-um achado por outro da mesma severidade não é distinguível, e um agravamento
-aparece como achado novo na severidade maior. A comparação por fingerprint
-(novo/agravado/reincidente por achado) existe para `SecurityReport` e passa a
-valer no cron quando o resultado do E1.5 trouxer identidades sanitizadas.
+Granularidade: o `AuditRun` traz, por achado, uma `ref` sanitizada (digest do
+fingerprint escopado ao projeto e ao perfil, sem caminho, trecho ou segredo),
+a severidade, o check e o código da regra; o monitor compara achado a achado,
+inclusive a troca de um achado por outro da mesma severidade. Execuções antigas
+sem essa identificação, ou com mais de 48 achados (`findings: null`), caem na
+comparação por **contagem** (`granularity: "counts"`), em que essa troca não é
+distinguível e um agravamento aparece como achado novo na severidade maior. O
+resumo volta a ser por achado assim que todo achado aberto estiver identificado.
+A `ref` não usa chave secreta: quem lê o `state.db` e conhece o código pode
+confirmar um palpite de achado, como já acontece com o digest de caminho do
+snapshot e a chave de achado do E1.4b.
 
 O estado fica em `monitor_state` (`summary`, `last_outcome`, `last_reasons`,
 `last_run_id`, `last_due_at`, `delay_seconds`, `missed_occurrences`, marcos) e
 é gravado na **mesma** reescrita atômica que avança a agenda (tick suprimido) ou
 que reserva a ocorrência (alerta). O bloco injetado no prompt traz só códigos e
-contagens. Falha de coleta e perda de cobertura emitem `audit.collection_failed`
-no diário de segurança (catálogo E1.6, motivos `detector_failed`,
-`target_unavailable`, `coverage_lost`), correlacionado ao projeto e ao job.
+contagens. No diário de segurança (catálogo E1.6), falha de coleta e perda de
+cobertura emitem `audit.collection_failed` (motivos `detector_failed`,
+`target_unavailable`, `coverage_lost`) e achados novos, agravados ou
+reincidentes emitem `audit.findings_changed` (um evento por motivo, com a
+contagem), correlacionados ao projeto e ao job.
 
 `--times` limita os **alertas pagos** (execuções do agente); coletas sem mudança
-não consomem. Esgotado o limite, a agenda encerra, inclusive a coleta. O
-processo do tick precisa receber um `AuditBackend` (autoridade + `AuditService`);
-sem ele, cada tick devido é falha `audit_unavailable` — a composição de
-produção do `AuditService` ainda não existe. `GET /api/cron/jobs/{id}/audit`
+não consomem. Esgotado o limite, a agenda encerra, inclusive a coleta.
+
+O tick (serviço Web e `kairos cron tick`) compõe o `AuditService` da
+instalação a cada tick, com os caminhos do provisionamento do E1.5:
+`KAIROS_PROJECT_AUTHORITY_HOME` (autoridade), o `state.db` do `KAIROS_HOME` e
+`KAIROS_AUDIT_ANCHOR` (diretório `0700` da custódia, fora dos backups), todos
+absolutos. Sem essa configuração, cada tick devido é falha visível
+`audit_unavailable`; base ou âncora não provisionadas falham no próprio serviço
+(`audit_restore_unverified`). No `compose.yaml` atual, a autoridade só está no
+`runtime-broker`; o contêiner `kairos`, que roda o tick, não recebe a autoridade
+nem a âncora, então nessa implantação o monitor recusa até a composição ser
+estendida. `GET /api/cron/jobs/{id}/audit`
 expõe o estado; `monitor-run`/`POST .../monitor/run` são recusados para esse
 tipo (a coleta só roda no tick devido). A tela de agendamentos mostra o último
 desfecho, a falha e o atraso, sem botão de teste avulso.
