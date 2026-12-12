@@ -71,7 +71,8 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | UI-2 | Menu com `aria-expanded` preso em `app.js` (390 e 900 px) | Astra | aguarda | merge de E2-L | harness verde |
 | UI-3 | Tela Runtime consulta `/api/runtime/account` (503) com o runtime desabilitado | Astra ou Codex | aguarda | merge de E2-L (`views/runtime.js`, `runtime_api.py`) | `npm test --prefix qa` verde |
 | QA-CI | Incluir `npm test --prefix qa` no `scripts/ci.sh` e no CI | Orquestrador | aguarda | UI-3 corrigido (a suíte precisa nascer verde; vermelho permanente esconde regressão nova) | job verde no CI |
-| V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | em execução (`feat/v0-harness-avaliacao`) | — | manifesto fixado, baseline executado, candidato defeituoso recusado |
+| V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | em execução: `1fd2ce6` tem baseline (4 aprovados, 8 indisponíveis); faltam autovalidação via `run_scenario`, guarda de regressão e suíte válida | — | manifesto fixado, baseline executado, candidato defeituoso recusado |
+| ENV-1 | `uv run pytest` falhava na coleta (4 módulos importam `scripts`) | Orquestrador | PR #152 em rascunho | — | coleta de 4.720 testes; os 4 módulos com 39 aprovados |
 | REV | Revisão independente de E1.3, E1.6, QA-1 e UI-1 | Fable | QA-1/UI-1 aprovadas com ressalvas; E1.3/E1.6 aguardam | entregas | parecer sem achados bloqueantes |
 | HYG | Triagem de 73 branches e de cerca de 30 worktrees antigas | Orquestrador | pronto | — | lista com destino de cada uma; nada é apagado sem confirmação |
 | E3 | Voz | — | fora da fase mínima | autorização própria | — |
@@ -129,6 +130,15 @@ squash-merge, porque a `main` evoluiu os mesmos arquivos depois.
 - **D-ORQ.4 (12/12):** a ordem do pedido da usuária (autonomia contínua) se
   concilia com o teto de 4 agentes. Os modelos escolhidos por ela substituem, nesta
   orquestração, os papéis padrão Sol/Terra/Luna da skill.
+
+## Ambiente
+
+- `/tmp` é um tmpfs de 3,6 GB. Suítes completas em paralelo esgotam a quota e
+  geram centenas de falhas falsas. Cada frente usa
+  `TMPDIR=/home/paty7sp/.cache/kairos-orq-tmp/<frente>` e
+  `uv run python -m pytest --basetemp="$TMPDIR/pt"`.
+- Cerca de 2 GB do `/tmp` são sobras da validação do PR #150 pela sessão Codex
+  (`/tmp/kairos-pr150-*`). Não foram removidas: pertencem a outra sessão.
 
 ## Como retomar
 
