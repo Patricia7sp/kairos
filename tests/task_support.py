@@ -78,7 +78,15 @@ class Delegation:
             return [dict(row) for row in db.execute("SELECT * FROM delegated_grants")]
 
     def runtime_task(
-        self, session_id: str, key: str, *, parent=None, scope=None, delegate=True, bare=False
+        self,
+        session_id: str,
+        key: str,
+        *,
+        parent=None,
+        scope=None,
+        delegate=True,
+        bare=False,
+        deadline=None,
     ):
         with self.db() as db:
             return RuntimeRepository(db).record_runtime_task(
@@ -88,7 +96,7 @@ class Delegation:
                 RuntimeTaskGrant(
                     "admin-runtime-grant",
                     "generation",
-                    time.time() + 300,
+                    deadline if deadline is not None else time.time() + 300,
                     delegate,
                     None
                     if bare

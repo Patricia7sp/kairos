@@ -773,3 +773,44 @@ def test_malformed_request_fields_are_refused_as_invalid_request(delegation, tmp
     home = _with_events(delegation, tmp_path)
     _refused(delegation, "invalid_request", **fields)
     assert [e["reason"] for e in _events(home, "task.delegation_denied")] == ["invalid_request"]
+
+
+# -- revisão do PR #171: mutações sobreviventes -------------------------------
+
+
+def test_child_deadline_is_bounded_by_a_parent_shorter_than_the_ancestor(delegation):
+    parent_deadline = time.time() + 30
+    parent = delegation.runtime_task("spare", "pai-curto", deadline=parent_deadline)
+    child = delegation.delegate(parent_id=parent.id)
+    assert child.deadline <= parent_deadline
+    (grant,) = [row for row in delegation.delegated_grants() if row["task_id"] == child.id]
+    assert grant["expires"] <= parent_deadline
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "UPDATE runtime_tasks SET authority_generation='999' WHERE id=:task",
+        "UPDATE audit_runs SET scope_digest=:digest WHERE id=:run",
+    ],
+)
+def test_delivery_compares_recorded_generation_and_scope_with_valid_ancestor(delegation, tamper):
+    from kairos_integration.task_scope import DelegationDenied
+
+    child = delegation.delegate()
+    with delegation.db() as db, db:
+        db.create_function("kairos_audit_writer", 0, lambda: 1)
+        db.execute(tamper, {"task": child.id, "run": child.audit_run_id, "digest": "0" * 64})
+    with pytest.raises(DelegationDenied) as refused:
+        delegation.service.deliver_result(child.id, principal=PRINCIPAL)
+    assert refused.value.code == "generation_changed"
+
+
+def test_capture_rechecks_ancestor_validity_window(authority_setup):
+    authority, selectors, _state, ancestor = authority_setup
+    delegated = _issue(authority, selectors, ancestor)
+    assert _capture(authority, selectors, delegated)
+    with authority.connection(write=True) as db:
+        db.execute("UPDATE grants SET expires=? WHERE id=?", (int(time.time()) - 1, ancestor))
+    with pytest.raises(AuthorityDenied):
+        _capture(authority, selectors, delegated)
