@@ -203,3 +203,60 @@ def test_journal_write_runs_off_the_event_loop(web):
         assert client.get("/api/sessions").status_code == 401
     assert loops == ["fora do laço"]
     assert len(auth_events(home)) == 1
+
+
+# -- revisão: orçamento, falhas, cobertura e mutações ------------------------------
+
+
+def test_spread_flood_is_capped_per_reason_not_per_route(web):
+    client, home = web
+    routes = [
+        "/api/sessions",
+        "/api/sessions/a",
+        "/api/sessions/a/messages",
+        "/api/config",
+        "/api/assistant/projects",
+    ]
+    for _ in range(70):
+        for route in routes:
+            assert client.get(route).status_code == 401
+    written = auth_events(home)
+    assert len({event["target_ref"] for event in written}) > 1
+    assert len(written) <= GLOBAL_DENIALS_PER_MINUTE
+
+
+def test_auth_flood_exhausts_only_its_own_budget(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from kairos_observability.security_journal import RetentionPolicy
+    from kairos_security.events import emit_security_event
+
+    policy = RetentionPolicy(max_bytes=64 * 1024)
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    statuses = []
+    for minute in range(120):
+        for reason in ("session_token_missing", "session_token_invalid"):
+            moment = start + timedelta(minutes=minute)
+            statuses.append(
+                emit_security_event(
+                    "auth.denied",
+                    result="denied",
+                    reason=reason,
+                    target_ref=f"route:api.r{minute}",
+                    home=tmp_path,
+                    clock=lambda moment=moment: moment,
+                    policy=policy,
+                )
+            )
+    assert any(item.detail == "anonymous_budget" for item in statuses)
+    later = start + timedelta(hours=3)
+    other = emit_security_event(
+        "assistant.project_denied",
+        result="denied",
+        reason="read_refused",
+        target_ref="assistant:session",
+        home=tmp_path,
+        clock=lambda: later,
+        policy=policy,
+    )
+    assert other.status == "written"
