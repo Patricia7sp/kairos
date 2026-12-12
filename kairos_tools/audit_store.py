@@ -183,28 +183,6 @@ def _schema(conn, ddl):
         conn.execute(statement)
 
 
-def _table_shape(conn, table="delegated_grants"):
-    """Colunas e índices únicos de uma tabela; ``None`` se ela não existe."""
-    exists = conn.execute(
-        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (table,)
-    ).fetchone()
-    if exists is None:
-        return None
-    columns = tuple(tuple(row)[1:] for row in conn.execute(f"PRAGMA table_info({table})"))
-    unique = sorted(
-        tuple(info[2] for info in conn.execute(f"PRAGMA index_info({index[1]})"))
-        for index in conn.execute(f"PRAGMA index_list({table})")
-        if index[2]
-    )
-    return columns, tuple(unique)
-
-
-def _expected_delegation_shape():
-    with closing(sqlite3.connect(":memory:")) as scratch:
-        scratch.execute(DELEGATION_SCHEMA.split(";", maxsplit=1)[0])
-        return _table_shape(scratch)
-
-
 def _flock_within(fd, timeout: float) -> None:
     """Trava exclusiva com prazo: `BlockingIOError` se não vier até `timeout` segundos."""
     deadline = time.monotonic() + timeout
@@ -405,16 +383,15 @@ class AuthorityStore:
                 return
             if version == 1:
                 _schema(conn, EXCEPTION_SCHEMA)
-            if _table_shape(conn) is None:
-                _schema(conn, DELEGATION_SCHEMA)
-                return
-            # Tabela avulsa criada sob demanda antes do esquema versionado.
-            if _table_shape(conn) != _expected_delegation_shape():
+            # A tabela só existe onde rodou a versão antiga desta branch, que a
+            # criava sob demanda. Forma, gatilhos e linhas não são confiáveis:
+            # nunca adotar, mesmo com colunas iguais.
+            if conn.execute("SELECT 1 FROM sqlite_schema WHERE name='delegated_grants'").fetchone():
                 raise AuthorityMigrationRefused(
-                    "delegated_grants existente com formato divergente; "
-                    "preserve a base e trate a tabela offline antes de migrar"
+                    "remova a tabela delegated_grants, criada por uma versão anterior do código, "
+                    "antes de migrar; a autoridade continua na versão 2"
                 )
-            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            _schema(conn, DELEGATION_SCHEMA)
 
     def reset_after_restore(self):
         """Operação local offline antes de servir um backup instalado em novo inode."""

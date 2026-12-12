@@ -920,31 +920,36 @@ def test_migrate_is_a_no_op_on_the_current_version(authority_setup):
     assert _capture(authority, selectors, delegated).fingerprint
 
 
-def test_migrate_adopts_a_leftover_table_with_the_expected_format(authority_setup):
-    from kairos_tools.audit_store import DELEGATION_SCHEMA
-
-    authority, selectors, _state, ancestor = authority_setup
-    _downgrade_to_v2(authority, keep_table=False)
-    table = DELEGATION_SCHEMA.split(";", maxsplit=1)[0].replace(
-        "CREATE TABLE", "CREATE TABLE IF NOT EXISTS"
-    )
-    with _authority_file(authority) as db, db:
-        db.execute(table)
-    authority.migrate()
-    assert _user_version(authority) == 3
-    assert _capture(authority, selectors, _issue(authority, selectors, ancestor)).fingerprint
+# Tabela criada sob demanda pela primeira versão desta branch, antes do
+# esquema versionado (sem effective_digest nem closed).
+_ROUND_ONE_TABLE = """CREATE TABLE IF NOT EXISTS delegated_grants (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL, adapter TEXT NOT NULL, action TEXT NOT NULL,
+    principal TEXT NOT NULL, project TEXT NOT NULL, revision TEXT NOT NULL,
+    scope_digest TEXT NOT NULL, ancestor TEXT NOT NULL, epoch INTEGER NOT NULL,
+    issued REAL NOT NULL, issued_boot_ns INTEGER NOT NULL, boot_id TEXT NOT NULL,
+    expires REAL NOT NULL, deadline INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(task_id, adapter, action))"""
 
 
-def test_migrate_refuses_a_leftover_table_with_another_format(authority_setup):
-    from kairos_tools.audit_store import AuthorityMigrationRefused
+@pytest.mark.parametrize("leftover", ["round_one", "identical"])
+def test_migrate_refuses_any_leftover_delegation_table(authority_setup, leftover):
+    from kairos_tools.audit_store import DELEGATION_SCHEMA, AuthorityMigrationRefused
 
     authority, _selectors, _state, _ancestor = authority_setup
     _downgrade_to_v2(authority, keep_table=False)
+    table = (
+        _ROUND_ONE_TABLE if leftover == "round_one" else DELEGATION_SCHEMA.split(";", maxsplit=1)[0]
+    )
     with _authority_file(authority) as db, db:
-        db.execute("CREATE TABLE delegated_grants (id TEXT PRIMARY KEY, task_id TEXT)")
-    with pytest.raises(AuthorityMigrationRefused, match="delegated_grants"):
+        db.execute(table)
+    with pytest.raises(AuthorityMigrationRefused, match="remova a tabela delegated_grants"):
         authority.migrate()
-    assert _user_version(authority) == 2
+    assert _user_version(authority) == 2 and _has_table(authority)
+    assert not authority.delegation_available()
+    with _authority_file(authority) as db, db:
+        db.execute("DROP TABLE delegated_grants")
+    authority.migrate()
+    assert _user_version(authority) == 3 and authority.delegation_available()
 
 
 def test_audit_run_reference_is_limited_to_siblings(delegation):
