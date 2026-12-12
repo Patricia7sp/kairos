@@ -7,7 +7,7 @@ import stat
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
-from kairos_filesystem.contract import TreeCapture, TreeLimits
+from kairos_filesystem.contract import TreeCapture, TreeEntry, TreeLimits
 from kairos_filesystem.tree import (
     _create_directory,
     _metadata,
@@ -15,6 +15,7 @@ from kairos_filesystem.tree import (
     capture_tree,
     observed_mount_id,
     restore_tree,
+    same_inode,
 )
 from kairos_skills.mutation_contract import SkillMutationError, validate_id, validate_name
 from kairos_skills.mutation_io import (
@@ -47,14 +48,14 @@ def _observed_tree_errors():
         raise
 
 
-def read_skill_file(parent: int, name: str, limit: int, *, identity: tuple[int, int]):
+def read_skill_file(parent: int, name: str, limit: int, *, identity: TreeEntry):
     with ExitStack() as stack:
         fd = open_fd(stack, name, os.O_RDONLY | os.O_NONBLOCK, parent=parent)
         before = _metadata(fd, observed_mount_id(parent))
         if (
             not stat.S_ISREG(before.st_mode)
             or before.st_size != limit
-            or (before.st_dev, before.st_ino) != identity
+            or not same_inode(fd, before, identity)
         ):
             raise SkillMutationError("conflict", "Arquivo alterado antes da leitura.")
         data = bytearray()
@@ -84,7 +85,7 @@ def capture_skill(parent: int, name: str, *, observed: bool = True) -> TreeCaptu
         root = open_fd(stack, name, os.O_RDONLY | os.O_DIRECTORY, parent=parent)
         expected = proof.entries[0]
         observed = _metadata(root, expected.mount_id)
-        if (observed.st_dev, observed.st_ino) != (expected.device, expected.inode):
+        if not same_inode(root, observed, expected):
             raise SkillMutationError("conflict", "Árvore substituída durante captura.")
         directories = {"": root}
         contents = {}
@@ -94,14 +95,12 @@ def capture_skill(parent: int, name: str, *, observed: bool = True) -> TreeCaptu
             if entry.kind == "directory":
                 fd = open_fd(stack, component, os.O_RDONLY | os.O_DIRECTORY, parent=directory)
                 value = _metadata(fd, expected.mount_id)
-                if (value.st_dev, value.st_ino) != (entry.device, entry.inode):
+                if not same_inode(fd, value, entry):
                     raise SkillMutationError("conflict", "Diretório substituído durante captura.")
                 same_entry(directory, component, fd)
                 directories[entry.path] = fd
             else:
-                data, value = read_skill_file(
-                    directory, component, entry.size, identity=(entry.device, entry.inode)
-                )
+                data, value = read_skill_file(directory, component, entry.size, identity=entry)
                 if (value.st_dev, value.st_ino) != (entry.device, entry.inode):
                     raise SkillMutationError("conflict", "Arquivo substituído durante captura.")
                 contents[entry.path] = data
@@ -208,8 +207,7 @@ class SkillRemovalFiles:
                 return False
             value = _metadata(fd, observed_mount_id(self.retired))
             same_entry(self.retired, operation_id, fd)
-            root = proof.entries[0]
-            return (value.st_dev, value.st_ino) == (root.device, root.inode)
+            return same_inode(fd, value, proof.entries[0])
 
     def _move(self, source: int, source_name: str, target: int, target_name: str) -> None:
         with io_errors():

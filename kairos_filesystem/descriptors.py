@@ -122,6 +122,18 @@ def _filesystem_type(fd: int) -> int | None:
     return ctypes.c_long.from_buffer(buffer).value
 
 
+def trusted_handle(fd: int) -> tuple[bytes, int] | None:
+    """Handle e montagem de `fd` quando o handle carrega uma geração renovada.
+
+    None quando o sistema de arquivos não renova a geração (overlay, desconhecido)
+    ou não tem handle: aí o número de inode sozinho pode se repetir.
+    """
+    handle = file_handle(fd)
+    if handle is not None and _filesystem_type(fd) in _GENERATION_FILESYSTEMS:
+        return handle
+    return None
+
+
 def _component(fd: int) -> tuple[tuple, bool]:
     """Identidade de um componente e se ele precisa ficar retido.
 
@@ -131,8 +143,8 @@ def _component(fd: int) -> tuple[tuple, bool]:
     preso não pode ser reusado, e (dev, ino, montagem) volta a bastar.
     """
     value = os.fstat(fd)
-    handle = file_handle(fd)
-    if handle is not None and _filesystem_type(fd) in _GENERATION_FILESYSTEMS:
+    handle = trusted_handle(fd)
+    if handle is not None:
         data, mount = handle
         return (value.st_dev, value.st_ino, mount, data), False
     return (value.st_dev, value.st_ino, observed_mount_id(fd), None), True

@@ -1,5 +1,6 @@
 """Contratos de inventário e snapshot de árvores locais."""
 
+import re
 from dataclasses import dataclass
 
 MAX_COMPONENT_BYTES = 255
@@ -22,8 +23,16 @@ class TreeLimits:
     depth: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class TreeEntry:
+    """Uma entrada da prova; `handle` (hex) é o handle do kernel com a geração do inode.
+
+    Sem descritor preso, o número de inode se repete quando a árvore é apagada e
+    recriada no mesmo lugar; o handle não. É None onde a geração não é confiável
+    (ver D-FS.FD1) e nas provas gravadas antes dele: aí a comparação recai em
+    (dispositivo, inode), como antes.
+    """
+
     path: str
     kind: str
     mode: int
@@ -32,6 +41,40 @@ class TreeEntry:
     device: int
     inode: int
     mount_id: int
+    handle: str | None = None
+
+    def _base(self):
+        return (
+            self.path,
+            self.kind,
+            self.mode,
+            self.size,
+            self.sha256,
+            self.device,
+            self.inode,
+            self.mount_id,
+        )
+
+    def __eq__(self, other):
+        if not isinstance(other, TreeEntry):
+            return NotImplemented
+        return self._base() == other._base() and same_handle(self.handle, other.handle)
+
+    def __hash__(self):
+        return hash(self._base())
+
+
+# Cabeçalho de 8 bytes (tamanho e tipo) e de 1 a 128 bytes de handle, em hex.
+_HANDLE_HEX = re.compile(r"(?:[0-9a-f]{2}){9,136}")
+
+
+def valid_handle(value) -> bool:
+    return value is None or (type(value) is str and _HANDLE_HEX.fullmatch(value) is not None)
+
+
+def same_handle(first: str | None, second: str | None) -> bool:
+    """Handles divergentes provam inodes distintos; a falta de um não prova nada."""
+    return first is None or second is None or first == second
 
 
 @dataclass(frozen=True)

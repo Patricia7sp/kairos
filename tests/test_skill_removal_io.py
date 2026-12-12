@@ -13,6 +13,26 @@ from kairos_skills.removal_io import SkillRemovalFiles
 
 
 class RemovalIOTests(unittest.TestCase):
+    def test_recreated_retired_tree_reusing_the_inode_is_not_owned(self):
+        import shutil
+
+        reused = 0
+        for _attempt in range(10):
+            operation_id = uuid.uuid4().hex
+            with SkillRemovalFiles(self.home) as files:
+                retired = self.home / ".skill-mutations/retired" / operation_id
+                shutil.copytree(self.target, retired)
+                proof = removal_io.capture_skill(files.retired, operation_id)
+                before = retired.stat().st_ino
+                shutil.rmtree(retired)
+                shutil.copytree(self.target, retired)
+                if retired.stat().st_ino == before:
+                    reused += 1
+                    self.assertFalse(files.retired_owned(operation_id, proof))
+                shutil.rmtree(retired)
+        if not reused:
+            self.skipTest("o sistema de arquivos não reusou o inode; cenário não reproduzido")
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
