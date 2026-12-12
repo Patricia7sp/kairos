@@ -2712,7 +2712,44 @@ implementadas, sem acrescentar validação de nova criação à exclusão para
 satisfazer a contagem textual. Guards novos de publicações ou de proteção
 local devem ser registrados como decisões novas, não atribuídos à fonte.
 
+## D-SEC.E13 — coletores de runtime e dependências sem cobertura presumida
+
+Referências: plano-mestre da Fase 2, E1.3; spec de evolução v0.2 §8.3.
+
+O plano propõe `Detector.run(snapshot, context) -> CheckResult`. Um detector
+cobre mais de um check obrigatório e produz achados, então `run` devolve
+`DetectorOutput` (checks + achados) e `run_detector` normaliza a saída:
+exceção vira `failed/collection_error` sem mensagem; check omitido, duplicado
+ou inventado vira `failed/invalid_result`. `AuditContext` tem só alvo, revisão
+e origens de egress aprovadas (`https://host[:porta]`, ou `http` em loopback);
+userinfo, caminho e query são recusados.
+
+`runtime_config` usa a mesma `WorkerPolicy.validate` do runtime como veredito
+de conformidade e acrescenta controles itemizados com severidade. Observação
+ausente fica `unavailable`, campo ausente reduz a cobertura, e nome, rótulo ou
+imagem não substituem a inspeção. O backend `local` não tem coletor, então o
+perfil fica `unknown`. Os achados não reproduzem valores observados.
+
+`dependency_advisories` faz o inventário da cópia autorizada sem instalar e sem
+rede. Só versões travadas por lockfile (`uv.lock`, `package-lock.json`) ou pin
+exato em `requirements*.txt` são consultadas. Manifesto com dependências sem
+lock reduz a cobertura (`lock_missing`). A consulta passa por `AdvisorySource`:
+fonte não configurada ou com egress fora do contexto fica `not_configured` e
+não é chamada. Fonte fora do ar fica `source_unavailable`, e resposta fora do
+contrato ou pacote não consultado vira `invalid_result`. A base local
+`kairos-advisories/1` compara versões exatas e não interpreta faixas.
+
+Nenhum dos dois perfis está ligado à CLI, à Web ou ao cron. Eles só aparecem
+quando um chamador fornece a observação ou o snapshot.
+
 ## Ainda em aberto
+
+### Fonte de advisories de dependências
+
+A escolha de um serviço externo (ex.: OSV), com origem, versão, licença,
+semântica de faixas e egress, é decisão pendente da operadora. Até lá,
+`dependency_advisories` só fica completo com uma base local aprovada. Sem ela,
+o resultado é `unknown`.
 
 ### `messages.id` continua não sendo estável
 
