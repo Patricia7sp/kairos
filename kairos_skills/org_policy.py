@@ -14,7 +14,15 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from kairos_filesystem.contract import FilesystemError
-from kairos_filesystem.descriptors import check_chain, open_directory, open_fd, same_entry
+from kairos_filesystem.descriptors import (
+    PathLink,
+    attest_chain,
+    check_chain,
+    open_directory,
+    open_existing_directory,
+    open_fd,
+    same_entry,
+)
 from kairos_filesystem.tree import observed_mount_id
 from kairos_skills.catalog import catalog_home_id
 from kairos_skills.mutation_contract import SkillMutationError, require, validate_name
@@ -89,18 +97,14 @@ def _stamp(info):
     )
 
 
-def _existing_chain(stack: ExitStack, path: Path, chain=None):
-    if chain is None:
-        chain = []
-    parent = chain[-1][2] if chain else open_fd(stack, path.anchor, os.O_RDONLY | os.O_DIRECTORY)
-    for component in path.parts[len(chain) + 1 :]:
-        try:
-            child = open_fd(stack, component, os.O_RDONLY | os.O_DIRECTORY, parent=parent)
-        except FileNotFoundError:
-            break
-        chain.append((parent, component, child))
-        parent = child
-    return chain
+def _existing_link(path: Path) -> tuple[ExitStack, PathLink]:
+    """Prefixo existente do home: um descritor, qualquer que seja a profundidade."""
+    stack = ExitStack()
+    try:
+        return stack, open_existing_directory(stack, path)
+    except BaseException:
+        stack.close()
+        raise
 
 
 def _read_source(fd: int, *, revalidating: bool = False) -> tuple[bytes, tuple[int, ...]]:
@@ -141,8 +145,9 @@ class OrgPolicySession:
         self._digest = None
         self._observation_id = uuid.uuid4().hex
         self._stack = stack
-        self._home_chain = _existing_chain(stack, self._home)
-        self._chain = list(self._home_chain)
+        self._home_stack, self._home_link = _existing_link(self._home)
+        stack.callback(self._close_home)
+        self._chain = [self._home_link]
         if context.mode == "file":
             parent, chain = open_directory(stack, context.source.parent)
             self._chain.extend(chain)
@@ -158,39 +163,37 @@ class OrgPolicySession:
             self._bindings = parse_org_policy(raw)
             self._digest = hashlib.sha256(raw).hexdigest()
             for binding in self._bindings:
-                _existing_chain(stack, Path(binding.home))
-        self._mounts = {
-            fd: observed_mount_id(fd) for edge in self._chain for fd in (edge[0], edge[2])
-        }
+                binding_stack, _link = _existing_link(Path(binding.home))
+                binding_stack.close()
+
+    def _close_home(self):
+        self._home_stack.close()
 
     @property
     def context(self):
         return self._context
 
     def _observe_home_growth(self):
-        if len(self._home_chain) == len(self._home.parts) - 1:
+        previous = self._home_link
+        if len(previous.parts) == len(self._home.parts) - 1:
             return
-        previous_length = len(self._home_chain)
-        _existing_chain(self._stack, self._home, self._home_chain)
-        for edge in self._home_chain[previous_length:]:
-            self._chain.append(edge)
-            for fd in (edge[0], edge[2]):
-                if fd not in self._mounts:
-                    self._mounts[fd] = observed_mount_id(fd)
+        stack, link = _existing_link(self._home)
+        # O crescimento só é aceito sobre o mesmo prefixo já observado.
+        if link.identities[: len(previous.identities)] != previous.identities:
+            stack.close()
+            _refuse("conflict", "changed_entry")
+        if len(link.parts) == len(previous.parts):
+            stack.close()
+            return
+        self._chain[self._chain.index(previous)] = link
+        previous_stack, self._home_stack, self._home_link = self._home_stack, stack, link
+        previous_stack.close()
 
     def revalidate(self) -> None:
         try:
             if self._closed:
                 _refuse("conflict", "closed_session")
-            check_chain(self._chain)
-            for fd, mount in self._mounts.items():
-                if observed_mount_id(fd) != mount:
-                    _refuse("conflict", "changed_mount")
-            with ExitStack() as stack:
-                for parent, name, fd in self._chain:
-                    current = open_fd(stack, name, os.O_PATH, parent=parent)
-                    if observed_mount_id(current) != self._mounts[fd]:
-                        _refuse("conflict", "changed_mount")
+            attest_chain(self._chain)
             self._observe_home_growth()
             if self._source is not None:
                 parent, name, fd, stamp = self._source

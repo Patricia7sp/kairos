@@ -181,23 +181,32 @@ class PublicationWriterTests(PublicationWriterFixture):
 
         from skill_publication_writer_fixtures import descriptor_budget_worker
 
-        for index in range(10):
-            source = self.skill(f"skill-{index:02}")
+        # O orçamento não pode depender da profundidade do home nem do tamanho do lote:
+        # 14 componentes além do TMPDIR e um lote acima dos 10 que cabiam antes no limite.
+        # A liberação por operação é provada à parte (sem acúmulo entre publicações).
+        deep = self.root.joinpath(*(f"nivel-{depth:02}" for depth in range(14)))
+        home, bundle = deep / "home", deep / "package"
+        home.mkdir(parents=True, mode=0o700)
+        bundle.mkdir()
+        batch = 11
+        for index in range(batch):
+            source = bundle / f"skill-{index:02}"
+            source.mkdir()
+            (source / "SKILL.md").write_bytes(b"package version")
             for attachment in range(4):
                 (source / f"reference-{attachment}.txt").write_bytes(b"reference")
         context = multiprocessing.get_context("spawn")
         parent, child = context.Pipe()
-        process = context.Process(
-            target=descriptor_budget_worker, args=(self.home, self.bundle, child)
-        )
+        process = context.Process(target=descriptor_budget_worker, args=(home, bundle, child))
         process.start()
         try:
-            self.assertTrue(parent.poll(300), "Lote não concluiu sob o limite real de descritores.")
+            # O prazo é só para worker travado; sob carga o lote passou de 240 s.
+            self.assertTrue(parent.poll(600), "Lote não concluiu sob o limite real de descritores.")
             payload = parent.recv()
             process.join(5)
             self.assertEqual(process.exitcode, 0)
             self.assertEqual(
-                payload, {"failed": False, "copied": 10, "skipped": 10, "complete": True}
+                payload, {"failed": False, "copied": batch, "skipped": batch, "complete": True}
             )
         finally:
             if process.is_alive():
@@ -205,6 +214,29 @@ class PublicationWriterTests(PublicationWriterFixture):
                 process.join(5)
             parent.close()
             child.close()
+
+    def test_completed_publications_do_not_accumulate_descriptors(self):
+        import os
+
+        from kairos_skills.publications import SkillPublicationService
+
+        for index in range(6):
+            self.skill(f"skill-{index:02}")
+        original = SkillPublicationService.publish
+        observed = []
+
+        def publish(service, *args, **kwargs):
+            result = original(service, *args, **kwargs)
+            if result.complete:
+                observed.append(len(os.listdir("/proc/self/fd")))
+            return result
+
+        with patch.object(SkillPublicationService, "publish", publish):
+            result = self.sync()
+        self.assertEqual(len(result.copied), 6)
+        self.assertEqual(len(observed), 6)
+        # Concluída e sincronizada, a operação não retém descritor até o fim do lote.
+        self.assertEqual(len(set(observed)), 1, observed)
 
     def test_dangling_optout_marker_preserves_manifest_and_installation(self):
         from test_skill_publication_files import capture

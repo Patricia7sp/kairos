@@ -153,3 +153,40 @@ class PublicationStateFixture(unittest.TestCase):
             return observed_mount_id(fd)
         finally:
             os.close(fd)
+
+
+def exhausted_descriptors_backup_worker(home, archive, pipe):
+    """Roda `kairos backup` com o limite real de descritores esgotado no inventário.
+
+    Depois de uma passada que carrega os imports tardios, o limite é baixado até o
+    menor descritor livre: a próxima abertura da atestação recebe EMFILE do
+    kernel. O limite volta depois, para o diário poder ser escrito.
+    """
+    import argparse
+    import os
+    import resource
+    from unittest.mock import patch
+
+    from kairos_cli.backup import run_backup
+    from kairos_skills import publication_backup
+
+    original = publication_backup.publication_backup_inventory
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+
+    def exhausted(*args, **kwargs):
+        # Passada de aquecimento: imports tardios não podem ser o alvo do EMFILE.
+        original(*args, **kwargs)
+        lowest = os.open(os.devnull, os.O_RDONLY)
+        os.close(lowest)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (lowest, hard))
+        try:
+            return original(*args, **kwargs)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    try:
+        with patch.object(publication_backup, "publication_backup_inventory", exhausted):
+            code = run_backup(home, argparse.Namespace(output=str(archive), json=True))
+        pipe.send(code)
+    finally:
+        pipe.close()

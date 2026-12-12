@@ -3,7 +3,7 @@ import { api } from "../api.js";
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (character) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
-const services = { web: "Web", chat: "Chat", search: "Busca", cron: "Agendamentos" };
+const services = { web: "Web", chat: "Chat", search: "Busca", cron: "Agendamentos", backup: "Backup" };
 const levels = { info: "Informação", warning: "Atenção", error: "Erro" };
 const counters = { api_calls: "Chamadas ao modelo", input_tokens: "Tokens de entrada",
   output_tokens: "Tokens de saída", results: "Resultados" };

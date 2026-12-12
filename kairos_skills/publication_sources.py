@@ -8,7 +8,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from kairos_filesystem.descriptors import check_chain, open_directory, open_fd, same_entry
+from kairos_filesystem.descriptors import attest_chain, open_directory, open_fd, same_entry
 from kairos_filesystem.tree import _metadata, observed_mount_id
 from kairos_skills.mutation_contract import (
     SkillMutationError,
@@ -54,7 +54,6 @@ class PublicationContext:
         self._stack = stack
         self._closed = False
         self._fd, self._chain = open_directory(stack, self.root)
-        self._mounts = {fd: observed_mount_id(fd) for _, _, fd in self._chain}
         value = _metadata(self._fd, observed_mount_id(self._fd))
         self._root_identity = value.st_dev, value.st_ino, observed_mount_id(self._fd)
         self._bundled = {}
@@ -106,7 +105,6 @@ class PublicationContext:
                 continue
             child = open_fd(self._stack, name, os.O_RDONLY | os.O_DIRECTORY, parent=fd)
             self._chain.append((fd, name, child))
-            self._mounts[child] = observed_mount_id(child)
             _metadata(child, self.root_identity[2])
             try:
                 skill = os.stat("SKILL.md", dir_fd=child, follow_symlinks=False)
@@ -125,12 +123,7 @@ class PublicationContext:
             raise SkillMutationError("conflict", "Fonte de publicação encerrada.")
         self._policy.revalidate()
         with publication_errors():
-            check_chain(self._chain)
-            for parent, name, fd in self._chain:
-                with ExitStack() as current_stack:
-                    current = open_fd(current_stack, name, os.O_PATH, parent=parent)
-                    if observed_mount_id(current) != self._mounts[fd]:
-                        raise SkillMutationError("conflict", "Montagem da fonte alterada.")
+            attest_chain(self._chain)
             value = _metadata(self._fd, self.root_identity[2])
             if (value.st_dev, value.st_ino, observed_mount_id(self._fd)) != self.root_identity:
                 raise SkillMutationError("conflict", "Raiz da fonte alterada.")
@@ -142,14 +135,7 @@ class PublicationContext:
                 ):
                     raise SkillMutationError("conflict", "Inventário bundled alterado.")
             for chain, handles in self._observations.values():
-                check_chain(chain)
-                for parent, name, fd in chain:
-                    with ExitStack() as current_stack:
-                        current = open_fd(current_stack, name, os.O_PATH, parent=parent)
-                        if observed_mount_id(current) != observed_mount_id(fd):
-                            raise SkillMutationError(
-                                "conflict", "Montagem da cadeia da fonte alterada."
-                            )
+                attest_chain(chain)
                 for parent, name, fd, stamp, mount in handles:
                     same_entry(parent, name, fd)
                     with ExitStack() as current_stack:

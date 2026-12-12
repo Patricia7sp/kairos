@@ -9,12 +9,17 @@ import stat
 import sys
 import tarfile
 import tempfile
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from kairos_filesystem.contract import FilesystemError
 from kairos_filesystem.descriptors import check_chain, open_directory, open_fd, same_entry
+from kairos_observability.service_events import (
+    BACKUP_CHECKS,
+    BACKUP_STAGES,
+    record_service_event,
+)
 from kairos_skills.mutation_contract import SkillMutationError
 from kairos_state.skill_writer import skill_ledger_version
 
@@ -230,6 +235,17 @@ def _publication_area_safe(home):
             raise BackupBoundaryError
 
 
+@contextmanager
+def _stage(name):
+    """Anota em que etapa do backup a recusa de publicação nasceu; a mais interna vence."""
+    try:
+        yield
+    except SkillMutationError as error:
+        if getattr(error, "backup_stage", None) is None:
+            error.backup_stage = name
+        raise
+
+
 def _archive_publications(home, archive, *, output, directory, descriptor, chain):
     from kairos_skills.catalog import catalog_home_id
     from kairos_skills.mutation_lock import skill_mutation_lock
@@ -241,14 +257,22 @@ def _archive_publications(home, archive, *, output, directory, descriptor, chain
     from kairos_state.migrations import canonical_fingerprint
     from kairos_state.repositories.skill_publications import SkillPublicationRepository
 
-    with skill_mutation_lock(home), database_connection(home) as connection:
+    with (
+        _stage("lock"),
+        skill_mutation_lock(home),
+        _stage("database"),
+        database_connection(home) as connection,
+        _stage("ledger"),
+    ):
         _check_database(directory, descriptor, chain)
         version = _observed_version(connection) if connection is not None else None
         if skill_ledger_version(version) != 11:
             raise BackupBoundaryError
         repository = SkillPublicationRepository(connection, home_id=catalog_home_id(home))
-        before = publication_backup_inventory(home, repository)
-        check_manifest = _backup_manifest_guard(home, directory)
+        with _stage("inventory"):
+            before = publication_backup_inventory(home, repository)
+        with _stage("manifest"):
+            check_manifest = _backup_manifest_guard(home, directory)
         _publication_area_safe(home)
         fingerprint = canonical_fingerprint(connection)
 
@@ -259,18 +283,22 @@ def _archive_publications(home, archive, *, output, directory, descriptor, chain
             ):
                 raise BackupBoundaryError
 
-        files = _archive_home_contents(
-            home,
-            archive,
-            output=output,
-            snapshot_guard=snapshot_guard,
-            required_roots=tuple(Path(entry.relative_path) for entry in before),
-        )
-        validate_publication_archive(archive, before)
+        with _stage("archive"):
+            files = _archive_home_contents(
+                home,
+                archive,
+                output=output,
+                snapshot_guard=snapshot_guard,
+                required_roots=tuple(Path(entry.relative_path) for entry in before),
+            )
+        with _stage("archive_inventory"):
+            validate_publication_archive(archive, before)
         _check_database(directory, descriptor, chain)
-        if publication_backup_inventory(home, repository) != before:
-            raise BackupBoundaryError
-        check_manifest()
+        with _stage("inventory_recheck"):
+            if publication_backup_inventory(home, repository) != before:
+                raise BackupBoundaryError
+        with _stage("manifest"):
+            check_manifest()
         _publication_area_safe(home)
         return files
 
@@ -345,7 +373,39 @@ def _archive_and_publish(home, partial, archive, descriptor):
         return files, observed.st_size
 
 
-def _publication_backup_error(error):
+def publication_refusal_diagnosis(error: BaseException) -> tuple[str, str | None]:
+    """Verificação que falhou e errno, a partir só de códigos fixos da cadeia de causas.
+
+    Mensagens e caminhos nunca saem daqui: só `reason` da lista fechada do diário
+    e o nome simbólico do errno. Entre códigos conhecidos, o da causa mais
+    interna é o mais específico; um `reason` fora da lista só vira "other" se
+    nenhum código conhecido aparecer na cadeia.
+    """
+    known = number = None
+    foreign = False
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        reason = getattr(current, "reason", None)
+        if isinstance(reason, str) and reason in BACKUP_CHECKS:
+            known = reason
+        elif reason is not None:
+            foreign = True
+        if isinstance(current, OSError) and current.errno in errno.errorcode:
+            number = errno.errorcode[current.errno]
+        current = current.__cause__ or current.__context__
+    if known is not None:
+        return known, number
+    if foreign:
+        return "other", number
+    return ("os_error" if number is not None else "unclassified"), number
+
+
+def _publication_backup_error(home, error):
+    check, number = publication_refusal_diagnosis(error)
+    stage = getattr(error, "backup_stage", None)
+    stage = stage if isinstance(stage, str) and stage in BACKUP_STAGES else "unknown"
     _LOGGER.warning(
         "backup_publication_refused",
         extra={
@@ -355,8 +415,15 @@ def _publication_backup_error(error):
             "kind": error.kind,
             "operation_id": error.operation_id,
             "reason": "publication_artifacts_unverified",
+            "stage": stage,
+            "check": check,
+            "errno": number,
         },
     )
+    meta = {"status": error.kind, "stage": stage, "check": check}
+    if number is not None:
+        meta["errno"] = number
+    record_service_event(home, "backup.publication_refused", meta=meta)
     message = (
         "kairos: não foi possível atestar os artefatos de publicação; backup anterior preservado."
     )
@@ -409,7 +476,7 @@ def run_backup(home: Path, args) -> int:
             files, size = _archive_and_publish(home, partial, archive, descriptor.fileno())
         partial = None
     except SkillMutationError as error:
-        _publication_backup_error(error)
+        _publication_backup_error(home, error)
         return 1
     except (BackupBoundaryError, FilesystemError):
         _LOGGER.warning(

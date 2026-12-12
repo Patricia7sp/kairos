@@ -17,10 +17,9 @@ from kairos_skills.identification_contract import InstallationEvidence, SkillIde
 from kairos_skills.mutation_contract import SkillMutationError, SkillMutationState, validate_name
 from kairos_skills.mutation_io import (
     _filesystem_errors,
-    check_chain,
+    attest_chain,
     io_errors,
     open_directory,
-    open_fd,
 )
 from kairos_skills.org_policy import OrgPolicySession
 from kairos_skills.org_policy_guard import attest_policy_home, repository_guard
@@ -39,18 +38,12 @@ def read_installation_capture(home: Path, name: str) -> TreeCapture:
     with io_errors(), _filesystem_errors(), ExitStack() as stack:
         try:
             installed, chain = open_directory(stack, Path(home) / "skills", create=False)
-            mounts = {fd: observed_mount_id(fd) for _, _, fd in chain}
-            mounts[installed] = observed_mount_id(installed)
+            mount = observed_mount_id(installed)
 
             def check():
-                check_chain(chain)
-                if any(observed_mount_id(fd) != mount for fd, mount in mounts.items()):
+                attest_chain(chain)
+                if observed_mount_id(installed) != mount:
                     raise _changed()
-                with ExitStack() as observed:
-                    for parent, component, fd in chain:
-                        current = open_fd(observed, component, os.O_PATH, parent=parent)
-                        if observed_mount_id(current) != mounts[fd]:
-                            raise _changed()
 
             check()
             os.stat(name, dir_fd=installed, follow_symlinks=False)

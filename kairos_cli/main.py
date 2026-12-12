@@ -664,7 +664,7 @@ def _runtime_args(command: str, parser, *, session: bool) -> None:
 
 def _logs_args(parser) -> None:
     parser.add_argument("--limit", type=_logs_limit, default=50, help="Máximo de eventos (1–200)")
-    parser.add_argument("--service", choices=("web", "chat", "search", "cron"))
+    parser.add_argument("--service", choices=("web", "chat", "search", "cron", "backup"))
     parser.add_argument("--level", choices=("info", "warning", "error"))
 
 

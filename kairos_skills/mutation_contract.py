@@ -17,12 +17,21 @@ from kairos_skills.runtime import MAX_SKILL_BYTES, SkillSelectionError, validate
 class SkillMutationError(ValueError):
     """Erro público, sem valores da fonte ou exceções de backend."""
 
-    def __init__(self, kind: str, message: str, *, operation_id: str | None = None):
+    def __init__(
+        self,
+        kind: str,
+        message: str,
+        *,
+        operation_id: str | None = None,
+        reason: str | None = None,
+    ):
         if kind not in {"input", "conflict", "io", "corrupt", "unavailable", "denied"}:
             raise ValueError("Categoria de erro inválida.")
         super().__init__(message)
         self.kind = kind
         self.operation_id = operation_id
+        # Código fixo da verificação que falhou; só para o diário operacional.
+        self.reason = reason
 
 
 def require(condition: bool, message: str = "Registro de autoria inválido.") -> None:

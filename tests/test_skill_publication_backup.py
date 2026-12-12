@@ -497,6 +497,158 @@ class PublicationBackupTests(PublicationServiceFixture):
         self.assertTrue(error)
         self.assertEqual(archive.read_bytes(), b"previous archive sentinel")
 
+    def test_publication_refusal_journals_the_failed_check_without_details(self):
+        from kairos_observability.service_events import read_service_events
+
+        record = self.stopped("publish")
+        shutil.rmtree(self.home / ".skill-publications" / record.operation_id / "previous")
+        code, _out, error = self.backup(self.root / "backup.tar.gz")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("publication_artifact", error)
+        events = read_service_events(self.home, service="backup")["events"]
+        self.assertEqual(
+            [(event["code"], event["meta"]) for event in events],
+            [
+                (
+                    "backup.publication_refused",
+                    {"status": "conflict", "stage": "inventory", "check": "publication_artifact"},
+                )
+            ],
+        )
+
+    def test_unknown_reason_codes_are_reported_as_other(self):
+        from kairos_cli.backup import publication_refusal_diagnosis
+
+        class Foreign(Exception):
+            reason = "token_abc_do_usuario"
+
+        try:
+            try:
+                raise Foreign
+            except Foreign:
+                raise SkillMutationError("conflict", "recusa") from None
+        except SkillMutationError as error:
+            self.assertEqual(publication_refusal_diagnosis(error), ("other", None))
+
+    def test_foreign_inner_reason_does_not_hide_a_known_code(self):
+        from kairos_cli.backup import publication_refusal_diagnosis
+        from kairos_filesystem.contract import FilesystemError
+
+        class Foreign(Exception):
+            reason = "token_abc_do_usuario"
+
+        try:
+            try:
+                try:
+                    raise Foreign
+                except Foreign:
+                    raise FilesystemError(
+                        "unavailable", "sem montagem", reason="mount_identity"
+                    ) from None
+            except FilesystemError:
+                raise SkillMutationError("unavailable", "recusa") from None
+        except SkillMutationError as error:
+            self.assertEqual(publication_refusal_diagnosis(error), ("mount_identity", None))
+
+    def test_unknown_stage_is_journaled_as_unknown(self):
+        from kairos_cli.backup import _publication_backup_error
+        from kairos_observability.service_events import read_service_events
+
+        error = SkillMutationError("conflict", "recusa", reason="publication_artifact")
+        error.backup_stage = "/etc/passwd"
+        with redirect_stderr(io.StringIO()):
+            _publication_backup_error(self.home, error)
+        events = read_service_events(self.home, service="backup")["events"]
+        self.assertEqual(
+            [event["meta"] for event in events],
+            [{"status": "conflict", "stage": "unknown", "check": "publication_artifact"}],
+        )
+
+    def test_database_refusal_is_attributed_to_its_stage(self):
+        from contextlib import contextmanager
+
+        from kairos_observability.service_events import read_service_events
+
+        self.stopped("retire")
+
+        @contextmanager
+        def unavailable(_home, **_kwargs):
+            raise SkillMutationError("unavailable", "Abertura segura do banco indisponível.")
+            yield
+
+        with patch("kairos_skills.removal_state.database_connection", unavailable):
+            code, _out, _error = self.backup(self.root / "backup.tar.gz")
+        self.assertNotEqual(code, 0)
+        events = read_service_events(self.home, service="backup")["events"]
+        self.assertEqual(
+            [event["meta"] for event in events],
+            [{"status": "unavailable", "stage": "database", "check": "unclassified"}],
+        )
+
+    def test_descriptor_exhaustion_during_attestation_is_named_in_journal(self):
+        import errno
+
+        from kairos_filesystem import descriptors
+        from kairos_observability.service_events import read_service_events
+
+        self.stopped("retire")
+        real = descriptors.observed_mount_id
+
+        def exhausted(fd):
+            with patch.object(
+                descriptors, "open", side_effect=OSError(errno.EMFILE, "Too many open files")
+            ):
+                return real(fd)
+
+        with patch("kairos_filesystem.tree.observed_mount_id", side_effect=exhausted):
+            code, _out, error = self.backup(self.root / "backup.tar.gz")
+        self.assertNotEqual(code, 0)
+        self.assertIn("não foi possível atestar os artefatos de publicação", error)
+        self.assertNotIn("EMFILE", error)
+        events = read_service_events(self.home, service="backup")["events"]
+        self.assertEqual(
+            [event["meta"] for event in events],
+            [
+                {
+                    "status": "unavailable",
+                    "stage": "inventory",
+                    "check": "mount_identity",
+                    "errno": "EMFILE",
+                }
+            ],
+        )
+
+    def test_real_descriptor_exhaustion_is_journaled_with_emfile(self):
+        from skill_publication_fixtures import exhausted_descriptors_backup_worker
+
+        from kairos_observability.service_events import read_service_events
+
+        self.stopped("retire")
+        archive = self.root / "backup.tar.gz"
+        context = multiprocessing.get_context("spawn")
+        parent, child = context.Pipe()
+        process = context.Process(
+            target=exhausted_descriptors_backup_worker, args=(self.home, archive, child)
+        )
+        process.start()
+        try:
+            self.assertTrue(parent.poll(120), "Backup não concluiu no subprocesso.")
+            self.assertNotEqual(parent.recv(), 0)
+            process.join(10)
+            self.assertEqual(process.exitcode, 0)
+        finally:
+            if process.is_alive():
+                process.kill()
+                process.join(5)
+            parent.close()
+            child.close()
+        self.assertFalse(archive.exists())
+        events = read_service_events(self.home, service="backup")["events"]
+        self.assertEqual(
+            [event["meta"] for event in events],
+            [{"status": "io", "stage": "inventory", "check": "os_error", "errno": "EMFILE"}],
+        )
+
     def test_restore_new_inodes_has_no_new_authority(self):
         from kairos_skills.publication_backup import validate_restored_publication
 

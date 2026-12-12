@@ -111,7 +111,9 @@ def validate_publication_archive(archive, entries):
 def _archive_expect(condition):
     if not condition:
         raise SkillMutationError(
-            "conflict", "Arquivo de backup não conserva o inventário de publicação."
+            "conflict",
+            "Arquivo de backup não conserva o inventário de publicação.",
+            reason="archive_inventory",
         )
 
 
@@ -148,9 +150,10 @@ def _private_area(home, record):
             home / ".skill-publications" / record.operation_id,
         ):
             fd, chain = open_directory(stack, path)
-            require(
-                stat.S_IMODE(os.fstat(fd).st_mode) == 0o700, "Área privada de publicação alterada."
-            )
+            if stat.S_IMODE(os.fstat(fd).st_mode) != 0o700:
+                raise SkillMutationError(
+                    "input", "Área privada de publicação alterada.", reason="private_area"
+                )
             check_chain(chain)
 
 
@@ -159,6 +162,7 @@ def _refuse(record):
         "conflict",
         "Artefato de publicação ausente ou divergente; backup anterior preservado.",
         operation_id=record.operation_id,
+        reason="publication_artifact",
     )
 
 
@@ -290,6 +294,7 @@ def publication_backup_inventory(
             "conflict",
             "Histórico de outro home contém referências que este backup integral não pode ignorar.",
             operation_id=foreign[0],
+            reason="foreign_history",
         )
     for record in records:
         for entry in _record_inventory(

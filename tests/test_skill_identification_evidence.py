@@ -19,6 +19,7 @@ import kairos_filesystem.tree as tree_io
 import kairos_skills.removal_origin as origin
 from kairos_domain.ownership import Actor, Provenance
 from kairos_filesystem.contract import TreeCapture
+from kairos_filesystem.descriptors import chain_descriptors
 from kairos_skills.catalog import catalog_home_id
 from kairos_skills.mutation_contract import (
     SkillMutationAction,
@@ -536,7 +537,8 @@ class OriginEvidenceTests(unittest.TestCase):
             nonlocal changed
             original(chain)
             if not changed and any(
-                os.fstat(fd).st_ino == fixture.bundle.stat().st_ino for _, _, fd in chain
+                os.fstat(fd).st_ino == fixture.bundle.stat().st_ino
+                for fd in chain_descriptors(chain)
             ):
                 changed = True
                 shutil.copytree(fixture.target, fixture.bundle / "example")

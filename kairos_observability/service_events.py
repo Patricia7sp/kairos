@@ -6,6 +6,7 @@ import asyncio
 import fcntl
 import json
 import os
+import re
 import stat
 import time
 from collections.abc import Iterator
@@ -14,7 +15,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-__all__ = ["read_service_events", "record_service_event", "record_service_event_async"]
+__all__ = [
+    "BACKUP_CHECKS",
+    "BACKUP_STAGES",
+    "read_service_events",
+    "record_service_event",
+    "record_service_event_async",
+]
 
 _MAX_FILE_BYTES = 512 * 1024
 _MAX_LINE_BYTES = 4096
@@ -31,8 +38,42 @@ _META_STRING = {
     "tool": 64,
     "integration": 32,
     "error": 96,
+    "stage": 32,
+    "check": 48,
+    "errno": 16,
 }
 _META_INT = {"duration_ms": (0, 86_400_000)}
+# Diagnóstico de backup: só códigos conhecidos entram no diário.
+BACKUP_STAGES = frozenset(
+    {
+        "lock",
+        "database",
+        "ledger",
+        "inventory",
+        "manifest",
+        "archive",
+        "archive_inventory",
+        "inventory_recheck",
+        "unknown",
+    }
+)
+BACKUP_CHECKS = frozenset(
+    {
+        "mount_identity",
+        "entry_identity",
+        "path_identity",
+        "inode_identity",
+        "publication_artifact",
+        "archive_inventory",
+        "foreign_history",
+        "private_area",
+        "os_error",
+        "unclassified",
+        "other",
+    }
+)
+_META_ENUM = {"stage": BACKUP_STAGES, "check": BACKUP_CHECKS}
+_META_PATTERN = {"errno": re.compile(r"E[A-Z0-9]{1,15}")}
 _CATALOG = {
     "web.started": ("web", "info", "Serviço web iniciado."),
     "web.stopped": ("web", "info", "Serviço web encerrado."),
@@ -46,6 +87,11 @@ _CATALOG = {
     "cron.unknown": ("cron", "warning", "Resultado da execução agendada desconhecido."),
     "cron.no_change": ("cron", "info", "Fonte do monitor não mudou; o agente não rodou."),
     "cron.monitor_error": ("cron", "error", "Fonte do monitor falhou; o agente não rodou."),
+    "backup.publication_refused": (
+        "backup",
+        "error",
+        "Backup recusado: artefatos de publicação não atestados.",
+    ),
 }
 _SERVICES = frozenset(item[0] for item in _CATALOG.values())
 _LEVELS = frozenset(item[1] for item in _CATALOG.values())
@@ -71,6 +117,10 @@ def _validated_meta(value: object) -> dict[str, str | int]:
         if key in _META_STRING:
             if not isinstance(item, str) or not item.strip() or len(item) > _META_STRING[key]:
                 raise ValueError("invalid meta string")
+            if key in _META_ENUM and item not in _META_ENUM[key]:
+                raise ValueError("unknown meta code")
+            if key in _META_PATTERN and not _META_PATTERN[key].fullmatch(item):
+                raise ValueError("invalid meta code")
             result[key] = item.strip()
         elif key in _META_INT:
             lowest, highest = _META_INT[key]
