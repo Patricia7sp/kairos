@@ -34,8 +34,10 @@ CREATE TABLE audit_runs (
 );
 """
 
-AUDIT_SUPERVISION_SQL = """
-ALTER TABLE audit_runs RENAME TO audit_runs_v14;
+
+def _supervised_table(*, timeout: bool = False):
+    timeout_code = ", 'audit_timeout'" if timeout else ""
+    return f"""
 CREATE TABLE audit_runs (
     id TEXT PRIMARY KEY NOT NULL,
     principal TEXT NOT NULL,
@@ -52,7 +54,7 @@ CREATE TABLE audit_runs (
     policy_outcome TEXT NOT NULL CHECK(policy_outcome IN ('pass', 'fail', 'unknown')),
     result_json TEXT,
     error_code TEXT CHECK(error_code IN (
-        'authority_denied', 'audit_execution_failed', 'invalid_result', 'audit_interrupted'
+        'authority_denied', 'audit_execution_failed', 'invalid_result', 'audit_interrupted'{timeout_code}
     )),
     collector_device INTEGER,
     collector_inode INTEGER,
@@ -69,7 +71,7 @@ CREATE TABLE audit_runs (
         OR (execution_state = 'failed' AND (
             (result_json IS NOT NULL AND error_code IS NULL)
             OR (result_json IS NULL AND error_code IS NOT NULL AND error_code IN (
-                'authority_denied', 'audit_execution_failed', 'invalid_result'
+                'authority_denied', 'audit_execution_failed', 'invalid_result'{timeout_code}
             ) AND policy_outcome = 'unknown')
         ))
         OR (result_json IS NULL AND policy_outcome = 'unknown' AND (
@@ -81,6 +83,13 @@ CREATE TABLE audit_runs (
         ))
     )
 );
+"""
+
+
+AUDIT_SUPERVISION_SQL = (
+    "ALTER TABLE audit_runs RENAME TO audit_runs_v14;"
+    + _supervised_table()
+    + """
 INSERT INTO audit_runs (
     rowid, id, principal, project, revision, profile, idempotency_key, scope_digest, started_at,
     ended_at, execution_state, policy_outcome, result_json, error_code
@@ -89,8 +98,21 @@ SELECT rowid, id, principal, project, revision, profile, idempotency_key, scope_
     ended_at, execution_state, policy_outcome, result_json, error_code FROM audit_runs_v14;
 DROP TABLE audit_runs_v14;
 """
+)
 
-AUDIT_RESTORE_SQL = """
+
+_AUDIT_RUN_TRIGGERS_SQL = """
+CREATE TRIGGER audit_runs_insert BEFORE INSERT ON audit_runs
+WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit runs require seal'); END;
+CREATE TRIGGER audit_runs_update BEFORE UPDATE ON audit_runs
+WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit runs require seal'); END;
+CREATE TRIGGER audit_runs_delete BEFORE DELETE ON audit_runs
+WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit runs require seal'); END;
+"""
+
+
+AUDIT_RESTORE_SQL = (
+    """
 CREATE TABLE audit_state_guard (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
     token TEXT NOT NULL CHECK(length(token) = 64)
@@ -101,10 +123,24 @@ CREATE TRIGGER audit_guard_update BEFORE UPDATE ON audit_state_guard
 WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit state requires seal'); END;
 CREATE TRIGGER audit_guard_delete BEFORE DELETE ON audit_state_guard
 WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit state requires seal'); END;
-CREATE TRIGGER audit_runs_insert BEFORE INSERT ON audit_runs
-WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit runs require seal'); END;
-CREATE TRIGGER audit_runs_update BEFORE UPDATE ON audit_runs
-WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit runs require seal'); END;
-CREATE TRIGGER audit_runs_delete BEFORE DELETE ON audit_runs
-WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit runs require seal'); END;
 """
+    + _AUDIT_RUN_TRIGGERS_SQL
+)
+
+
+AUDIT_TIMEOUT_SQL = (
+    "ALTER TABLE audit_runs RENAME TO audit_runs_v16;"
+    + _supervised_table(timeout=True)
+    + """
+INSERT INTO audit_runs (
+    rowid, id, principal, project, revision, profile, idempotency_key, scope_digest, started_at,
+    ended_at, execution_state, policy_outcome, result_json, error_code, collector_device,
+    collector_inode, cancel_requested_at
+)
+SELECT rowid, id, principal, project, revision, profile, idempotency_key, scope_digest, started_at,
+    ended_at, execution_state, policy_outcome, result_json, error_code, collector_device,
+    collector_inode, cancel_requested_at FROM audit_runs_v16;
+DROP TABLE audit_runs_v16;
+"""
+    + _AUDIT_RUN_TRIGGERS_SQL
+)

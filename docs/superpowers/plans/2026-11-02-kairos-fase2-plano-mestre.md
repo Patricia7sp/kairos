@@ -385,10 +385,19 @@ política, versões e contagens por severidade.
 O cancelamento interno é cooperativo e idempotente. A intenção fica no
 `state.db` enquanto a etapa em curso termina. O coletor verifica a intenção
 antes de iniciar a captura ou os detectores e antes de confirmar um resultado.
+Uma coleta nova ocupa a única vaga da instalação. A trava exclusiva é
+compartilhada pelo supervisor e por seu processo filho, inclusive se o
+supervisor cair. Uma repetição autorizada recupera a referência existente com
+a vaga ocupada. Uma chave nova recebe `audit_capacity_unavailable` e a
+admissão continua sem nova linha. A captura e a análise no filho têm prazo
+padrão de 60 segundos. A migração v17 registra `audit_timeout` na coluna de
+erro somente após confirmar a saída. Um pedido de cancelamento já gravado
+vence essa corrida na mesma transação. Se a parada não puder ser comprovada, a execução segue
+inconclusiva e o filho retém a trava até a própria saída.
 Resultados já gravados permanecem disponíveis sob autorização vigente. A
 consulta reconcilia uma interrupção ao obter a trava exclusiva no mesmo
 arquivo privado que o coletor manteve aberto durante a execução. Enquanto
-qualquer coletor ainda detiver a trava compartilhada, a consulta mantém
+o coletor ainda detiver a trava exclusiva, a consulta mantém
 `running` para execuções sem encerramento confirmado. Admissões legadas sem
 identidade da trava continuam inconclusivas.
 
@@ -399,9 +408,10 @@ admissão e a consulta. Uma cópia antiga no mesmo inode também perde o víncul
 se houve mutação de auditoria depois da cópia. O reset da autoridade fecha
 admissão, consulta e mutações mesmo com o selo intacto. Backups que também
 reponham a custódia externa anulam essa comparação e ficam fora do protocolo.
-A reabertura coordenada, a consulta histórica administrativa, os limites de
-prazo e capacidade do coletor, as integrações com E2 e E4 e a publicação em
-produção ficam para incrementos seguintes.
+A reabertura coordenada usa uma marca durável na custódia externa, invalida
+concessões e mantém o serviço fechado até confirmar o novo selo e a nova
+geração da autoridade. A consulta histórica administrativa, as integrações
+com E2 e E4 e a publicação em produção ficam para incrementos seguintes.
 
 Para a primeira ativação interna, migre a base e pare os consumidores. Execute
 o provisionamento abaixo com o UID do serviço. O terceiro argumento deve ser
@@ -424,6 +434,31 @@ espera da trava do selo limita a contenção desse mecanismo. Se a gravação
 final expirar aguardando o selo, a consulta posterior reconcilia a execução
 interrompida quando puder comprovar a parada. O SQLite usa a durabilidade
 `FULL` com o modo de journal selecionado pela conexão do projeto.
+
+Para restaurar, pare todos os consumidores e preserve as duas bases e a
+custódia atual. A administração executa `AuditRecovery(...).prepare()` com
+os mesmos caminhos usados no serviço e guarda o identificador retornado.
+Migre a cópia do estado em separado até a versão atual. Instale cópias
+consistentes do SQLite no mesmo diretório e em novos inodes,
+sincronizando os arquivos e diretórios. Preserve as travas existentes. Se
+houver sidecars, resolva-os offline com o SQLite ou restaure arquivos
+autocontidos em um destino limpo. A reabertura recusa sidecars e nunca os
+remove. Uma restauração apenas do estado também precisa do preparo e do
+reset da autoridade.
+
+Depois da instalação, execute `AuditRecovery(...).reopen(identificador)`
+com o mesmo UID. O mecanismo vincula a tentativa às bases selecionadas, mantém
+os resultados anteriores sob acesso restrito e marca como interrompida uma
+coleta ainda registrada quando comprovar a parada. Coletores de identidade
+desconhecida exigem intervenção antes de reabrir. Complete novamente com o
+mesmo identificador se houver interrupção durante o procedimento. Recadastre
+os projetos e emita novas concessões só após a conclusão.
+
+Após uma interrupção, trate sidecars que pertencem à tentativa no SQLite
+offline, mantendo os mesmos inodes das bases já vinculadas. Preserve os
+journals até concluir a recuperação do próprio SQLite. Durante um preparo
+pendente, use `AuditRecovery` para a reabertura. O reset isolado da autoridade
+é reservado ao procedimento anterior.
 
 - [ ] RED: submissão repetida, chave conflitante, perda de disco, cancelamento, morte durante coleta e recuperação sem reexecução incerta.
 - [ ] Persistir solicitação/escopo antes de iniciar o trabalho; offload de detector não bloqueia o loop interativo. Resultado e artefatos usam o mesmo run_id/projeto.

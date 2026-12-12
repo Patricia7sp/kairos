@@ -13,7 +13,13 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from kairos_filesystem.descriptors import check_chain, open_directory, open_fd, same_entry
+from kairos_filesystem.descriptors import (
+    check_chain,
+    open_directory,
+    open_fd,
+    require_sqlite_without_sidecars,
+    same_entry,
+)
 
 DB = "audit-authority.sqlite3"
 LOCK = "audit-authority.lock"
@@ -149,13 +155,19 @@ def _schema(conn, ddl):
         conn.execute(statement)
 
 
+@dataclass(frozen=True, slots=True)
+class CollectorLease:
+    descriptor: int
+    identity: tuple[int, int]
+
+
 class AuthorityStore:
     def __init__(self, home: Path):
         require(home.is_absolute())
         self.home = home
 
     @contextmanager
-    def collector_lock(self, *, recover=False, provision=False):
+    def collector_lock(self, *, recover=False, provision=False, descriptor=False):
         """Vincula coleta e prova de inatividade ao mesmo inode privado."""
         with ExitStack() as stack:
             directory, chain = open_directory(stack, self.home)
@@ -184,7 +196,17 @@ class AuthorityStore:
             if not recover or provision:
                 os.fsync(directory)
             handle = os.fstat(fd)
-            yield handle.st_dev, handle.st_ino
+            identity = (handle.st_dev, handle.st_ino)
+            yield CollectorLease(fd, identity) if descriptor else identity
+
+    def attest_collector(self, fd):
+        with ExitStack() as stack:
+            directory, chain = open_directory(stack, self.home)
+            _private(directory, directory=True)
+            _private(fd)
+            check_chain(chain)
+            same_entry(directory, COLLECTOR_LOCK, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     @contextmanager
     def connection(self, *, initialize=False, write=False):
@@ -193,7 +215,14 @@ class AuthorityStore:
 
     @contextmanager
     def _connection(
-        self, *, initialize=False, write=False, migrate=False, restore=False, nowait=False
+        self,
+        *,
+        initialize=False,
+        write=False,
+        migrate=False,
+        restore=False,
+        nowait=False,
+        offline=False,
     ):
         with ExitStack() as stack:
             directory, _ = open_directory(stack, self.home)
@@ -206,6 +235,8 @@ class AuthorityStore:
             lock_mode = fcntl.LOCK_EX | fcntl.LOCK_NB if nowait else fcntl.LOCK_EX
             fcntl.flock(lock, lock_mode)
             same_entry(directory, LOCK, lock)
+            if offline:
+                require_sqlite_without_sidecars(directory, DB)
             fd = open_fd(stack, DB, flags, parent=directory)
             _private(fd)
             mode = "rw" if write or initialize else "ro"
@@ -280,19 +311,46 @@ class AuthorityStore:
         with self._connection(write=True, restore=True) as (conn, binding):
             old = [tuple(r) for r in conn.execute("SELECT * FROM binding LIMIT 2")]
             require(len(old) == 1 and old[0][2:] != binding[2:])
+            self.reset_restore_state(conn, binding, active=False)
+
+    @contextmanager
+    def coordinate_restore(self, *, preparing):
+        """Usa o lock e o coletor originais até concluir a fase administrativa."""
+        with self._connection(write=True, restore=not preparing, nowait=True, offline=True) as (
+            db,
+            binding,
+        ):
+            old = [tuple(row) for row in db.execute("SELECT * FROM binding LIMIT 2")]
+            require(len(old) == 1 and old[0][:2] == binding[:2])
+            with self.collector_lock(recover=True) as collector:
+                if collector is None:
+                    raise BlockingIOError()
+                yield db, binding, collector
+
+    @staticmethod
+    def reset_restore_state(conn, binding, *, active, epoch=None):
+        if epoch is None:
             require(conn.execute("UPDATE policy SET epoch=epoch+1 WHERE singleton=1").rowcount == 1)
-            conn.execute(
-                """UPDATE audit_exceptions SET revoked_at=?,revoked_by='local:restore',
-                revocation_reason='authority_restored' WHERE revoked_at IS NULL""",
-                (Clock.read().utc,),
+        else:
+            require(
+                conn.execute(
+                    "UPDATE policy SET epoch=? WHERE singleton=1 AND epoch<=?", (epoch, epoch)
+                ).rowcount
+                == 1
             )
-            conn.execute("DELETE FROM grants")
-            conn.execute("DELETE FROM exports")
-            conn.execute("DELETE FROM projects")
-            conn.execute(AUDIT_INSTALLATION)
-            conn.execute(
-                """INSERT INTO audit_state_installation VALUES (1,0)
-                ON CONFLICT(singleton) DO UPDATE SET active=0"""
-            )
-            conn.execute("DELETE FROM binding")
-            conn.execute("INSERT INTO binding VALUES(?,?,?,?)", binding)
+        conn.execute(
+            """UPDATE audit_exceptions SET revoked_at=?,revoked_by='local:restore',
+            revocation_reason='authority_restored' WHERE revoked_at IS NULL""",
+            (Clock.read().utc,),
+        )
+        conn.execute("DELETE FROM grants")
+        conn.execute("DELETE FROM exports")
+        conn.execute("DELETE FROM projects")
+        conn.execute(AUDIT_INSTALLATION)
+        conn.execute(
+            """INSERT INTO audit_state_installation (singleton,active) VALUES (1,?)
+            ON CONFLICT(singleton) DO UPDATE SET active=excluded.active""",
+            (int(active),),
+        )
+        conn.execute("DELETE FROM binding")
+        conn.execute("INSERT INTO binding VALUES(?,?,?,?)", binding)

@@ -13,7 +13,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kairos_state import schema as _schema
-from kairos_state.audit_schema import AUDIT_RESTORE_SQL, AUDIT_SCHEMA_SQL, AUDIT_SUPERVISION_SQL
+from kairos_state.audit_schema import (
+    AUDIT_RESTORE_SQL,
+    AUDIT_SCHEMA_SQL,
+    AUDIT_SUPERVISION_SQL,
+    AUDIT_TIMEOUT_SQL,
+)
 from kairos_state.connection import read_schema_version
 from kairos_state.cron_schema import CRON_SCHEMA_SQL
 from kairos_state.notepad_schema import NOTEPAD_SCHEMA_SQL
@@ -116,6 +121,10 @@ def _v16_audit_restore(conn: sqlite3.Connection) -> None:
     execute_schema(conn, AUDIT_RESTORE_SQL)
 
 
+def _v17_audit_timeout(conn: sqlite3.Connection) -> None:
+    execute_schema(conn, AUDIT_TIMEOUT_SQL)
+
+
 def _v3_cron_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, CRON_SCHEMA_SQL)
 
@@ -164,6 +173,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(14, "execuções persistidas de auditoria estática", _v14_audit_schema),
     Migration(15, "supervisão e cancelamento de auditorias", _v15_audit_supervision),
     Migration(16, "vínculo de auditorias com selo externo de restauração", _v16_audit_restore),
+    Migration(17, "registro explícito do prazo de auditoria", _v17_audit_timeout),
 )
 
 

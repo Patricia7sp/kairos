@@ -13,6 +13,10 @@ class AuditRequestConflict(RuntimeError):
     """A chave já admite uma solicitação para outra revisão ou escopo."""
 
 
+class AuditCollectorMismatch(RuntimeError):
+    """Uma admissão aberta pertence a outro domínio de trava."""
+
+
 @dataclass(frozen=True, slots=True)
 class AuditRun:
     """Um estado `running` registra admissão sem encerramento confirmado."""
@@ -41,21 +45,57 @@ class AuditRunRepository:
     def _write(self):
         return self._state.connection(write=True)
 
+    @staticmethod
+    def _existing(db, *, principal, project, revision, profile, key, scope_digest):
+        previous = db.execute(
+            """SELECT id,revision,profile,scope_digest FROM audit_runs
+            WHERE principal=? AND project=? AND idempotency_key=?""",
+            (principal, project, key),
+        ).fetchone()
+        if previous is None:
+            return None
+        if (previous["revision"], previous["profile"], previous["scope_digest"]) != (
+            revision,
+            profile,
+            scope_digest,
+        ):
+            raise AuditRequestConflict()
+        return previous["id"]
+
+    def existing(self, **selectors):
+        with self._state.connection() as db:
+            return self._existing(db, **selectors)
+
     def admit(self, *, run_id, principal, project, revision, profile, key, scope_digest, collector):
         with self._write() as db:
-            previous = db.execute(
-                """SELECT id,revision,profile,scope_digest FROM audit_runs
-                WHERE principal=? AND project=? AND idempotency_key=?""",
-                (principal, project, key),
-            ).fetchone()
+            previous = self._existing(
+                db,
+                principal=principal,
+                project=project,
+                revision=revision,
+                profile=profile,
+                key=key,
+                scope_digest=scope_digest,
+            )
             if previous is not None:
-                if (previous["revision"], previous["profile"], previous["scope_digest"]) != (
-                    revision,
-                    profile,
-                    scope_digest,
-                ):
-                    raise AuditRequestConflict()
-                return previous["id"], False
+                return previous, False
+            if (
+                db.execute(
+                    """SELECT 1 FROM audit_runs WHERE execution_state='running'
+                AND (collector_device IS NOT ? OR collector_inode IS NOT ?) LIMIT 1""",
+                    collector,
+                ).fetchone()
+                is not None
+            ):
+                raise AuditCollectorMismatch()
+            # O chamador detém a trava exclusiva. Nenhum coletor desta
+            # identidade pode continuar as linhas sem terminal confirmado.
+            db.execute(
+                """UPDATE audit_runs SET execution_state='interrupted', error_code='audit_interrupted',
+                    ended_at=MAX(?,started_at,COALESCE(cancel_requested_at,started_at))
+                WHERE execution_state='running' AND collector_device=? AND collector_inode=?""",
+                (time.time(), *collector),
+            )
             db.execute(
                 """INSERT INTO audit_runs
                 (id,principal,project,revision,profile,idempotency_key,scope_digest,started_at,
@@ -84,8 +124,11 @@ class AuditRunRepository:
             ).fetchone()
             if current is None:
                 raise sqlite3.DatabaseError("encerramento sem admissão ativa")
-            if current["cancel_requested_at"] is not None and result_json is not None:
-                execution_state, policy_outcome, result_json = "cancelled", "unknown", None
+            if current["cancel_requested_at"] is not None and (
+                result_json is not None or error_code == "audit_timeout"
+            ):
+                execution_state, policy_outcome = "cancelled", "unknown"
+                result_json, error_code = None, None
             db.execute(
                 """UPDATE audit_runs
                 SET ended_at=MAX(?,started_at,COALESCE(cancel_requested_at,started_at)),
@@ -93,6 +136,7 @@ class AuditRunRepository:
                 WHERE id=?""",
                 (time.time(), execution_state, policy_outcome, result_json, error_code, run_id),
             )
+            return execution_state
 
     def request_cancel(self, run_id):
         with self._write() as db:

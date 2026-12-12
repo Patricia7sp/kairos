@@ -14,10 +14,12 @@ from test_security_snapshot import MARKER, ORIGIN, SECRET, register, request
 
 from kairos_runtime.projects import export_project
 from kairos_security import snapshot as scanner
+from kairos_security.audit_worker import AuditProcessCancelled, collect_snapshot
 from kairos_security.service import AuditService
 from kairos_state import connect, initialize_schema
 from kairos_state.migrations import migrate
-from kairos_tools.authorization import BIND_RUNTIME_PROJECT, AuthorityDenied
+from kairos_state.repositories.audits import AuditRunRepository
+from kairos_tools.authorization import BIND_RUNTIME_PROJECT, AuthorityDenied, require
 
 PRINCIPAL = "web:operador"
 
@@ -36,7 +38,36 @@ def make_audit_setup(tmp_path):
 
 
 def audit_service(authority, state):
-    return AuditService(authority, state, anchor=authority.home.parent / "admin")
+    return inline_audit_service(authority, state, anchor=authority.home.parent / "admin")
+
+
+def inline_audit_service(authority, state, *, anchor):
+    service = AuditService(authority, state, anchor=anchor)
+    service._run_snapshot = inline_snapshot
+    return service
+
+
+def inline_snapshot(
+    authority, *, principal, project, revision, grant, scope, checkpoint, **_runner
+):
+    path, anchor, run_id = checkpoint
+    runs = AuditRunRepository(path, anchor, authority.home)
+
+    def observe_cancel():
+        with authority.snapshot_access(principal, project, revision, grant) as current:
+            require(current == scope)
+            if runs.cancel_requested(run_id):
+                raise AuditProcessCancelled()
+
+    return collect_snapshot(
+        authority,
+        principal=principal,
+        project=project,
+        revision=revision,
+        grant=grant,
+        scope=scope,
+        checkpoint=observe_cancel,
+    )
 
 
 @pytest.fixture

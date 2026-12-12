@@ -9,11 +9,11 @@ from time import time
 from uuid import uuid4
 
 import pytest
-from test_audit_service import PRINCIPAL
+from test_audit_service import PRINCIPAL, inline_audit_service
 from test_security_snapshot import register
 
 from kairos_security import snapshot as scanner
-from kairos_security.service import AuditRunFailed, AuditService
+from kairos_security.service import AuditRunFailed
 from kairos_state import connect, initialize_schema
 from kairos_tools.audit_store import DB
 
@@ -31,7 +31,7 @@ def environment(tmp_path):
 
 def test_restaura_copia_antiga_no_mesmo_inode_e_recusa_reexecucao(environment, monkeypatch):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     service.provision()
     key = str(uuid4())
     with closing(sqlite3.connect(":memory:")) as backup, closing(connect(state)) as live:
@@ -45,14 +45,14 @@ def test_restaura_copia_antiga_no_mesmo_inode_e_recusa_reexecucao(environment, m
         pytest.fail("o estado restaurado não pode reexecutar uma coleta")
 
     monkeypatch.setattr(authority, "capture", deny_capture)
-    reopened = AuditService(authority, state, anchor=anchor)
+    reopened = inline_audit_service(authority, state, anchor=anchor)
     with pytest.raises(AuditRunFailed, match="audit_restore_unverified"):
         reopened.submit(principal=PRINCIPAL, idempotency_key=key, **selectors)
 
 
 def test_commit_recusado_depois_de_selar_bloqueia_a_admissao(environment, monkeypatch):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     service.provision()
     with closing(connect(state)) as db, db:
         db.execute("CREATE TABLE test_parent (id INTEGER PRIMARY KEY)")
@@ -81,7 +81,7 @@ def test_commit_recusado_depois_de_selar_bloqueia_a_admissao(environment, monkey
 
 def test_execucao_exige_custodia_externa_provisionada(environment):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     with pytest.raises(AuditRunFailed, match="audit_restore_unverified"):
         service.submit(principal=PRINCIPAL, idempotency_key=str(uuid4()), **selectors)
     assert list(anchor.iterdir()) == []
@@ -89,7 +89,7 @@ def test_execucao_exige_custodia_externa_provisionada(environment):
     inside = state.parent / Path("incluso-no-backup")
     inside.mkdir(mode=0o700)
     with pytest.raises(AuditRunFailed, match="audit_restore_unverified"):
-        AuditService(authority, state, anchor=inside).provision()
+        inline_audit_service(authority, state, anchor=inside).provision()
     assert list(inside.iterdir()) == []
 
     service.provision()
@@ -100,7 +100,7 @@ def test_execucao_exige_custodia_externa_provisionada(environment):
 
 def test_inicializacao_retomada_apos_commit_recusado(environment):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     with closing(connect(state)) as db, db:
         db.execute("CREATE TABLE test_parent (id INTEGER PRIMARY KEY)")
         db.execute(
@@ -123,7 +123,7 @@ def test_inicializacao_retomada_apos_commit_recusado(environment):
 
 def test_autoridade_ja_ativada_recusa_reprovisionamento_pos_perda(environment):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     service.provision()
     for path in anchor.iterdir():
         path.unlink()
@@ -135,7 +135,7 @@ def test_autoridade_ja_ativada_recusa_reprovisionamento_pos_perda(environment):
 
 def test_recusa_publicar_resultado_se_banco_for_restaurado_durante_coleta(environment, monkeypatch):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     service.provision()
     entered = Event()
     release = Event()
@@ -165,7 +165,7 @@ def test_recusa_publicar_resultado_se_banco_for_restaurado_durante_coleta(enviro
 
 def test_reset_da_autoridade_fecha_admissoes_mesmo_com_selo_valido(environment, tmp_path):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     service.provision()
     saved = authority.home / "restored.sqlite3"
     with authority.connection() as source, closing(sqlite3.connect(saved)) as backup:
@@ -191,7 +191,7 @@ def test_reset_da_autoridade_fecha_admissoes_mesmo_com_selo_valido(environment, 
 
 def test_escrita_sqlite_fora_do_repositorio_e_recusada(environment):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     service.provision()
     run_id = service.submit(principal=PRINCIPAL, idempotency_key=str(uuid4()), **selectors)
     with closing(connect(state)) as db, pytest.raises(sqlite3.OperationalError):
@@ -201,7 +201,7 @@ def test_escrita_sqlite_fora_do_repositorio_e_recusada(environment):
 
 def test_autoridade_inativa_fecha_consulta_cancelamento_e_checkpoint(environment, monkeypatch):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     service.provision()
     entered = Event()
     release = Event()
@@ -238,7 +238,7 @@ def test_autoridade_inativa_fecha_consulta_cancelamento_e_checkpoint(environment
 
 def test_reposicao_da_autoridade_no_mesmo_inode_nao_reabre_ativacao(environment):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     with closing(sqlite3.connect(":memory:")) as backup:
         with authority.connection() as original:
             original.backup(backup)
@@ -252,7 +252,7 @@ def test_reposicao_da_autoridade_no_mesmo_inode_nao_reabre_ativacao(environment)
 
 def test_trava_ocupada_no_encerramento_preserva_resultado_incerto(environment, monkeypatch):
     authority, selectors, state, anchor = environment
-    service = AuditService(authority, state, anchor=anchor)
+    service = inline_audit_service(authority, state, anchor=anchor)
     service.provision()
     entered = Event()
     release = Event()

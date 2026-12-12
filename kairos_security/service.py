@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import queue
+import math
 import re
 import secrets
 import sqlite3
@@ -13,11 +13,17 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from kairos_filesystem.contract import FilesystemError
-from kairos_security import snapshot as scanner
+from kairos_security.audit_process import (
+    MAX_TIMEOUT,
+    AuditProcessFailed,
+    AuditProcessTimedOut,
+    AuditProcessUnconfirmed,
+    run_snapshot,
+)
+from kairos_security.audit_worker import AuditProcessCancelled, InvalidAuditResult
 from kairos_security.models import AuditProfile
-from kairos_security.policy import AUDIT_POLICY_VERSION, PROFILE_VERSION, assess_audit
 from kairos_state.audit_guard import AuditRestoreUnverified
-from kairos_state.repositories.audits import AuditRun, AuditRunRepository
+from kairos_state.repositories.audits import AuditCollectorMismatch, AuditRun, AuditRunRepository
 from kairos_tools.audit_store import AuditStateUnbound
 from kairos_tools.authorization import AuditAuthority, AuthorityDenied, SnapshotAccess, require
 
@@ -41,6 +47,8 @@ def _storage_errors():
         yield
     except AuthorityDenied:
         raise
+    except AuditCollectorMismatch:
+        raise AuditRunFailed("audit_collector_unverified") from None
     except (AuditRestoreUnverified, AuditStateUnbound) as exc:
         code = "audit_restore_unverified"
         _LOG.warning(
@@ -59,9 +67,21 @@ def _storage_errors():
 
 
 class AuditService:
-    def __init__(self, authority: AuditAuthority, db_path: Path, *, anchor: Path):
+    def __init__(
+        self, authority: AuditAuthority, db_path: Path, *, anchor: Path, timeout: float = 60.0
+    ):
+        if (
+            type(timeout) not in (int, float)
+            or not math.isfinite(timeout)
+            or not 0 < timeout <= MAX_TIMEOUT
+        ):
+            raise ValueError("Prazo de auditoria inválido.")
         self._authority = authority
-        self._runs = AuditRunRepository(db_path, anchor, authority.home)
+        self._db_path = db_path.absolute()
+        self._anchor = anchor.absolute()
+        self._timeout = timeout
+        self._runs = AuditRunRepository(self._db_path, self._anchor, authority.home)
+        self._run_snapshot = run_snapshot
 
     def provision(self):
         """Vincula a base migrada. O operador local executa a ação offline."""
@@ -75,16 +95,26 @@ class AuditService:
         require(type(idempotency_key) is str and re.fullmatch(_REQUEST_KEY, idempotency_key))
         with _storage_errors(), ExitStack() as collection:
             with self._authority.snapshot_access(principal, project, revision, grant) as scope:
-                collector = collection.enter_context(self._authority.collector_lock())
-                run_id, created = self._runs.admit(
-                    run_id="run_" + secrets.token_hex(32),
+                selectors = dict(
                     principal=principal,
                     project=project,
                     revision=revision,
                     profile=_PROFILE,
                     key=idempotency_key,
                     scope_digest=_scope_digest(scope),
-                    collector=collector,
+                )
+                existing = self._runs.existing(**selectors)
+                if existing is not None:
+                    return existing
+                collector = collection.enter_context(
+                    self._authority.collector_lock(recover=True, descriptor=True)
+                )
+                if collector is None:
+                    raise AuditRunFailed("audit_capacity_unavailable")
+                run_id, created = self._runs.admit(
+                    run_id="run_" + secrets.token_hex(32),
+                    collector=collector.identity,
+                    **selectors,
                 )
             if created:
                 self._collect(
@@ -94,6 +124,7 @@ class AuditService:
                     revision=revision,
                     grant=grant,
                     scope=scope,
+                    collector_fd=collector.descriptor,
                 )
                 with self._authority.snapshot_access(
                     principal, project, revision, grant
@@ -156,47 +187,58 @@ class AuditService:
             self._runs.finish(run_id, execution_state="cancelled", policy_outcome="unknown")
         return True
 
-    def _collect(self, run_id, *, principal, project, revision, grant, scope):
+    def _collect(self, run_id, *, principal, project, revision, grant, scope, collector_fd):
         if self._finish_if_cancelled(run_id):
             return
-        inbox = queue.Queue(maxsize=1)
         try:
-            self._authority.capture(principal, project, revision, grant, inbox)
-            snapshot = inbox.get_nowait()
-            require(
-                (snapshot.export_identity, snapshot.fingerprint)
-                == (scope.export_identity, scope.fingerprint)
+            execution, outcome, result = self._run_snapshot(
+                self._authority,
+                principal=principal,
+                project=project,
+                revision=revision,
+                grant=grant,
+                scope=scope,
+                collector_fd=collector_fd,
+                timeout=self._timeout,
+                checkpoint=(self._db_path, self._anchor, run_id),
             )
-            if self._finish_if_cancelled(run_id):
-                return
-            report = scanner.audit_snapshot(snapshot)
-            if (
-                report.profile is not _PROFILE
-                or (report.target, report.target_revision) != (project, revision)
-                or report.cancelled
-            ):
-                self._fail(run_id, "invalid_result")
-                raise AuditRunFailed("invalid_result")
-            assessment = assess_audit(report)
-            result = {
-                "profile_version": PROFILE_VERSION,
-                "policy_version": AUDIT_POLICY_VERSION,
-                "threshold": assessment.severity_threshold,
-                "coverage_complete": assessment.coverage_complete,
-                "checks": [
-                    {
-                        "id": check.check_id,
-                        "state": check.state,
-                        "error": check.error,
-                        "detector_version": scanner.DETECTOR_VERSIONS.get(check.check_id),
-                    }
-                    for check in assessment.checks
-                ],
-                "counts": report.counts_by_severity,
-            }
         except AuthorityDenied:
             self._fail(run_id, "authority_denied")
             raise
+        except AuditProcessCancelled:
+            if self._finish_if_cancelled(run_id):
+                return
+            self._fail(run_id, "invalid_result")
+            raise AuditRunFailed("invalid_result") from None
+        except AuditProcessUnconfirmed:
+            _LOG.warning(
+                "Parada do coletor sem confirmação",
+                extra={"audit_error": "audit_termination_unconfirmed", "run_id": run_id},
+            )
+            raise AuditRunFailed("audit_termination_unconfirmed") from None
+        except AuditProcessTimedOut:
+            terminal = self._finish_result(
+                run_id,
+                principal=principal,
+                project=project,
+                revision=revision,
+                grant=grant,
+                scope=scope,
+                execution="failed",
+                outcome="unknown",
+                error_code="audit_timeout",
+            )
+            if terminal == "cancelled":
+                return
+            _LOG.warning(
+                "Prazo de auditoria esgotado",
+                extra={"audit_error": "audit_timeout", "run_id": run_id},
+            )
+            raise AuditRunFailed("audit_timeout") from None
+        except (AuditProcessFailed, InvalidAuditResult) as exc:
+            code = "invalid_result" if str(exc) == "invalid_result" else "audit_execution_failed"
+            self._fail(run_id, code)
+            raise AuditRunFailed(code) from None
         except (
             AuditRunFailed,
             AuditRestoreUnverified,
@@ -205,17 +247,44 @@ class AuditService:
             sqlite3.Error,
         ):
             raise
-        except Exception:  # noqa: BLE001 - Erro do coletor vira falha observável e sanitizada.
+        except Exception:  # noqa: BLE001 - falha da coleta fica explícita e sanitizada
             self._fail(run_id, "audit_execution_failed")
             raise AuditRunFailed("audit_execution_failed") from None
+        self._finish_result(
+            run_id,
+            principal=principal,
+            project=project,
+            revision=revision,
+            grant=grant,
+            scope=scope,
+            execution=execution,
+            outcome=outcome,
+            result=result,
+        )
+
+    def _finish_result(
+        self,
+        run_id,
+        *,
+        principal,
+        project,
+        revision,
+        grant,
+        scope,
+        execution,
+        outcome,
+        result=None,
+        error_code=None,
+    ):
         try:
             with self._authority.snapshot_access(principal, project, revision, grant) as current:
                 require(current == scope)
-                self._runs.finish(
+                return self._runs.finish(
                     run_id,
-                    execution_state=assessment.execution_state,
-                    policy_outcome=assessment.policy_outcome,
+                    execution_state=execution,
+                    policy_outcome=outcome,
                     result=result,
+                    error_code=error_code,
                 )
         except AuthorityDenied:
             self._fail(run_id, "authority_denied")

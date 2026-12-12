@@ -58,6 +58,16 @@ def check_chain(chain: list[tuple[int, str, int]]) -> None:
         same_entry(parent, name, fd)
 
 
+def require_sqlite_without_sidecars(parent: int, filename: str) -> None:
+    """Uma cópia instalada offline não pode compartilhar journals de outro inode."""
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            os.stat(filename + suffix, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        raise FilesystemError("conflict", "SQLite com sidecars no destino da restauração.")
+
+
 def rename_no_replace(old_parent: int, old_name: str, new_parent: int, new_name: str) -> None:
     try:
         function = ctypes.CDLL(None, use_errno=True).renameat2

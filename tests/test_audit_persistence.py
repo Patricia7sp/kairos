@@ -87,8 +87,9 @@ import signal
 import sys
 from pathlib import Path
 
+sys.path.insert(0, "tests")
+from test_audit_service import inline_audit_service
 from kairos_security import snapshot
-from kairos_security.service import AuditService
 from kairos_tools.authorization import AuditAuthority
 
 def wait_in_detector(_):
@@ -99,7 +100,7 @@ def wait_in_detector(_):
 snapshot.audit_snapshot = wait_in_detector
 authority = AuditAuthority(Path(sys.argv[1]))
 anchor = authority.home.parent / "admin"
-AuditService(authority, Path(sys.argv[2]), anchor=anchor).submit(**json.loads(sys.argv[4]))
+inline_audit_service(authority, Path(sys.argv[2]), anchor=anchor).submit(**json.loads(sys.argv[4]))
 """
     service = audit_service(authority, state)
     process = subprocess.Popen(
