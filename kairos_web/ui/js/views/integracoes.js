@@ -42,7 +42,7 @@ function montarWebhooks(painel, signal) {
         <h3>Endpoints</h3>
         <div class="k-skill__meta" data-wh-meta></div>
       </div>
-      <label class="k-switch"><input type="checkbox" name="enabled" data-wh-enabled>
+      <label class="k-switch"><input type="checkbox" name="enabled" aria-label="Ativar webhooks" data-wh-enabled>
         <span class="k-switch__track"></span><span class="k-switch__thumb"></span></label>
       </header>
       <div class="k-tabela-envolve"><table class="k-tabela" data-wh-tabela></table></div>

@@ -1591,6 +1591,13 @@ Markdown. A sanitização vira **Must** no instante em que qualquer um dos dois
 aparecer — é requisito acoplado à decisão de renderização, não item
 independente de backlog.
 
+### D-18.6 — Contraste do acento e do texto secundário no tema claro
+
+O ciano `#06B6D4` de `brand/README.md` continua na marca. Para atingir o mínimo
+WCAG AA de 4,5:1 em texto comum, a UI usa `--k-accent` de `#0E7490` em vez de
+`#0891B2` (de 3,68:1 para 5,36:1 sobre branco). Pelo mesmo motivo, `--k-text-3`
+passou de `#7C8DA6` para `#596B82` (5,45:1 sobre branco).
+
 ---
 
 ## Tarefa 19 — apps-desktop
