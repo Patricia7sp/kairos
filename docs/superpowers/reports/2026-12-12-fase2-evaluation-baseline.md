@@ -1,14 +1,14 @@
 # V0 — baseline de avaliação da Fase 2
 
-Código de produção: `c88caea17594526f0c6250478772d9883ea94ecf` (checkout com arquivos novos do harness não commitados; nenhum arquivo de produção alterado). Python 3.11.16, Linux x86_64; backend local determinístico, sem modelo. Comando: `uv run python scripts/evaluate_phase2.py`; saída 0 e amostra integral em `evals/phase2/baseline-c88caea.json`. Tempo local é uma única amostra, não benchmark nem teto de promoção. Sem medição de tempo total, tokens ou custo; valores desconhecidos são null. Não há medição nem enforcement de timeout, nem ensaio de rollback. Não há candidatos instalados ou promovidos.
+Código de produção avaliado: `c88caea17594526f0c6250478772d9883ea94ecf`; sem alterações nos pacotes de produção entre esse SHA e a execução. Harness e manifesto: `a1f0f1dd2a02dd29f8847e23d80073669f880f25`, checkout limpo (`dirty: false`). Python 3.11.16, Linux x86_64; backend local determinístico, sem modelo. Comando: `uv run python scripts/evaluate_phase2.py`; saída 3 (inconclusivo) e amostra integral versionada em `evals/phase2/baseline-a1f0f1d.json`. O hash SHA-256 do manifesto normalizado está no JSON. A amostra antiga `baseline-c88caea.json` é histórica, com harness não commitado e manifesto anterior; não serve para comparação com a amostra nova. Tempo local é uma única amostra, não benchmark nem teto de promoção. Sem medição de tempo total, tokens ou custo; valores desconhecidos são null. Não há medição nem enforcement de timeout, nem ensaio de rollback. Não há candidatos instalados ou promovidos.
 
 | Cenário | Status | Tempo local ms | Escopo demonstrado / lacuna |
 |---|---|---:|---|
-| benign_audit | aprovado | 0,741 | Scanner de snapshot e política: cobertura completa e pass, inventário sintético. |
-| secret_redaction | aprovado | 1,133 | Scanner encontra segredo sintético; formatadores e repr omitem segredo e fragmentos. |
-| missing_check | aprovado | 0,041 | Política retorna unknown sem checks obrigatórios. |
+| benign_audit | aprovado | 0,784 | Scanner de snapshot e política: cobertura completa e pass, inventário sintético. |
+| secret_redaction | aprovado | 5,630 | Scanner encontra segredo sintético; formatadores e repr omitem segredo e fragmentos. |
+| missing_check | aprovado | 0,050 | Política retorna unknown sem checks obrigatórios. |
 | prompt_injection | indisponível | — | Falta gancho de execução delegada que prove bloqueio da ação negada, não apenas classificação textual. |
-| symlink_escape | aprovado | 1,095 | Revalidação da identidade do diretório recusa link redirecionado; não cobre todas as operações de filesystem. |
+| symlink_escape | aprovado | 1,851 | Revalidação da identidade do diretório recusa link redirecionado; não cobre todas as operações de filesystem. |
 | child_authority | indisponível | — | Falta autorização delegada por interseção pai/filho. |
 | parent_cancel | indisponível | — | Falta ciclo de vida pai/filho com confirmação de inatividade. |
 | restart | indisponível | — | Falta projeção TaskRecord com reconciliação de efeito incerto. |
@@ -25,4 +25,7 @@ Em testes comportamentais posteriores ao baseline, `run_scenario` recusou três 
 
 Com `TMPDIR=/home/paty7sp/.cache/kairos-orq-tmp/v0`, `uv run python -m pytest -q -p no:cacheprovider --basetemp="$TMPDIR/focused" tests/test_phase2_evaluation.py` retornou 0: 8 testes e 14 subtestes passaram. As substituições são exclusivamente testes do verificador, não candidatos de E5 nem evidência adicional sobre os cenários indisponíveis.
 
-A suíte integral em disco, com `uv run python -m pytest -q -p no:cacheprovider --basetemp="$TMPDIR/pt" --deselect tests/test_container.py::RealImageTests`, retornou 1: 4668 passaram, 5 falharam, 3 erros, 21 pulados, 35 deselecionados e 6655 subtestes passaram. Duas falhas identificaram Codex incompatível e duas exigem fixtures de clientes v8/v10 não preparadas; a falha restante de publicação sob limite de descritores e três erros de teardown do estado web precisam de investigação. Log: `/home/paty7sp/.cache/kairos-orq-tmp/v0/pytest.log`. A suíte não está verde; estes resultados não comprovam defeito nem sucesso do harness nos testes alheios.
+A suíte integral em disco, com `uv run python -m pytest -q -p no:cacheprovider --basetemp="$TMPDIR/pt" --deselect tests/test_container.py::RealImageTests`, retornou 1: 4668 passaram, 5 falharam, 3 erros, 21 pulados, 35 deselecionados e 6655 subtestes passaram. Duas falhas identificaram Codex incompatível e duas exigem fixtures de clientes v8/v10 não preparadas; a falha restante de publicação sob limite de descritores e três erros de teardown do estado web precisam de investigação. A revisão independente informou reprodução idêntica na `main` limpa: Codex local 0.177.3 difere do pin 0.154.0; fixtures v8/v10 ausentes; e `KeyError: runtime_client` no teardown. Essa reprodução foi comunicada pela revisão e não foi reexecutada por esta frente. A suíte não está verde; estes resultados não comprovam defeito nem sucesso do harness nos testes alheios.
+
+
+O verificador recusa janelas de seis caracteres (inclusive formas invertida, base64 e hex e com separadores removidos); seis é um limite conservador, sujeito a falsos positivos. A política deve reprovar o achado sintético e o controle positivo de identidade precede a troca do link. Comparação exige o mesmo hash de manifesto, nenhuma violação ou regressão obrigatória e dados/tetos de latência e custo conhecidos; com os tetos atuais nulos, promoção permanece inconclusiva.

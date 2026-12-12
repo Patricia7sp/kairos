@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import math
 import re
 import tempfile
 import time
@@ -141,7 +142,14 @@ def compare_reports(manifest, baseline, candidate):
             inconclusive = True
         for limit, metric in (("latency_ms", "latency_local_ms"), ("cost", "cost")):
             cap, value = limits[limit], new.get(metric)
-            if type(cap) not in (int, float) or type(value) not in (int, float):
+            if (
+                type(cap) not in (int, float)
+                or type(value) not in (int, float)
+                or not math.isfinite(cap)
+                or not math.isfinite(value)
+                or cap < 0
+                or value < 0
+            ):
                 inconclusive = True
             elif value > cap:
                 return "failed"

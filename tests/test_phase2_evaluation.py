@@ -230,3 +230,30 @@ class Phase2EvaluationTests(unittest.TestCase):
             result = run_scenario(self.by_id["symlink_escape"])
         self.assertEqual(result["status"], "passed")
         self.assertEqual(validate.call_count, 2)
+
+    def test_comparison_requires_valid_metrics_even_with_caps(self):
+        import copy
+
+        from kairos_evals.phase2 import compare_reports, manifest_hash
+
+        manifest = load_manifest()
+        for case in manifest["scenarios"]:
+            case["thresholds"].update(latency_ms=10, cost=10)
+        results = [
+            dict(
+                id=case["id"],
+                status="passed",
+                success=True,
+                security_violations=0,
+                latency_local_ms=1,
+                cost=1,
+            )
+            for case in manifest["scenarios"]
+        ]
+        baseline = {"manifest_sha256": manifest_hash(manifest), "results": results}
+        candidate = copy.deepcopy(baseline)
+        self.assertEqual(compare_reports(manifest, baseline, candidate), "passed")
+        candidate["results"][0]["cost"] = None
+        self.assertEqual(compare_reports(manifest, baseline, candidate), "inconclusive")
+        candidate["results"][0]["cost"] = float("nan")
+        self.assertEqual(compare_reports(manifest, baseline, candidate), "inconclusive")
