@@ -17,10 +17,13 @@ from kairos_web import server
 
 
 @pytest.fixture
-def observed_api(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(server.app.state, "kairos_home", tmp_path, raising=False)
-    monkeypatch.setattr(server.app.state, "runtime_client", None, raising=False)
-    return TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN}), tmp_path
+def observed_api(tmp_path: Path, app_state_patcher):
+    app_state_patcher.set(server.app.state, "kairos_home", tmp_path)
+    # `TestClient` não entra no lifespan neste fixture; o helper preserva o
+    # estado exato de `State._state` ao final do teste.
+    app_state_patcher.set(server.app.state, "runtime_client", None)
+    client = TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN})
+    return client, tmp_path
 
 
 def test_status_without_observation_does_not_claim_running_or_invent_model(observed_api):
@@ -35,7 +38,7 @@ def test_status_without_observation_does_not_claim_running_or_invent_model(obser
 
 @pytest.mark.parametrize("available", [True, False])
 def test_status_observes_runtime_without_leaking_internal_errors(
-    observed_api, monkeypatch, available
+    observed_api, app_state_patcher, available
 ):
     client, _ = observed_api
 
@@ -45,7 +48,7 @@ def test_status_observes_runtime_without_leaking_internal_errors(
                 raise RuntimeErrorInfo("unavailable", "secret-private-path", False)
             return {"enabled": True, "state": "ready", "authorized_projects": ["/private"]}
 
-    monkeypatch.setattr(server.app.state, "runtime_client", Runtime())
+    app_state_patcher.set(server.app.state, "runtime_client", Runtime())
     response = client.get("/api/status")
     assert response.json()["runtime"]["state"] == ("ready" if available else "unavailable")
     assert "private" not in response.text

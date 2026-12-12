@@ -77,11 +77,11 @@ def test_saved_settings_drive_discovery_test_and_generation(tmp_path):
 
 
 @pytest.fixture
-def settings_client(tmp_path):
+def settings_client(tmp_path, app_state_patcher):
     from kairos_web.provider_settings_api import router
 
     app = FastAPI()
-    app.state.kairos_home = tmp_path
+    app_state_patcher.set(app.state, "kairos_home", tmp_path)
     app.include_router(router)
     with TestClient(app) as client:
         yield client
