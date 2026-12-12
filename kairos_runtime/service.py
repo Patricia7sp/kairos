@@ -257,7 +257,8 @@ class AgentRuntimeService:
         async with self._lock(session_id):
             # Admission checks an existing key before lifecycle state, including interrupted.
             await self._authorize(session_id)
-            await self._expire_tasks(session_id)
+            if await self.store.expire_undispatched_task(session_id, time.time):
+                self._wake(session_id)
             turn_id = await self.store.admit(
                 session_id, idempotency_key, content, project_authority=self._project_authority
             )
@@ -270,14 +271,6 @@ class AgentRuntimeService:
                 self._spawn(turn_id, self._execute(turn_id))
                 self._wake(session_id)
             return turn_id
-
-    async def _expire_tasks(self, session_id):
-        """Apply task deadlines to turns never dispatched; the store owns the terminal."""
-        for turn_id in await self.store.expired_undispatched_tasks(time.time()):
-            if (await self.store.get_turn(turn_id))["session_id"] != session_id:
-                continue
-            if await self.store.settle_undispatched_task(turn_id, time.time, cancel=False):
-                self._wake(session_id)
 
     def _spawn(self, turn_id, coroutine):
         task = asyncio.create_task(coroutine)

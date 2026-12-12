@@ -223,6 +223,19 @@ def _blocked_codes(db, turn_id):
     ]
 
 
+def test_expiration_selects_only_the_active_task_of_the_requested_session(task_db):
+    db, repo = task_db
+    first = admit(repo, "parent", "first")
+    other = admit(repo, "child", "other")
+    _expire(db, other)
+    assert repo.expired_undispatched_task("parent", time.time()) is None
+    assert repo.expired_undispatched_task("child", time.time()) == other.turn_id
+    _expire(db, first)
+    assert repo.expired_undispatched_task("parent", time.time()) == first.turn_id
+    assert repo.settle_undispatched_task(first.turn_id, time.time, cancel=False) == "failed"
+    assert repo.expired_undispatched_task("parent", time.time()) is None
+
+
 def test_settle_only_touches_undispatched_task_turns(task_db):
     db, repo = task_db
     task = admit(repo, "parent", "pending")
@@ -288,6 +301,7 @@ async def test_expired_task_fails_before_dispatch_on_submit_and_recovery(task_db
         assert await service.submit("parent", "novo turno", "after-deadline")
         assert (await store.get_turn(expired.turn_id))["state"] == "failed"
         assert _blocked_codes(db, expired.turn_id) == ["deadline_exceeded"]
+        assert (await store.get_turn(stale.turn_id))["state"] == "queued"
         await service.recover()
         assert (await store.get_turn(stale.turn_id))["state"] == "failed"
         assert _blocked_codes(db, stale.turn_id) == ["deadline_exceeded"]

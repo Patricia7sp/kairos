@@ -1398,15 +1398,15 @@ class RuntimeRepository:
         self._conn.commit()
         return state
 
-    def expired_undispatched_tasks(self, now: float) -> tuple[str, ...]:
-        return tuple(
-            row[0]
-            for row in self._conn.execute(
-                "SELECT t.id FROM runtime_turns t JOIN runtime_tasks task ON task.turn_id=t.id "
-                "WHERE t.state='queued' AND t.send_state='not_sent' AND task.deadline<=?",
-                (now,),
-            )
-        )
+    def expired_undispatched_task(self, session_id: str, now: float) -> str | None:
+        """Busca pelo índice parcial do único turno ativo da sessão."""
+        row = self._conn.execute(
+            "SELECT t.id FROM runtime_turns t JOIN runtime_tasks task ON task.turn_id=t.id "
+            "WHERE t.session_id=? AND t.state NOT IN ('completed','failed','cancelled','interrupted') "
+            "AND t.state='queued' AND t.send_state='not_sent' AND task.deadline<=?",
+            (session_id, now),
+        ).fetchone()
+        return row[0] if row else None
 
     def _event(self, row: sqlite3.Row) -> RuntimeEvent:
         return RuntimeEvent(
