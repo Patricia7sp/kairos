@@ -1,10 +1,11 @@
 import asyncio
 import json
 import os
+import signal
 import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -240,3 +241,66 @@ def test_limite_de_importacao_vale_entre_workers(tmp_path, monkeypatch):
         finally:
             finish.set()
         assert first.result(timeout=2) == {"returncode": 0}
+
+
+@contextmanager
+def _preserve_signals():
+    handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+
+
+@pytest.mark.parametrize("replacement", ["file", "socket", "symlink"])
+def test_encerramento_nao_remove_entrada_que_substituiu_socket(tmp_path, replacement):
+    from kairos_runtime.docker_backend.worker_admin import _serve
+
+    endpoint = tmp_path / "worker.sock"
+    target = tmp_path / "target"
+    target.write_text("preservar", encoding="utf-8")
+    original_handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+    class StopAfterReplacement:
+        def is_set(self):
+            original = endpoint.lstat()
+            endpoint.unlink()
+            if replacement == "file":
+                endpoint.write_text("preservar", encoding="utf-8")
+            elif replacement == "socket":
+                other.bind(str(endpoint))
+                created = endpoint.lstat()
+                assert created.st_uid == original.st_uid
+                assert (created.st_dev, created.st_ino) != (original.st_dev, original.st_ino)
+            else:
+                endpoint.symlink_to(target)
+            return True
+
+        def set(self):
+            pass
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as other, _preserve_signals():
+        with pytest.raises(PermissionError):
+            _serve(endpoint, os.getuid(), SimpleNamespace(stopped=StopAfterReplacement()))
+        if replacement == "socket":
+            assert endpoint.is_socket()
+        elif replacement == "symlink":
+            assert endpoint.is_symlink()
+            assert target.read_text(encoding="utf-8") == "preservar"
+        else:
+            assert endpoint.read_text(encoding="utf-8") == "preservar"
+    assert all(signal.getsignal(sig) is handler for sig, handler in original_handlers.items())
+
+
+def test_encerramento_remove_socket_original(tmp_path):
+    from kairos_runtime.docker_backend.worker_admin import _serve
+
+    stopped = threading.Event()
+    stopped.set()
+    endpoint = tmp_path / "worker.sock"
+    original_handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    with _preserve_signals():
+        _serve(endpoint, os.getuid(), SimpleNamespace(stopped=stopped))
+    assert all(signal.getsignal(sig) is handler for sig, handler in original_handlers.items())
+    assert not endpoint.exists()
