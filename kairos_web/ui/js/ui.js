@@ -22,9 +22,9 @@ const CHAVE_TEMA = "kairos.tema";
 
 export function temaAtual() {
   try {
-    return localStorage.getItem(CHAVE_TEMA) || "auto";
+    return localStorage.getItem(CHAVE_TEMA) || "dark";
   } catch {
-    return "auto"; // janela privada, storage bloqueado: seguir com o padrão
+    return document.documentElement.getAttribute("data-theme") || "dark";
   }
 }
 

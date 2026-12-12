@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error A SPA principal é JavaScript sem etapa de build.
 import { chatView } from "../../../kairos_web/ui/js/views/chat.js";
 // @ts-expect-error A SPA principal é JavaScript sem etapa de build.
+import { clearChatState } from "../../../kairos_web/ui/js/views/chat-state.js";
+// @ts-expect-error A SPA principal é JavaScript sem etapa de build.
 import { modelosView } from "../../../kairos_web/ui/js/views/modelos.js";
 
 type JsonRecord = Record<string, any>;
@@ -155,6 +157,8 @@ const flush = async () => {
 describe("fluxos reais do Chat", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
+    localStorage.clear();
+    sessionStorage.clear();
     location.hash = "#/chat";
     FakeSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeSocket);
@@ -174,6 +178,354 @@ describe("fluxos reais do Chat", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  const saved = { ...oldSession, selection: { provider: "openai", model: "gpt-test", parameters: {} } };
+  const mount = async () => {
+    const root = document.createElement("main");
+    document.body.replaceChildren(root);
+    const cleanup = await chatView(root, {});
+    const socket = FakeSocket.instances.at(-1)!;
+    socket.emit("open");
+    return { root, cleanup, socket, input: root.querySelector<HTMLTextAreaElement>("textarea")! };
+  };
+  const edit = (input: HTMLTextAreaElement | HTMLInputElement, value: string) => {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const press = (input: HTMLTextAreaElement, key: string, options: KeyboardEventInit = {}) =>
+    input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...options }));
+
+  it("restaura a sessão escolhida mesmo fora do topo e guarda texto apenas na aba", async () => {
+    const other = { ...saved, id: "outra", title: "Mais recente" };
+    installBackend({
+      sessions: [other, saved], details: { outra: other, [saved.id]: saved },
+      messages: { [saved.id]: [{ role: "user", content: "mensagem anterior" }] },
+    });
+    location.hash = `#/chat?session=${saved.id}`;
+    const first = await mount();
+    edit(first.input, "rascunho privado");
+    expect(JSON.stringify(localStorage)).not.toContain("rascunho privado");
+    first.cleanup();
+    const reload = await mount();
+    expect(reload.input.value).toBe("rascunho privado");
+    expect(reload.root.querySelector("[data-chat-messages]")!.textContent).toContain("mensagem anterior");
+    reload.root.querySelector<HTMLButtonElement>('[data-session-id="outra"]')!.click();
+    await vi.waitFor(() => expect(location.hash).toBe("#/chat?session=outra"));
+    expect(reload.input.value).toBe("");
+    reload.root.querySelector<HTMLButtonElement>(`[data-session-id="${saved.id}"]`)!.click();
+    await vi.waitFor(() => expect(reload.input.value).toBe("rascunho privado"));
+    reload.cleanup();
+  });
+
+  it("reabre a última sessão depois de fechar a aba, sem o texto que ficou nela", async () => {
+    const other = { ...saved, id: "outra", title: "Mais recente" };
+    installBackend({ sessions: [other, saved], details: { outra: other, [saved.id]: saved } });
+    location.hash = `#/chat?session=${saved.id}`;
+    const previous = await mount();
+    edit(previous.input, "rascunho privado");
+    previous.cleanup();
+    sessionStorage.clear();
+    location.hash = "#/chat";
+    const reopened = await mount();
+    expect(location.hash).toBe(`#/chat?session=${saved.id}`);
+    expect(reopened.input.value).toBe("");
+    expect(reopened.root.querySelector("[data-session-id][aria-current=true]")?.textContent).toContain(saved.title);
+    reopened.cleanup();
+  });
+
+  it.each(["apagada", "arquivada", "runtime"])("descarta a última sessão %s fora da primeira página", async (kind) => {
+    localStorage.setItem("kairos.chat.last-session", "ausente");
+    const backend = installBackend({
+      details: { [saved.id]: saved, ...(kind === "apagada" ? {} : { ausente: { ...saved, id: "ausente",
+        archived: kind === "arquivada", execution_kind: kind === "runtime" ? "agent_runtime" : "model" } }) },
+      overrides: (path) => path.startsWith("/api/sessions?") ? jsonResponse({ sessions: [saved], has_more: true }) : undefined,
+    });
+    const { input, cleanup, socket } = await mount();
+    expect(location.hash).toBe(`#/chat?session=${saved.id}`);
+    expect(localStorage.getItem("kairos.chat.last-session")).toBe(saved.id);
+    expect(input.disabled).toBe(false);
+    expect(socket.sent).toHaveLength(0);
+    expect(backend.requests.some(({ method, path }) => path.startsWith("/api/sessions") && method !== "GET")).toBe(false);
+    cleanup();
+  });
+
+  it("abre só um rascunho local quando a última sessão foi excluída e não há conversa elegível", async () => {
+    localStorage.setItem("kairos.chat.last-session", "ausente");
+    installBackend({ overrides: (path) => path.startsWith("/api/sessions?")
+      ? jsonResponse({ sessions: [{ id: "runtime", execution_kind: "agent_runtime" }], has_more: true }) : undefined });
+    const { input, cleanup, socket } = await mount();
+    expect(location.hash).toContain("new=1");
+    expect(localStorage.getItem("kairos.chat.last-session")).toBeNull();
+    expect(input.disabled).toBe(false);
+    expect(socket.sent).toHaveLength(0);
+    cleanup();
+  });
+
+  it("bloqueia o envio e conserva a última sessão em falha transitória", async () => {
+    localStorage.setItem("kairos.chat.last-session", "remota");
+    installBackend({ overrides: (path) => {
+      if (path.startsWith("/api/sessions?")) return jsonResponse({ sessions: [saved], has_more: true });
+      if (path === "/api/sessions/remota") throw new Error("rede");
+    } });
+    const { root, input, cleanup, socket } = await mount();
+    expect(input.disabled).toBe(true);
+    expect(root.querySelector("[data-chat-retry]")).not.toBeNull();
+    expect(localStorage.getItem("kairos.chat.last-session")).toBe("remota");
+    expect(socket.sent).toHaveLength(0);
+    cleanup();
+  });
+
+  it("pesquisa mensagens no servidor, oferece paginação e mantém runtime e protegido fora do histórico", async () => {
+    const hidden = [{ id: "protected_abc" }, { id: "runtime", execution_kind: "agent_runtime" }];
+    const found = { ...saved, id: "found", title: "Pesquisa" };
+    const { requests } = installBackend({ sessions: [...hidden, saved], details: { [saved.id]: saved },
+      overrides: (path) => {
+        if (!path.startsWith("/api/sessions?q=")) return;
+        const query = new URL(path, location.href).searchParams;
+        if (query.get("q") !== "olá") return;
+        return jsonResponse(query.get("offset") === "1" ? { sessions: [found], has_more: false }
+          : { sessions: [saved], has_more: true });
+      },
+    });
+    const { root, cleanup } = await mount();
+    expect(root.querySelector("[data-session-list]")!.textContent).not.toContain("Agent Runtime");
+    expect(requests.some(({ path }) => /sessions\/(protected_|runtime)/.test(path))).toBe(false);
+    edit(root.querySelector<HTMLInputElement>("[data-session-search]")!, "olá");
+    const more = root.querySelector<HTMLButtonElement>("[data-session-more]")!;
+    await vi.waitFor(() => expect(more.hidden).toBe(false), { timeout: 3000 });
+    more.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-session-id="found"]')).not.toBeNull());
+    expect(location.hash).toBe(`#/chat?session=${saved.id}`);
+    cleanup();
+  });
+
+  it("distingue edição, composição e envio, só apaga o texto na admissão e atualiza o histórico", async () => {
+    const sessions: JsonRecord[] = [];
+    installBackend({ sessions });
+    const { root, input, socket, cleanup } = await mount();
+    Object.defineProperty(input, "scrollHeight", { configurable: true, value: 95 });
+    edit(input, "minha pergunta");
+    expect(Number.parseFloat(input.style.height)).toBeGreaterThanOrEqual(95);
+    expect(press(input, "Enter", { shiftKey: true })).toBe(true);
+    expect(press(input, "Enter", { isComposing: true })).toBe(true);
+    expect(socket.sent).toHaveLength(0);
+    expect(press(input, "Enter")).toBe(false);
+    const sent = JSON.parse(socket.sent[0]!);
+    expect(sent.content).toBe("minha pergunta");
+    expect(JSON.stringify(sessionStorage)).toContain("minha pergunta");
+    sessions.push({ ...saved, id: sent.session_id, title: "Conversa recém-criada" });
+    socket.emit("message", { data: JSON.stringify({ protocol: 1, type: "turn_start", session_id: sent.session_id }) });
+    socket.emit("message", { data: JSON.stringify({ protocol: 1, type: "turn_end", session_id: sent.session_id }) });
+    expect(JSON.stringify(sessionStorage)).not.toContain("minha pergunta");
+    await vi.waitFor(() => expect(root.querySelector("[data-session-list]")?.textContent).toContain("Conversa recém-criada"));
+    press(input, "ArrowUp");
+    expect(input.value).toBe("minha pergunta");
+    edit(input, "outro texto");
+    press(input, "ArrowUp");
+    expect(input.value).toBe("outro texto");
+    cleanup();
+  });
+
+  it("reconhece a primeira mensagem se a página atualizar entre a admissão e turn_start", async () => {
+    location.hash = `#/chat?provider=openai&model=gpt-test&new=1&session=${saved.id}`;
+    installBackend({ sessions: [saved], details: { [saved.id]: saved },
+      messages: { [saved.id]: [{ role: "user", content: "minha pergunta" }] } });
+    const reloaded = await mount();
+    expect(reloaded.root.querySelector("[data-chat-messages]")?.textContent).toContain("minha pergunta");
+    expect(location.hash).toBe(`#/chat?session=${saved.id}`);
+    reloaded.cleanup();
+  });
+
+  it("interrompe via Esc, mantém a resposta parcial e reconecta sem reenvio", async () => {
+    installBackend();
+    const { root, input, socket, cleanup } = await mount();
+    submit(root, "pergunta");
+    const { session_id } = JSON.parse(socket.sent[0]!);
+    const event = (type: string, text = "") => socket.emit("message", {
+      data: JSON.stringify({ protocol: 1, session_id, type, text }),
+    });
+    event("turn_start");
+    event("delta", "resposta parcial");
+    const menu = document.createElement("button");
+    document.body.append(menu);
+    menu.focus();
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(socket.closeCalls).toHaveLength(0);
+    root.querySelector("[data-chat-stop]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(socket.closeCalls).toHaveLength(1);
+    expect(input.disabled).toBe(true);
+    event("delta", "ignorar");
+    expect(root.textContent).toContain("resposta parcial");
+    expect(root.textContent).toContain("Transmissão interrompida");
+    expect(root.textContent).not.toContain("ignorar");
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(2));
+    const next = FakeSocket.instances[1]!;
+    next.emit("open");
+    expect(next.sent).toHaveLength(0);
+    expect(input.disabled).toBe(false);
+    cleanup();
+  });
+
+  it("sinaliza entrega incerta antes de turn_start sem reenviar ao reconectar", async () => {
+    installBackend();
+    const { root, cleanup, input } = await mount();
+    submit(root, "não duplicar");
+    const stop = root.querySelector<HTMLButtonElement>("[data-chat-stop]")!;
+    expect(document.activeElement).toBe(stop);
+    stop.click();
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(2));
+    const next = FakeSocket.instances.at(-1)!;
+    next.emit("open");
+    expect(input.value).toBe("não duplicar");
+    expect(root.querySelector<HTMLElement>("[data-delivery-warning]")!.hidden).toBe(false);
+    expect(next.sent).toHaveLength(0);
+    cleanup();
+  });
+
+  it("preserva Enter virtual e oferece quebra de linha sem impedir o teclado físico", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    installBackend();
+    const { root, input, socket, cleanup } = await mount();
+    edit(input, "antesdepois");
+    input.setSelectionRange(5, 5);
+    expect(press(input, "Enter", { code: "Unidentified" })).toBe(true);
+    root.querySelector<HTMLButtonElement>("[data-newline]")!.click();
+    expect(input.value).toBe("antes\ndepois");
+    expect(socket.sent).toHaveLength(0);
+    expect(press(input, "Enter", { code: "Enter" })).toBe(false);
+    expect(JSON.parse(socket.sent[0]!).content).toBe("antes\ndepois");
+    cleanup();
+  });
+
+  it("seleciona modelo por provedor, tipo e favorito no rascunho, sem mudar de tela ou padrão", async () => {
+    const { requests } = installBackend();
+    const { root, input, cleanup } = await mount();
+    edit(input, "texto ainda em edição");
+    const picker = root.querySelector<HTMLAnchorElement>("[data-change-model]")!;
+    expect(picker.getAttribute("role")).toBe("button");
+    expect(picker.hash).toContain("#/modelos?");
+    picker.dispatchEvent(new KeyboardEvent("keydown", { key: " ", cancelable: true }));
+    expect(root.querySelector("dialog")?.open).toBe(true);
+    const search = root.querySelector<HTMLInputElement>("[data-model-search]")!;
+    const provider = root.querySelector<HTMLSelectElement>("[data-model-provider]")!;
+    expect(provider.querySelector('[value="openrouter"]')?.textContent).toContain("requer chave");
+    const type = root.querySelector<HTMLSelectElement>("[data-model-type]")!;
+    provider.value = "";
+    type.value = "paid";
+    edit(search, "");
+    expect(root.querySelector("[data-pick-model]")?.textContent).toContain("Pago · por uso");
+    expect(root.querySelector("[data-pick-model]")?.textContent).toContain("128.000 tokens");
+    expect(root.querySelector('[data-pick-model="openrouter/vendor/model:free"]')).toBeNull();
+    provider.value = "openrouter";
+    type.value = "free";
+    edit(search, "vendor");
+    expect(root.querySelector("[data-pick-model]")?.textContent).toContain("Vendor Free");
+    expect(root.querySelector("[data-pick-model]")?.textContent).toContain("Gratuito · requer chave");
+    expect(root.querySelector('[data-pick-model="openai/gpt-test"]')).toBeNull();
+    root.querySelector<HTMLButtonElement>("[data-favorite]")!.click();
+    provider.value = "";
+    type.value = "";
+    edit(search, "");
+    root.querySelector<HTMLInputElement>("[data-model-favorites]")!.click();
+    expect(root.querySelectorAll("[data-pick-model]")).toHaveLength(1);
+    root.querySelector<HTMLButtonElement>("[data-pick-model]")!.click();
+    await vi.waitFor(() => expect(root.querySelector("dialog")?.open).toBe(false));
+    expect(location.hash).toContain("#/chat?provider=openrouter&model=");
+    expect(input.value).toBe("texto ainda em edição");
+    expect(requests.some(({ method, path }) => method === "POST" && path.startsWith("/api/models"))).toBe(false);
+    cleanup();
+    location.hash = "#/chat";
+    const again = await mount();
+    expect(again.input.value).toBe("texto ainda em edição");
+    press(again.input, "Enter");
+    expect(JSON.parse(again.socket.sent[0]!)).toMatchObject({ provider: "openrouter", model: "vendor/model:free",
+      parameters: { routing: { data_collection: "deny" } } });
+    again.cleanup();
+  });
+
+  it("persiste troca de modelo só na conversa, com confirmação do servidor antes do envio", async () => {
+    const confirmation = deferred<Response>();
+    const { requests } = installBackend({ sessions: [saved], details: { [saved.id]: saved },
+      overrides: (path) => path === "/api/models/selection" ? confirmation.promise : undefined,
+    });
+    const { root, input, cleanup, socket } = await mount();
+    edit(input, "continuar");
+    root.querySelector<HTMLAnchorElement>("[data-change-model]")!.click();
+    root.querySelector<HTMLButtonElement>('[data-pick-model="openrouter/vendor/model:free"]')!.click();
+    expect(input.disabled).toBe(true);
+    const choice = { scope: "conversation", model: "vendor/model:free", provider: "openrouter" };
+    expect(requests.find(({ path }) => path === "/api/models/selection")?.body).toMatchObject(
+      { ...choice, session_id: saved.id });
+    confirmation.resolve(jsonResponse({ status: "updated", selection: choice }));
+    await vi.waitFor(() => expect(input.disabled).toBe(false));
+    expect(input.value).toBe("continuar");
+    expect(location.hash).toBe(`#/chat?session=${saved.id}`);
+    press(input, "Enter");
+    expect(JSON.parse(socket.sent[0]!)).toMatchObject({ model: choice.model, session_id: saved.id });
+    cleanup();
+  });
+
+  it("conserva rascunhos não enviados ao alternar conversas e os limpa ao sair", async () => {
+    installBackend();
+    const { root, input, cleanup } = await mount();
+    const initialHash = location.hash;
+    edit(input, "texto privado");
+    root.querySelector<HTMLButtonElement>("[data-new-chat]")!.click();
+    expect(input.value).toBe("");
+    expect(location.hash).not.toBe(initialHash);
+    root.querySelector<HTMLButtonElement>("[data-draft-id]")!.click();
+    expect(input.value).toBe("texto privado");
+    expect(location.hash).toBe(initialHash);
+    cleanup();
+    sessionStorage.setItem("outro", "preservar");
+    clearChatState();
+    expect(JSON.stringify(sessionStorage)).not.toContain("texto privado");
+    expect(sessionStorage.getItem("outro")).toBe("preservar");
+  });
+
+  it("sincroniza o catálogo e mantém modelo e texto anteriores se a troca falhar", async () => {
+    const fresh = { ...models[1], name: "Modelo novo", id: "vendor/novo" };
+    let synced = false;
+    const { requests } = installBackend({ sessions: [saved], details: { [saved.id]: saved },
+      overrides: (path) => {
+        if (path === "/api/models/refresh") {
+          synced = true;
+          return jsonResponse({ source: "dynamic", models: [fresh] });
+        }
+        if (path === "/api/models" && synced) return jsonResponse({ models: [...models, fresh] });
+        if (path === "/api/models/selection") return jsonResponse({ error: "Modelo indisponível" }, 422);
+      },
+    });
+    const { root, input, cleanup } = await mount();
+    edit(input, "rascunho");
+    root.querySelector<HTMLAnchorElement>("[data-change-model]")!.click();
+    root.querySelector<HTMLButtonElement>("[data-model-refresh]")!.click();
+    const added = await vi.waitFor(() => {
+      const button = root.querySelector<HTMLButtonElement>('[data-pick-model="openrouter/vendor/novo"]');
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    expect(requests.find(({ path }) => path === "/api/models/refresh")?.body).toEqual({ provider: "openrouter" });
+    added.click();
+    await vi.waitFor(() => expect(root.querySelector("dialog [role=status]")?.textContent).toContain("Modelo indisponível"));
+    expect(root.querySelector("[data-model-label]")?.textContent).toBe("GPT Test");
+    expect(input.value).toBe("rascunho");
+    expect(input.disabled).toBe(false);
+    cleanup();
+  });
+
+  it("preserva a mensagem de sessão existente se o servidor recusar antes da admissão", async () => {
+    installBackend({ sessions: [saved], details: { [saved.id]: saved } });
+    const { root, input, cleanup, socket } = await mount();
+    edit(input, "  preservar o original  ");
+    press(input, "Enter");
+    socket.emit("message", { data: JSON.stringify({ type: "turn_error", protocol: 1, session_id: saved.id,
+      error: "Falha de admissão" }) });
+    expect(input.value).toBe("  preservar o original  ");
+    expect(root.querySelector(".k-chat-message--user")).toBeNull();
+    expect(input.disabled).toBe(false);
+    cleanup();
   });
 
   it("cria a primeira conversa com UUID v4 quando randomUUID não existe", async () => {
@@ -766,6 +1118,8 @@ describe("fluxos reais do Chat", () => {
 describe("menu de ações da conversa", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
+    localStorage.clear();
+    sessionStorage.clear();
     location.hash = "#/chat";
     FakeSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeSocket);

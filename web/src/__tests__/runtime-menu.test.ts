@@ -115,3 +115,17 @@ it("abre no primeiro link quando a navegação não indica uma página atual", a
   document.querySelector<HTMLButtonElement>("[data-menu]")!.click();
   expect(document.activeElement).toBe(barra.querySelector("a"));
 });
+
+it("recusa o atalho direto para voz quando a sessão autenticada é protegida", async () => {
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url === "/api/auth/me") return Response.json({ authenticated: true, protected_session: "protected_qa" });
+    if (url === "/api/health") return Response.json({ status: "ok" });
+    return Response.json({});
+  });
+  history.replaceState(null, "", "#/voz");
+  await iniciar();
+  expect(location.hash).toBe("#/chat?session=protected_qa");
+  expect(document.querySelector('[href="#/voz"]')).toBeNull();
+  expect(document.querySelector("[data-voz]")).toBeNull();
+  expect(document.querySelector('nav [aria-current="page"]')?.getAttribute("data-rota")).toBe("chat");
+});

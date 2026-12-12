@@ -1,5 +1,5 @@
 const { execFileSync, spawn } = require('node:child_process');
-const { mkdir, mkdtemp, readFile, rm, stat } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, stat, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { once } = require('node:events');
@@ -12,7 +12,8 @@ const python = join(bin, 'python');
 const cli = ['-m', 'kairos_cli.main'];
 
 const test = base.extend({
-  painel: async ({ page }, use, info) => {
+  chatLocal: [false, { option: true }],
+  painel: async ({ page, chatLocal }, use, info) => {
     const erros = [];
     const registrar = mensagem => erros.push([page.url(), mensagem]);
     page.on('pageerror', e => registrar(e.message));
@@ -55,8 +56,14 @@ const test = base.extend({
         await new Promise(r => setTimeout(r, 100));
       }
       const token = (await readFile(join(home, 'web-token'), 'utf8')).trim();
+      if (chatLocal) {
+        env.KAIROS_DISABLE_KEYRING = '1';
+        env.KAIROS_VAULT_PASSPHRASE_FILE = join(home, 'vault-test');
+        await writeFile(env.KAIROS_VAULT_PASSPHRASE_FILE, require('node:crypto').randomUUID(), { mode: 0o600 });
+        await writeFile(join(home, 'config.yaml'), 'provider: openrouter\nmodel: openrouter/free\n');
+      }
       servidor = spawn(python, [
-        '-m', 'uvicorn', 'kairos_web.server:app', '--host', '127.0.0.1', '--port', '0',
+        '-m', 'uvicorn', chatLocal ? 'qa.chat_app:app' : 'kairos_web.server:app', '--host', '127.0.0.1', '--port', '0',
         '--no-access-log',
       ], { cwd, env });
       const url = await new Promise((resolve, reject) => {

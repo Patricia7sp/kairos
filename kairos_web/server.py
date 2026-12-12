@@ -18,6 +18,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
 
+from anyio import fail_after
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -27,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from kairos_cli.auth import AuthStore
+from kairos_integration import InteractionEnvelope
 from kairos_integration import build_interaction_router as build_interaction_service
 from kairos_integration.interaction_contract import (
     InteractionServiceError,
@@ -1446,9 +1448,73 @@ async def websocket_runtime_endpoint(websocket: WebSocket):
     await runtime_websocket_session(websocket, client)
 
 
+async def _forward_chat_turn(
+    websocket: WebSocket, envelope: InteractionEnvelope, bound: bool
+) -> bool:
+    service = websocket.app.state.interaction_service
+    async with aclosing(service.stream(envelope)) as stream:
+        async for event in stream:
+            if bound:
+                failure, _ = await project_session_access(websocket, envelope.conversation_id)
+                if failure is not None:
+                    await websocket.close(1013 if failure.status_code == 503 else 1008)
+                    return False
+            if isinstance(event, RuntimeEvent):
+                payload = runtime_event_to_json(event)
+            else:
+                payload = interaction_event_to_json(
+                    event,
+                    conversation_id=envelope.conversation_id,
+                )
+            await websocket.send_text(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+    return True
+
+
+async def _chat_turn_with_disconnect(
+    websocket: WebSocket, envelope: InteractionEnvelope, bound: bool
+) -> tuple[bool, str | None]:
+    """Observa a desconexão mesmo quando o provedor ainda não enviou o primeiro evento."""
+    turn = asyncio.create_task(_forward_chat_turn(websocket, envelope, bound))
+    incoming = asyncio.create_task(websocket.receive_text())
+    queued = None
+    try:
+        while True:
+            done, _ = await asyncio.wait({turn, incoming}, return_when=asyncio.FIRST_COMPLETED)
+            if turn in done and not turn.result():
+                return False, None
+            if incoming in done:
+                frame = incoming.result()
+                # A UI só envia um turno por vez. Tolere um quadro adiantado,
+                # mantendo a escuta de desconexão sem criar uma fila ilimitada.
+                if queued is not None:
+                    turn.cancel()
+                    await websocket.close(1008)
+                    return False, None
+                queued = frame
+                if turn not in done:
+                    incoming = asyncio.create_task(websocket.receive_text())
+                    continue
+            return True, queued if queued is not None else await incoming
+    finally:
+        for task in (turn, incoming):
+            if not task.done():
+                task.cancel()
+        # O cancelamento da conexão não deve interromper a liberação do turno.
+        try:
+            with fail_after(5, shield=True):
+                await asyncio.gather(turn, incoming, return_exceptions=True)
+        except TimeoutError:
+            logger.warning(
+                "Tempo excedido ao liberar o turno do chat", extra={"event": "chat_cleanup_timeout"}
+            )
+            raise
+
+
 async def _serve_chat_messages(websocket: WebSocket) -> None:
+    pending = None
     while True:
-        raw_data = await websocket.receive_text()
+        raw_data = pending if pending is not None else await websocket.receive_text()
+        pending = None
         try:
             data = json.loads(raw_data)
         except Exception:  # noqa: BLE001, S112
@@ -1471,22 +1537,9 @@ async def _serve_chat_messages(websocket: WebSocket) -> None:
         if failure is not None:
             await websocket.close(1013 if failure.status_code == 503 else 1008)
             return
-        service = websocket.app.state.interaction_service
-        async with aclosing(service.stream(envelope)) as stream:
-            async for event in stream:
-                if bound:
-                    failure, _ = await project_session_access(websocket, envelope.conversation_id)
-                    if failure is not None:
-                        await websocket.close(1013 if failure.status_code == 503 else 1008)
-                        return
-                if isinstance(event, RuntimeEvent):
-                    payload = runtime_event_to_json(event)
-                else:
-                    payload = interaction_event_to_json(
-                        event,
-                        conversation_id=envelope.conversation_id,
-                    )
-                await websocket.send_text(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        keep_open, pending = await _chat_turn_with_disconnect(websocket, envelope, bound)
+        if not keep_open:
+            return
 
 
 async def _chat_session(websocket: WebSocket) -> None:

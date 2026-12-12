@@ -194,8 +194,16 @@ describe("aprovação por turno das ferramentas do Chat", () => {
     backend({ session: protectedId });
     const root = await mount();
     const form = root.querySelector<HTMLFormElement>("[data-chat-form]")!;
-    form.querySelector<HTMLTextAreaElement>("textarea")!.value = "Crie uma nota";
+    const input = form.querySelector<HTMLTextAreaElement>("textarea")!;
+    input.value = "Crie uma nota";
+    input.dispatchEvent(new Event("input"));
+    expect(root.querySelector("[data-change-model]")).toBeNull();
+    expect(root.querySelector("[data-chat-stop]")).toBeNull();
     form.requestSubmit();
+    Socket.current.event({ type: "turn_start", session_id: protectedId });
+    expect(JSON.stringify(sessionStorage)).not.toContain("Crie uma nota");
+    expect(JSON.stringify(localStorage)).not.toContain(protectedId);
+    expect(requests).toEqual([]);
     expect(Socket.current.sent).toEqual([
       expect.objectContaining({ type: "message", session_id: protectedId, content: "Crie uma nota", tools: false }),
     ]);

@@ -17,6 +17,13 @@ def public_message_accounting(raw: str | None, *, prefix: str = "") -> dict[str,
         return result
     if prefix == "" and metadata.get("error_kind") == "cancelled":
         result["is_interrupted"] = True
+    if not prefix:
+        provider, model = metadata.get("provider"), metadata.get("model")
+        if all(
+            isinstance(value, str) and 0 < len(value) <= 256 and value.isprintable()
+            for value in (provider, model)
+        ):
+            result.update(provider=provider, model=model)
     cost = metadata.get(prefix + "cost")
     if isinstance(cost, dict):
         status = cost.get("status")
