@@ -96,41 +96,55 @@ class MutationFence:
 
     Ordem de travas: cerca → sessão → autoridade (com prazo) → transação do
     `state.db`. Nenhum caminho pega a autoridade e depois a sessão.
+
+    Os contadores mudam sem `await` entre a checagem e a atualização, e a
+    liberação é síncrona: um cancelamento na saída não deixa leitor nem
+    escritor presos. Um escritor que desiste da espera devolve a vez aos
+    leitores bloqueados pela preferência dele.
     """
 
     def __init__(self) -> None:
-        self._changed = asyncio.Condition()
         self._readers = 0
         self._writer = False
         self._writers_waiting = 0
+        self._signal = asyncio.Event()
+
+    def _notify(self) -> None:
+        # Acorda todos os que esperam a mudança atual; cada um volta a checar.
+        signal, self._signal = self._signal, asyncio.Event()
+        signal.set()
+
+    async def _changed(self) -> None:
+        await self._signal.wait()
 
     @asynccontextmanager
     async def shared(self):
-        async with self._changed:
-            await self._changed.wait_for(lambda: not self._writer and not self._writers_waiting)
-            self._readers += 1
+        while self._writer or self._writers_waiting:
+            await self._changed()
+        self._readers += 1
         try:
             yield
         finally:
-            async with self._changed:
-                self._readers -= 1
-                self._changed.notify_all()
+            self._readers -= 1
+            self._notify()
 
     @asynccontextmanager
     async def exclusive(self):
-        async with self._changed:
-            self._writers_waiting += 1
-            try:
-                await self._changed.wait_for(lambda: not self._writer and not self._readers)
-            finally:
-                self._writers_waiting -= 1
-            self._writer = True
+        self._writers_waiting += 1
+        try:
+            while self._writer or self._readers:
+                await self._changed()
+        except BaseException:
+            self._writers_waiting -= 1
+            self._notify()
+            raise
+        self._writers_waiting -= 1
+        self._writer = True
         try:
             yield
         finally:
-            async with self._changed:
-                self._writer = False
-                self._changed.notify_all()
+            self._writer = False
+            self._notify()
 
 
 class _Host:

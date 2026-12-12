@@ -836,3 +836,77 @@ async def test_mutation_fence_shares_sessions_and_isolates_recovery():
     await asyncio.wait_for(asyncio.gather(slow, recovery, late), 1)
     assert order.index("slow:out") < order.index("writer:in")
     assert order.index("writer:out") < order.index("late:in")
+
+
+async def _settle(cycles=20):
+    for _ in range(cycles):
+        await asyncio.sleep(0)
+
+
+@async_test
+async def test_mutation_fence_cancelled_writer_releases_waiting_readers():
+    from kairos_runtime.host import MutationFence
+
+    fence = MutationFence()
+    release_active = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def active_reader():
+        async with fence.shared():
+            await release_active.wait()
+
+    async def late_reader():
+        async with fence.shared():
+            entered.set()
+
+    async def writer():
+        async with fence.exclusive():
+            pass
+
+    active = asyncio.create_task(active_reader())
+    await _settle()
+    waiting_writer = asyncio.create_task(writer())
+    await _settle()
+    late = asyncio.create_task(late_reader())
+    await _settle()
+    assert not entered.is_set()  # preferência do escritor
+    waiting_writer.cancel()
+    await asyncio.gather(waiting_writer, return_exceptions=True)
+    await asyncio.wait_for(entered.wait(), 0.5)  # sem esperar o leitor ativo
+    release_active.set()
+    await asyncio.wait_for(asyncio.gather(active, late), 1)
+
+
+@async_test
+async def test_mutation_fence_release_survives_repeated_cancellation():
+    from kairos_runtime.host import MutationFence
+
+    fence = MutationFence()
+    for mode in ("shared", "exclusive"):
+        inside = asyncio.Event()
+        leave = asyncio.Event()
+
+        async def holder(mode=mode, inside=inside, leave=leave):
+            async with getattr(fence, mode)():
+                inside.set()
+                try:
+                    await leave.wait()
+                finally:
+                    # Cancelamentos chegando durante a saída da cerca.
+                    current = asyncio.current_task()
+                    for _ in range(3):
+                        current.cancel()
+
+        task = asyncio.create_task(holder())
+        await inside.wait()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        for _ in range(3):
+            task.cancel()
+        await _settle()
+
+        async def writer():
+            async with fence.exclusive():
+                return True
+
+        assert await asyncio.wait_for(writer(), 0.5)
