@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 // @ts-expect-error A SPA servida é JavaScript sem etapa de build.
 import { assistantView } from "../../../kairos_web/ui/js/views/assistant.js";
 // @ts-expect-error A SPA servida é JavaScript sem etapa de build.
-import { api } from "../../../kairos_web/ui/js/api.js";
+import { api, ApiError } from "../../../kairos_web/ui/js/api.js";
 
 const unavailable = { status: "unavailable", reason: "source_not_integrated", items: [] };
 const overview = (session: string) => ({
@@ -73,4 +73,49 @@ it("restaura o resumo após uma falha e sinaliza despacho delegado indisponível
     expect(root.textContent).toContain("Execução delegada indisponível");
     expect(root.textContent).toContain("Filha da tarefa nearly-p");
   } finally { dispose(); }
+});
+
+it("recupera a lista de projetos depois de uma falha inicial", async () => {
+  vi.spyOn(api, "assistantProjects").mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({ projects: [{ id: "one", name: "Projeto" }] });
+  vi.spyOn(api, "assistantOverview").mockResolvedValue(overview("sessão recuperada"));
+  const root = document.createElement("main");
+  const dispose = await assistantView(root);
+  try {
+    expect(root.textContent).toContain("Projetos indisponíveis");
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => expect(root.textContent).toContain("sessão recuperada"));
+    expect(root.querySelector("select")!.disabled).toBe(false);
+  } finally { dispose(); }
+});
+
+it("remove do seletor o projeto revogado e explica o motivo", async () => {
+  vi.spyOn(api, "assistantProjects").mockResolvedValue({ projects: [{ id: "one", name: "Primeiro" }, { id: "two", name: "Segundo" }] });
+  vi.spyOn(api, "assistantOverview").mockImplementation(async (project: string) => {
+    if (project === "one") throw new ApiError("project_not_found", { status: 404, body: { error: "project_not_found" } });
+    return overview("segundo projeto");
+  });
+  const root = document.createElement("main");
+  const dispose = await assistantView(root);
+  try {
+    await vi.waitFor(() => expect(root.textContent).toContain("segundo projeto"));
+    const options = [...root.querySelectorAll("option")].map((option) => option.value);
+    expect(options).toEqual(["two"]);
+    expect(root.textContent).toContain("Acesso a Primeiro revogado ou expirado");
+  } finally { dispose(); }
+});
+
+it("a atualização periódica preserva o foco do link da lista", async () => {
+  vi.spyOn(api, "assistantProjects").mockResolvedValue({ projects: [{ id: "one", name: "Projeto" }] });
+  vi.spyOn(api, "assistantOverview").mockResolvedValue(overview("sessão focada"));
+  const root = document.createElement("main");
+  document.body.append(root);
+  const dispose = await assistantView(root);
+  try {
+    const link = root.querySelector<HTMLAnchorElement>("a[href^='/api/assistant']")!;
+    link.focus();
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => expect(root.querySelector("a[href^='/api/assistant']")).not.toBe(link));
+    expect(document.activeElement?.getAttribute("href")).toBe(link.getAttribute("href"));
+  } finally { dispose(); root.remove(); }
 });

@@ -51,7 +51,10 @@ function runtimeCard(source) {
       const row = node("li");
       const href = typeof item.href === "string" && /^\/api\/assistant\/projects\/[^/]+\/sessions\/[^/]+$/.test(item.href);
       const title = node(href ? "a" : "span", item.session_id);
-      if (href) title.href = item.href;
+      if (href) {
+        title.href = item.href;
+        title.dataset.focusKey = item.href;
+      }
       row.append(title, node("p", [
         item.activity_unconfirmed ? "Inatividade ainda não confirmada" : (labels[item.state] || "Estado desconhecido"),
         item.runtime === "codex" ? "Codex" : "Runtime",
@@ -100,6 +103,36 @@ export async function assistantView(root, _route, { signal } = {}) {
   let nextCursor = null;
   let timer;
 
+  let loaded = false;
+  let loading = null;
+  let notice = "";
+
+  const keepFocus = (render) => {
+    const key = body.contains(document.activeElement) ? document.activeElement?.dataset?.focusKey : null;
+    render();
+    if (!key) return;
+    const match = [...body.querySelectorAll("[data-focus-key]")].find((element) => element.dataset.focusKey === key);
+    match?.focus();
+  };
+
+  const forget = (id) => {
+    const option = [...project.options].find((entry) => entry.value === id);
+    const name = option?.textContent || "o projeto";
+    option?.remove();
+    notice = `Acesso a ${name} revogado ou expirado. O projeto saiu da lista. `;
+    status.textContent = notice;
+    if (!project.value) {
+      loaded = false;
+      notice = "";
+      body.replaceChildren();
+      project.disabled = date.disabled = true;
+      prepare.hidden = true;
+      status.textContent += " Nenhum projeto disponível para este painel.";
+      return false;
+    }
+    return true;
+  };
+
   const refresh = async (keepStatus = false) => {
     if (stopped || !project.value) return;
     active?.abort();
@@ -107,34 +140,77 @@ export async function assistantView(root, _route, { signal } = {}) {
     active = controller;
     if (!keepStatus) status.textContent = "Carregando resumo…";
     previous.disabled = next.disabled = true;
+    const selected = project.value;
     try {
-      const response = await api.assistantOverview(project.value, {
+      const response = await api.assistantOverview(selected, {
         day: date.value, timeZone, cursor: pages.at(-1), signal: controller.signal,
       });
       if (stopped || active !== controller) return;
       const { runtime, audit, cron } = response.sources;
-      status.textContent = `Resumo de ${localDate(response.period.from)} a ${localDate(response.period.until)}. Atualizado em ${localDate(response.generated_at)}.`;
-      body.replaceChildren(runtimeCard(runtime), section("Segurança", audit, "Nenhuma auditoria no período."),
-        section("Agendamentos", cron, "Nenhum agendamento no período."));
+      const revoked = notice;
+      notice = "";
+      status.textContent = `${revoked}Resumo de ${localDate(response.period.from)} a ${localDate(response.period.until)}. Atualizado em ${localDate(response.generated_at)}.`;
+      keepFocus(() => body.replaceChildren(runtimeCard(runtime), section("Segurança", audit, "Nenhuma auditoria no período."),
+        section("Agendamentos", cron, "Nenhum agendamento no período.")));
       nextCursor = runtime?.next_cursor || null;
       previous.disabled = pages.length < 2;
       next.disabled = !nextCursor;
-    } catch {
+    } catch (error) {
       if (stopped || active !== controller) return;
+      if (error?.status === 404) {
+        if (forget(selected)) await changeScope(true);
+        return;
+      }
       body.replaceChildren();
       status.textContent = "Resumo indisponível. Atualize após restabelecer a conexão.";
     }
   };
 
-  const changeScope = () => {
+  const changeScope = (keepStatus = false) => {
     pages = [null];
     nextCursor = null;
     body.replaceChildren();
     prepare.hidden = !project.value || !creationAvailable;
     prepare.href = `#/runtime?project=${encodeURIComponent(project.value)}`;
-    return refresh();
+    return refresh(keepStatus === true);
   };
-  const update = () => void refresh(true);
+
+  const loadProjects = async () => {
+    try {
+      const result = await api.assistantProjects({ signal });
+      if (stopped) return;
+      creationAvailable = result.linked_session_creation_available === true;
+      project.replaceChildren();
+      for (const entry of result.projects) {
+        const visibleName = result.projects.some((other) => other !== entry && other.name === entry.name)
+          ? `${entry.name} · ${entry.id.slice(0, 8)}` : entry.name;
+        const option = node("option", visibleName);
+        option.value = entry.id;
+        project.append(option);
+      }
+      loaded = Boolean(project.value);
+      if (!project.value) {
+        status.textContent = "Nenhum projeto disponível para este painel.";
+        project.disabled = date.disabled = true;
+        return;
+      }
+      project.disabled = date.disabled = false;
+      await changeScope();
+    } catch {
+      if (stopped) return;
+      status.textContent = "Projetos indisponíveis. Nova tentativa ao restabelecer a conexão.";
+      project.disabled = date.disabled = true;
+    }
+  };
+
+  const update = () => {
+    if (stopped) return;
+    if (!loaded) {
+      loading ??= loadProjects().finally(() => { loading = null; });
+      return;
+    }
+    void refresh(true);
+  };
   const visible = () => { if (!document.hidden) update(); };
   const dispose = () => {
     stopped = true;
@@ -150,35 +226,14 @@ export async function assistantView(root, _route, { signal } = {}) {
     return dispose;
   }
 
-  try {
-    const result = await api.assistantProjects({ signal });
-    if (stopped) return dispose;
-    creationAvailable = result.linked_session_creation_available === true;
-    for (const entry of result.projects) {
-      const visibleName = result.projects.some((other) => other !== entry && other.name === entry.name)
-        ? `${entry.name} · ${entry.id.slice(0, 8)}` : entry.name;
-      const option = node("option", visibleName);
-      option.value = entry.id;
-      project.append(option);
-    }
-    if (!project.value) {
-      status.textContent = "Nenhum projeto disponível para este painel.";
-      project.disabled = date.disabled = true;
-      return dispose;
-    }
-  } catch {
-    if (!stopped) status.textContent = "Projetos indisponíveis.";
-    project.disabled = date.disabled = true;
-    return dispose;
-  }
-
   project.addEventListener("change", changeScope);
   date.addEventListener("change", changeScope);
   previous.addEventListener("click", () => { if (pages.length > 1) { pages.pop(); update(); } });
   next.addEventListener("click", () => { if (nextCursor) { pages.push(nextCursor); update(); } });
+  // Registrados antes da primeira carga: uma falha inicial precisa se recuperar.
   window.addEventListener("online", update);
   document.addEventListener("visibilitychange", visible);
   timer = setInterval(visible, 30000);
-  await changeScope();
+  await loadProjects();
   return dispose;
 }
