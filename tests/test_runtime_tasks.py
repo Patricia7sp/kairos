@@ -295,3 +295,16 @@ async def test_expired_task_fails_before_dispatch_on_submit_and_recovery(task_db
     finally:
         await service.aclose()
 
+
+@async_test
+async def test_bound_session_without_configured_authority_is_unavailable(task_db, tmp_path):
+    runtime = FakeRuntime()
+    store = RuntimeStore(tmp_path / "state.db")
+    service = AgentRuntimeService(store, runtime, allowed_directories=(str(tmp_path / "export"),))
+    try:
+        with pytest.raises(RuntimeErrorInfo) as failure:
+            await service.submit("parent", "turno sem autoridade", "no-authority")
+        assert failure.value.code == "unavailable"
+        assert await store.nonterminal_turns() == ()
+    finally:
+        await service.aclose()
