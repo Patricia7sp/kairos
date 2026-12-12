@@ -63,8 +63,14 @@ class RuntimeDeclaration:
 
 @dataclass(frozen=True, slots=True)
 class RuntimeObservation:
-    """Backend observado e inspeção crua; `inspected=None` = não observado."""
+    """O que o coletor inspecionou: alvo, backend e inspeção crua.
 
+    `inspected=None` (ou vazio) = não observado. A saída crua de
+    `docker container inspect` (lista com um objeto) é aceita e desembrulhada;
+    lista com outra cardinalidade é observação inválida.
+    """
+
+    target: str
     backend: str | None
     inspected: Any
 
@@ -303,15 +309,23 @@ class RuntimeConfigDetector:
     check_ids: tuple[str, ...] = (CONFIGURATION, ISOLATION)
 
     def run(self, snapshot: RuntimeObservation, context: AuditContext) -> DetectorOutput:
-        del context  # o alvo já está vinculado à observação recebida
         declaration = self.declaration
-        if declaration.policy is None:
-            return _all(CheckState.UNAVAILABLE, CheckError.DETECTOR_UNAVAILABLE)
         observation = snapshot
         if not isinstance(observation, RuntimeObservation):
             return _all(CheckState.FAILED, CheckError.INVALID_RESULT)
+        # A observação precisa ser do alvo autorizado, e o alvo, do worker declarado.
+        if observation.target != context.target or (
+            declaration.policy is not None and context.target != declaration.policy.name
+        ):
+            return _all(CheckState.FAILED, CheckError.INVALID_RESULT)
         inspected = observation.inspected
+        if isinstance(inspected, list) and len(inspected) == 1:
+            inspected = inspected[0]
         if inspected is None or (isinstance(inspected, Mapping) and not inspected):
+            if declaration.policy is None:
+                return _all(CheckState.UNAVAILABLE, CheckError.DETECTOR_UNAVAILABLE)
+            return _all(CheckState.UNAVAILABLE, CheckError.TARGET_UNAVAILABLE)
+        if observation.backend is None:
             return _all(CheckState.UNAVAILABLE, CheckError.TARGET_UNAVAILABLE)
         if observation.backend != declaration.backend:
             finding = _divergence(
@@ -326,6 +340,8 @@ class RuntimeConfigDetector:
                 ),
                 (finding,),
             )
+        if declaration.policy is None:
+            return _all(CheckState.UNAVAILABLE, CheckError.DETECTOR_UNAVAILABLE)
         if not isinstance(inspected, Mapping):
             return _all(CheckState.FAILED, CheckError.INVALID_RESULT)
 

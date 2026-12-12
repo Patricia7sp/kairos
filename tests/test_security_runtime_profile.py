@@ -22,11 +22,12 @@ from kairos_security.models import AuditProfile, CheckError, CheckState, Severit
 from kairos_security.policy import assess_audit
 
 MIB = 1024**2
-CONTEXT = AuditContext("worker-sintetico", None, frozenset())
+WORKER = "kairos-worker-" + "b" * 32
+CONTEXT = AuditContext(WORKER, None, frozenset())
 
 
 def policy(*, sandbox: bool = False) -> WorkerPolicy:
-    return WorkerPolicy("sha256:" + "a" * 64, "kairos-worker-" + "b" * 32, sandbox=sandbox)
+    return WorkerPolicy("sha256:" + "a" * 64, WORKER, sandbox=sandbox)
 
 
 def inspection(p: WorkerPolicy) -> dict:
@@ -93,11 +94,13 @@ def inspection(p: WorkerPolicy) -> dict:
     return inspected
 
 
-def audit(p, inspected, *, backend="docker", observed_backend="docker"):
+def audit(
+    p, inspected, *, backend="docker", observed_backend="docker", target=WORKER, context=CONTEXT
+):
     return audit_runtime_config(
         RuntimeDeclaration(backend, p),
-        RuntimeObservation(observed_backend, inspected),
-        CONTEXT,
+        RuntimeObservation(target, observed_backend, inspected),
+        context,
     )
 
 
@@ -171,6 +174,31 @@ class ObservacaoTests(unittest.TestCase):
         self.assertNotEqual(assess_audit(report).policy_outcome, "pass")
 
 
+class VinculoTests(unittest.TestCase):
+    def test_saida_crua_do_docker_inspect_e_desembrulhada(self):
+        p = policy()
+        report = audit(p, [inspection(p)])
+        self.assertEqual(assess_audit(report).policy_outcome, "pass")
+        report = audit(p, [inspection(p), inspection(p)])
+        self.assertEqual(checks(report)["runtime_configuration"].error, CheckError.INVALID_RESULT)
+        self.assertEqual(assess_audit(report).policy_outcome, "unknown")
+
+    def test_observacao_de_outro_alvo_e_recusada(self):
+        p = policy()
+        other = "kairos-worker-" + "e" * 32
+        for kwargs in (
+            {"target": other},
+            {"target": other, "context": AuditContext(other, None, frozenset())},
+        ):
+            with self.subTest(kwargs=sorted(kwargs)):
+                report = audit(p, inspection(p), **kwargs)
+                for check in assess_audit(report).checks:
+                    self.assertEqual(
+                        (check.state, check.error), (CheckState.FAILED, CheckError.INVALID_RESULT)
+                    )
+                self.assertEqual(report.findings, [])
+
+
 class DivergenciaTests(unittest.TestCase):
     def test_backend_declarado_diverge_do_observado(self):
         p = policy()
@@ -181,6 +209,12 @@ class DivergenciaTests(unittest.TestCase):
             any(f.id == "SEC-RT-001" and f.severity is Severity.HIGH for f in report.findings)
         )
         self.assertNotEqual(checks(report)["runtime_isolation"].state, CheckState.COMPLETED)
+
+    def test_backend_local_declarado_mas_docker_observado(self):
+        p = policy()
+        report = audit(None, inspection(p), backend="local", observed_backend="docker")
+        self.assertEqual(assess_audit(report).policy_outcome, "fail")
+        self.assertIn("SEC-RT-001", {f.id for f in report.findings})
 
     def test_backend_local_declarado_sem_coletor_nao_aprova(self):
         report = audit(None, None, backend="local", observed_backend="local")
@@ -265,6 +299,56 @@ class DivergenciaTests(unittest.TestCase):
 
 
 class ContratoTests(unittest.TestCase):
+    def assert_invalid(self, detector):
+        output = run_detector(detector, object(), CONTEXT)
+        self.assertEqual(
+            [(c.check_id, c.state, c.error) for c in output.checks],
+            [("runtime_configuration", CheckState.FAILED, CheckError.INVALID_RESULT)],
+        )
+
+    def test_saidas_fora_do_contrato_sao_invalidas(self):
+        from kairos_security.models import CheckResult
+
+        ok = CheckResult("runtime_configuration", CheckState.COMPLETED)
+        for name, output in (
+            ("tupla", ((ok,), ())),
+            ("checks None", DetectorOutput(None, ())),
+            ("findings None", DetectorOutput((ok,), None)),
+            ("duplicado", DetectorOutput((ok, ok), ())),
+            ("inventado", DetectorOutput((ok, CheckResult("extra", CheckState.COMPLETED)), ())),
+        ):
+            with self.subTest(name):
+
+                class Detector:
+                    check_ids = ("runtime_configuration",)
+
+                    def run(self, snapshot, context, output=output):
+                        return output
+
+                self.assert_invalid(Detector())
+
+    def test_check_ids_que_falha_nao_escapa(self):
+        class SemIds:
+            @property
+            def check_ids(self):
+                raise RuntimeError("token=sk-sintetico")
+
+            def run(self, snapshot, context):
+                raise AssertionError("não deveria executar")
+
+        output = run_detector(SemIds(), object(), CONTEXT)
+        self.assertEqual(output.checks, ())
+        self.assertNotIn("sk-sintetico", repr(output))
+
+    def test_egress_http_so_em_loopback(self):
+        for origin in ("http://127.0.0.1:8080", "http://localhost:9", "http://[::1]:7"):
+            with self.subTest(origin=origin):
+                context = AuditContext("alvo", None, frozenset({origin}))
+                self.assertTrue(context.allows(origin))
+        for origin in ("http://advisories.example.test", "http://10.0.0.1"):
+            with self.subTest(origin=origin), self.assertRaises(ValueError):
+                AuditContext("alvo", None, frozenset({origin}))
+
     def test_detector_que_falha_vira_falha_de_coleta(self):
         class Quebrado:
             check_ids = ("runtime_configuration",)

@@ -10,7 +10,6 @@ aprovado — nunca credenciais.
 from __future__ import annotations
 
 import ipaddress
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -95,30 +94,35 @@ def run_detector(detector: Detector, snapshot: Any, context: AuditContext) -> De
     """Executa o detector e devolve exatamente um resultado por check declarado.
 
     Exceção vira `failed/collection_error` sem mensagem (pode conter dados do
-    alvo); check omitido, duplicado ou inventado vira `failed/invalid_result`.
-    Achados válidos já produzidos são preservados.
+    alvo). Saída fora do contrato — tipo errado, `checks`/`findings` que não
+    são tuplas, check omitido, duplicado ou inventado — invalida todos os
+    checks declarados (`failed/invalid_result`). Achados válidos já
+    produzidos são preservados. Sem `check_ids` legível não há check a
+    atestar: a política acusa a ausência como `missing_result`.
     """
-    declared: Sequence[str] = detector.check_ids
+    try:
+        declared = tuple(detector.check_ids)
+        if not declared or any(type(c) is not str for c in declared):
+            raise TypeError
+    except Exception:  # noqa: BLE001 - declaração ilegível não pode derrubar a auditoria
+        return DetectorOutput(())
+
+    def every(state: CheckState, error: CheckError, findings=()) -> DetectorOutput:
+        return DetectorOutput(tuple(CheckResult(c, state, error) for c in declared), findings)
+
     try:
         output = detector.run(snapshot, context)
     except Exception:  # noqa: BLE001 - falha do detector é cobertura, não crash da auditoria
-        return DetectorOutput(
-            tuple(CheckResult(c, CheckState.FAILED, CheckError.COLLECTION_ERROR) for c in declared)
-        )
-    if not isinstance(output, DetectorOutput):
-        return DetectorOutput(
-            tuple(CheckResult(c, CheckState.FAILED, CheckError.INVALID_RESULT) for c in declared)
-        )
-    produced: dict[str, list[CheckResult]] = {}
-    for check in output.checks:
-        if isinstance(check, CheckResult):
-            produced.setdefault(check.check_id, []).append(check)
-    checks = []
-    for check_id in declared:
-        results = produced.get(check_id, [])
-        if len(results) == 1:
-            checks.append(results[0])
-        else:
-            checks.append(CheckResult(check_id, CheckState.FAILED, CheckError.INVALID_RESULT))
+        return every(CheckState.FAILED, CheckError.COLLECTION_ERROR)
+    if (
+        not isinstance(output, DetectorOutput)
+        or type(output.checks) is not tuple
+        or type(output.findings) is not tuple
+    ):
+        return every(CheckState.FAILED, CheckError.INVALID_RESULT)
     findings = tuple(f for f in output.findings if isinstance(f, Finding))
-    return DetectorOutput(tuple(checks), findings)
+    produced = [c.check_id if isinstance(c, CheckResult) else None for c in output.checks]
+    if sorted(produced, key=str) != sorted(declared) or len(findings) != len(output.findings):
+        return every(CheckState.FAILED, CheckError.INVALID_RESULT, findings)
+    by_id = {c.check_id: c for c in output.checks}
+    return DetectorOutput(tuple(by_id[c] for c in declared), findings)
