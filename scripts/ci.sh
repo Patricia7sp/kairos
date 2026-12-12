@@ -129,6 +129,14 @@ for front in ui-tui web apps/desktop; do
   fi
 done
 
+if ! command -v npm >/dev/null 2>&1; then
+  skip "UI ponta a ponta (Playwright)" "npm não instalado"
+elif [ ! -d qa/node_modules ]; then
+  skip "UI ponta a ponta (Playwright)" "rode: npm ci --prefix qa"
+else
+  run "UI ponta a ponta (Playwright)" npm test --prefix qa
+fi
+
 # O destino é pedido nesta invocação; token herdado não solicita exportação.
 if [ -z "$SONAR_MODE" ]; then
   skip "Sonar (análise)" "não solicitado; use --sonar-pr N ou --sonar-main"
