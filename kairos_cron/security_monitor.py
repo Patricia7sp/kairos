@@ -744,6 +744,10 @@ def _current_read_grant(authority, principal: str, project: str, revision: str) 
         return None if row is None else row["id"]
 
 
+#: Contenção da vaga única do coletor: não é evidência de falha.
+_WAIT_CODES = frozenset({"audit_capacity_unavailable", "audit_storage_busy"})
+
+
 def collect_audit(backend: AuditBackend | None, monitor: dict, key: str):
     """Submete pela chave da ocorrência e consulta o resultado.
 
@@ -773,6 +777,11 @@ def collect_audit(backend: AuditBackend | None, monitor: dict, key: str):
     except AuthorityDenied:
         return run_id, AuditFailure("authority_denied")
     except AuditRunFailed as exc:
+        if str(exc) in _WAIT_CODES:
+            # Vaga ocupada por outra coleta (inclusive uma mais longa que o
+            # intervalo): espera, não falha — a mesma ocorrência é tentada de
+            # novo no próximo tick, sem alerta falso.
+            return run_id, None
         return run_id, AuditFailure(str(exc))
     except Exception:  # noqa: BLE001 - coleta indisponível é falha explícita, sanitizada
         return run_id, AuditFailure("audit_execution_failed")

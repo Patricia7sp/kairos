@@ -155,8 +155,10 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
 - **Coleta supervisionada.** Cada ocorrência tem uma chave idempotente derivada
   de `(job, horário devido)`. Uma admissão existente nunca reinicia a coleta: um
   tick que morreu no meio é retomado pela mesma chave, e a execução interrompida
-  aparece como falha `audit_interrupted`. Coleta ainda em curso noutro detentor
-  fica `pending`, sem avançar a agenda.
+  aparece como falha `audit_interrupted`. Coleta ainda em curso noutro detentor,
+  ou a vaga única do coletor ocupada (`audit_capacity_unavailable`,
+  `audit_storage_busy`, como numa coleta mais longa que o intervalo), fica
+  `pending`, sem alerta e sem avançar a agenda; o próximo tick tenta de novo.
 - **Sem replay após suspensão.** Só a **última** ocorrência devida é coletada;
   `last_due_at`, `delay_seconds` e `missed_occurrences` mostram o atraso e as
   ocorrências puladas. A agenda segue do presente.

@@ -22,6 +22,7 @@ from test_cron_security_monitor import (
     make_due,
     report,
     run_with,
+    tick,
 )
 
 from kairos_cron.jobs import JobStore
@@ -31,6 +32,7 @@ from kairos_cron.security_monitor import (
     activate_security_audit_job,
     create_security_audit_job,
     evaluate_audit_change,
+    occurrence_key,
     security_status,
 )
 from kairos_security import audit_process
@@ -344,3 +346,58 @@ def test_lifespan_web_compoe_o_scheduler_como_processo_web(audit, monkeypatch, t
     asyncio.run(run())
     status = security_status(store.get(job["id"]))
     assert status["summary"]["failure"] == "audit_unavailable_web_process"
+
+
+# -- 7. capacidade -------------------------------------
+
+
+def test_coleta_em_curso_nao_avanca_a_agenda(audit, monkeypatch):
+    store, job = create_job(audit)
+    activate_security_audit_job(store, audit.authority, job["id"], grant=audit.selectors["grant"])
+    make_due(store, job["id"], NOW)
+
+    class Dies(BaseException):
+        pass
+
+    def die(*_args, **_kwargs):
+        raise Dies()
+
+    capture = audit.authority.capture
+    monkeypatch.setattr(audit.authority, "capture", die)
+    with pytest.raises(Dies):
+        audit.service.service.submit(
+            principal=PRINCIPAL,
+            idempotency_key=occurrence_key(job["id"], NOW.isoformat()),
+            **audit.selectors,
+        )
+    monkeypatch.setattr(audit.authority, "capture", capture)
+    llm = Service()
+    # Outro detentor segura a vaga: a execução continua `running`.
+    with audit.authority.collector_lock(recover=True, descriptor=True) as lease:
+        assert lease is not None
+        tick(audit, llm, NOW)
+    after = store.get(job["id"])
+    assert after["next_run_at"] == NOW.isoformat()
+    assert security_status(after)["last_outcome"] == "pending"
+    assert llm.envelopes == []
+
+
+def test_sem_vaga_para_nova_ocorrencia_nao_vira_falso_alerta(audit):
+    """Coleta mais longa que o intervalo: a ocorrência seguinte espera a vaga."""
+    store, job = create_job(audit)
+    activate_security_audit_job(store, audit.authority, job["id"], grant=audit.selectors["grant"])
+    make_due(store, job["id"], NOW)
+    llm = Service()
+    tick(audit, llm, NOW)
+    baseline = security_status(store.get(job["id"]))["summary"]
+    later = NOW + timedelta(hours=1)
+    make_due(store, job["id"], later)
+    with audit.authority.collector_lock(recover=True, descriptor=True) as lease:
+        assert lease is not None
+        tick(audit, llm, later)
+    after = store.get(job["id"])
+    status = security_status(after)
+    assert status["last_outcome"] == "pending" and status["summary"] == baseline
+    assert after["next_run_at"] == later.isoformat() and llm.envelopes == []
+    tick(audit, llm, later)  # vaga livre: coleta a mesma ocorrência
+    assert security_status(store.get(job["id"]))["last_outcome"] == "no_change"
