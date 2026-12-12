@@ -570,3 +570,37 @@ def test_async_writer_preserves_awaited_order_and_failure_result(tmp_path):
         ]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"stage": "/etc/passwd"},
+        {"stage": "inventario_inventado"},
+        {"check": "token_abc_do_usuario"},
+        {"check": "/home/usuario/segredo"},
+        {"errno": "../x"},
+        {"errno": "emfile"},
+        {"errno": "E"},
+    ],
+    ids=[
+        "path-stage",
+        "unknown-stage",
+        "unknown-check",
+        "path-check",
+        "path-errno",
+        "lowercase-errno",
+        "bare-errno",
+    ],
+)
+def test_backup_diagnosis_meta_is_a_closed_vocabulary(tmp_path, meta):
+    """Etapa e verificação são códigos conhecidos; errno é um nome simbólico."""
+    assert module().record_service_event(tmp_path, "backup.publication_refused", meta=meta) is False
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_known_backup_diagnosis_is_journaled(tmp_path):
+    events = module()
+    meta = {"status": "io", "stage": "inventory", "check": "os_error", "errno": "EMFILE"}
+    assert events.record_service_event(tmp_path, "backup.publication_refused", meta=meta)
+    assert events.read_service_events(tmp_path, service="backup")["events"][0]["meta"] == meta
