@@ -168,9 +168,12 @@
   .k-sidebar {
     position: fixed; inset: 0 auto 0 0; width: var(--k-sidebar-w); z-index: 30;
     visibility: hidden; transform: translateX(-100%);
-    transition: transform var(--k-fast) var(--k-ease);
+    transition: transform var(--k-fast) var(--k-ease), visibility 0s linear var(--k-fast);
   }
-  .k-sidebar[data-open="true"] { visibility: visible; transform: none; box-shadow: var(--k-shadow-2); }
+  .k-sidebar[data-open="true"] {
+    visibility: visible; transition-delay: 0s;
+    transform: none; box-shadow: var(--k-shadow-2);
+  }
   .k-main { padding: var(--k-space-5) var(--k-space-4); }
 }
 @media (min-width: 901px) { .k-menu-toggle { display: none; } }
