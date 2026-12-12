@@ -89,6 +89,28 @@ abre um contexto de segurança; sem ele a negação continua valendo e a emissã
 aparece como `unbound` na degradação. Dentro de uma chamada de ferramenta, as
 recusas do workspace viram um evento por motivo com `count`.
 
+A autenticação da Web gera `auth.denied`, global e sem credencial alguma no
+registro. Os pontos cobertos:
+
+- o middleware de `/api/*`: motivo `session_token_missing` ou
+  `session_token_invalid`;
+- o login com token errado: `login_token_invalid`;
+- os WebSockets `/ws/chat` e `/ws/runtime`: `websocket_credential_missing` ou
+  `websocket_credential_invalid`;
+- o Assistente e a criação de sessão de projeto sem o cookie do navegador:
+  `browser_session_required`;
+- a criação ou parada de sessão de projeto vinda de outra origem:
+  `origin_mismatch`.
+
+O alvo é o template da rota (`route:api.sessions.-session_id.messages`),
+nunca o caminho com IDs. Caminho sem rota conhecida vira `route:unmatched`.
+Token, prefixo de token, cabeçalhos, cookies e IP não entram. A gravação roda
+fora do laço de eventos, e a resposta (status e corpo) continua a mesma,
+inclusive quando o diário falha. `/api/health`, `/api/auth/me`, a interface
+estática e os webhooks de canais não geram `auth.denied`: os canais têm
+`inbound.*`, e o Chat protegido, `protected_chat.*`. Rajadas sem token entram
+na cota e no orçamento anônimos descritos abaixo.
+
 O Chat comum abre o contexto no produtor do turno antes de entrar no
 workspace quando há ferramentas, catálogo, busca, aprendizado ou workspace
 selecionado. O diário identifica a sessão por um digest com chave local
