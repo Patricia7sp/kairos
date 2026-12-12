@@ -115,7 +115,14 @@ class ToolDenialTests(_Home):
     def test_refused_tool_records_call_id_and_never_raw_arguments(self):
         calls = []
         tools = ToolRegistry()
-        tools.register("terminal_custom", lambda **kwargs: calls.append(kwargs), {"name": "x"})
+        schema = {
+            "type": "function",
+            "function": {
+                "name": "terminal_custom",
+                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+            },
+        }
+        tools.register("terminal_custom", lambda **kwargs: calls.append(kwargs), schema)
         with (
             mock.patch.dict(os.environ, {"KAIROS_ALLOW_TOOLS_IN_TESTS": "1"}),
             security_context(_context(self.home)),

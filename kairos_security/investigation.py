@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 from kairos_security.events import (
     CATALOG,
+    CORRUPTION_LIMITATION,
     degradation_snapshot,
     load_security_events,
     valid_project_id,
@@ -199,6 +200,16 @@ def _changes_then_denials(events: list[dict], project: str | None) -> list[Hypot
     return found
 
 
+def _persisted_degradation(home: Path) -> bool:
+    from kairos_observability.security_journal import read_degradation
+
+    try:
+        counts = read_degradation(home)["counts"]
+    except (OSError, ValueError, TypeError):
+        return False
+    return any(counts.values())
+
+
 def _in_scope(event: dict, project: str | None) -> bool:
     if project is None:
         return True
@@ -213,13 +224,14 @@ def investigate(
     project_id: str | None = None,
     now: datetime | None = None,
     window: timedelta = timedelta(hours=24),
+    tolerate_corruption: bool = False,
 ) -> InvestigationReport:
     """Aplica as regras de suspeita aos eventos da janela; somente leitura."""
     moment = now if now is not None else datetime.now(UTC)
     lower, upper = _stamp(moment - window), _stamp(moment)
     limitations = list(_LIMITATIONS)
-    if degradation_snapshot()["degraded"]:
-        limitations.append("Houve falha de emissão neste processo; o diário pode estar incompleto.")
+    if degradation_snapshot()["degraded"] or _persisted_degradation(home):
+        limitations.append("Houve falha ou supressão de emissão; o diário pode estar incompleto.")
 
     def report(state, hypotheses=(), considered=0, error=None):
         if state != "ready":
@@ -237,9 +249,12 @@ def investigate(
 
     if project_id is not None and not valid_project_id(project_id):
         return report("error", error="invalid_project")
-    state, events, error = load_security_events(home)
-    if state != "ready":
-        return report(state, error=error)
+    loaded = load_security_events(home, tolerate_corruption=tolerate_corruption)
+    if loaded.state != "ready":
+        return report(loaded.state, error=loaded.error)
+    if loaded.skipped_lines:
+        limitations.append(CORRUPTION_LIMITATION)
+    events = loaded.events
     selected = [
         event
         for event in events
@@ -263,6 +278,7 @@ _TIMELINE_FIELDS = (
     "result",
     "policy_decision",
     "reason",
+    "count",
     "target_ref",
     "session_id",
     "task_id",
@@ -280,6 +296,7 @@ def project_timeline(
     since: datetime | None = None,
     until: datetime | None = None,
     limit: int = 500,
+    tolerate_corruption: bool = False,
 ) -> dict[str, Any]:
     """Eventos do projeto e eventos globais declarados no catálogo, em ordem."""
 
@@ -303,9 +320,10 @@ def project_timeline(
         upper = None if until is None else _stamp(until)
     except (ValueError, TypeError):
         return response("error", error="invalid_filters")
-    state, events, error = load_security_events(home)
-    if state != "ready":
-        return response(state, error=error)
+    loaded = load_security_events(home, tolerate_corruption=tolerate_corruption)
+    if loaded.state != "ready":
+        return response(loaded.state, error=loaded.error)
+    events = loaded.events
     entries = []
     for event in events:
         if not _in_scope(event, project_id):
@@ -317,4 +335,8 @@ def project_timeline(
         entry = {name: event.get(name) for name in _TIMELINE_FIELDS}
         entry["scope"] = "project" if event["project_id"] == project_id else "global"
         entries.append(entry)
-    return response("ready", entries[-limit:])
+    payload = response("ready", entries[-limit:])
+    if tolerate_corruption:
+        payload["skipped_lines"] = loaded.skipped_lines
+        payload["limitations"] = [CORRUPTION_LIMITATION] if loaded.skipped_lines else []
+    return payload

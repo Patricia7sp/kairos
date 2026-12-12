@@ -253,18 +253,18 @@ class ToolRegistry:
             from kairos_tools.skill_create import skill_create_tool
 
             if entry.handler is not skill_create_tool or entry.override_of is not None:
-                _record_denial(entry.name, arguments, tool_call_id, "native_override_refused")
+                _record_denial(entry, arguments, tool_call_id, "native_override_refused")
                 return tool_error("Override de skill_create recusado; use o handler nativo.")
 
         if entry.name == "skill_view":
             from kairos_tools.skill_view import skill_view_tool
 
             if entry.handler is not skill_view_tool or entry.override_of is not None:
-                _record_denial(entry.name, arguments, tool_call_id, "native_override_refused")
+                _record_denial(entry, arguments, tool_call_id, "native_override_refused")
                 return tool_error("Override de skill_view recusado; use o handler nativo.")
 
         if not tool_allowed(entry.name, override=entry.override_of is not None):
-            _record_denial(entry.name, arguments, tool_call_id, "workspace_isolation_unproven")
+            _record_denial(entry, arguments, tool_call_id, "workspace_isolation_unproven")
             return {
                 "status": "denied",
                 "error": "Ferramenta sem isolamento comprovado para o workspace.",
@@ -315,12 +315,21 @@ class ToolRegistry:
         return entry
 
 
+def _declared_arguments(schema: dict[str, Any]) -> frozenset[str]:
+    """Nomes de parâmetros declarados no schema da ferramenta (OpenAI ou plano)."""
+    definition = schema.get("function", schema) if isinstance(schema, dict) else {}
+    parameters = definition.get("parameters", {}) if isinstance(definition, dict) else {}
+    properties = parameters.get("properties", {}) if isinstance(parameters, dict) else {}
+    return frozenset(key for key in properties if isinstance(key, str))
+
+
 def _record_denial(
-    name: str, arguments: dict[str, Any] | None, tool_call_id: str | None, reason: str
+    entry: ToolEntry, arguments: dict[str, Any] | None, tool_call_id: str | None, reason: str
 ) -> None:
     """Evento ``tool.denied`` sem argumentos brutos; a emissão nunca levanta."""
     from kairos_security.events import emit_security_event
 
+    name = entry.name
     emit_security_event(
         "tool.denied",
         result="denied",
@@ -329,6 +338,7 @@ def _record_denial(
         tool_call_id=tool_call_id,
         tool_name=name,
         tool_arguments=arguments,
+        tool_argument_names=_declared_arguments(entry.schema),
     )
 
 

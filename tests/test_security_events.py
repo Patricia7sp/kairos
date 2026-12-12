@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from kairos_observability.security_journal import RetentionPolicy
 from kairos_observability.service_events import read_service_events, record_service_event
@@ -24,6 +25,7 @@ from kairos_security.events import (
 )
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+TERMINAL_ARGS = frozenset({"command", "cwd"})
 
 
 def clock(value: datetime = NOW):
@@ -232,6 +234,7 @@ class SecurityEventContractTests(unittest.TestCase):
                 target_ref="tool:terminal",
                 tool_name="terminal",
                 tool_arguments={"command": secret_argument},
+                tool_argument_names=TERMINAL_ARGS,
             )
             written = emit_security_event(
                 "tool.denied",
@@ -241,13 +244,17 @@ class SecurityEventContractTests(unittest.TestCase):
                 tool_call_id="call_01",
                 tool_name="terminal",
                 tool_arguments={"command": secret_argument, "cwd": "/srv/private"},
+                tool_argument_names=TERMINAL_ARGS,
             )
-        self.assertEqual(missing.status, "rejected")
+        # Sem id da chamada o evento é gravado com o campo explicitamente nulo.
+        self.assertEqual(missing.status, "written")
         self.assertEqual(written.status, "written")
         raw = journal_bytes(self.home)
         self.assertNotIn(secret_argument.encode(), raw)
         self.assertNotIn(b"/srv/private", raw)
-        (event,) = read_security_events(self.home)["events"]
+        by_id = {item["event_id"]: item for item in read_security_events(self.home)["events"]}
+        self.assertIsNone(by_id[missing.event_id]["tool_call_id"])
+        event = by_id[written.event_id]
         self.assertEqual(event["tool_call_id"], "call_01")
         reference = event["tool_ref"]
         self.assertEqual(reference["tool"], "terminal")
@@ -261,6 +268,7 @@ class SecurityEventContractTests(unittest.TestCase):
                 reason="workspace_isolation_unproven",
                 target_ref="tool:terminal",
                 tool_call_id="call_02",
+                tool_argument_names=TERMINAL_ARGS,
                 tool_name="terminal",
                 tool_arguments={"cwd": "/srv/private", "command": secret_argument},
             )
@@ -276,6 +284,7 @@ class SecurityEventContractTests(unittest.TestCase):
         digests = {
             item["tool_call_id"]: item["tool_ref"]["args_digest"]
             for item in read_security_events(self.home)["events"]
+            if item["tool_call_id"]
         }
         self.assertEqual(digests["call_01"], digests["call_02"])
         self.assertNotEqual(digests["call_01"], digests["call_03"])
@@ -525,6 +534,7 @@ class SanitizationTests(unittest.TestCase):
                 tool_call_id="call_s",
                 tool_name="terminal",
                 tool_arguments=arguments,
+                tool_argument_names=frozenset({"command", "nested", "note"}),
             )
         self.assertEqual(outcome.status, "written")
         (event,) = read_security_events(self.home)["events"]
@@ -549,6 +559,174 @@ class SanitizationTests(unittest.TestCase):
                 result = read_security_events(self.home)
                 self.assertEqual(result["state"], "error")
                 self.assertNotIn(value, json.dumps(result))
+
+
+FLOOD_KEYS = (
+    ("inbound.signature_denied", "token_invalid", "channel:telegram"),
+    ("inbound.signature_denied", "signature_invalid", "channel:slack"),
+    ("inbound.signature_denied", "signature_invalid", "channel:whatsapp"),
+    ("inbound.signature_denied", "token_invalid", "channel:webhook"),
+    ("protected_chat.ingress_denied", "session_cookie_invalid", "protected_chat"),
+)
+
+
+def pool_bytes(home: Path, *, anonymous: bool) -> int:
+    pattern = "events-*.anon.jsonl" if anonymous else "events-????????.jsonl"
+    return sum(path.stat().st_size for path in (home / "logs" / "security").glob(pattern))
+
+
+class ReviewHardeningTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def bound(self, policy=None, **kwargs):
+        with security_context(context(self.home)):
+            return emit_security_event(
+                "workspace.denied",
+                result="denied",
+                reason="outside_root",
+                target_ref="workspace",
+                policy=policy,
+                **kwargs,
+            )
+
+    def test_anonymous_flood_cannot_blind_bound_events(self):
+        policy = RetentionPolicy(max_bytes=256 * 1024)
+        statuses: dict[str, int] = {}
+        start = NOW
+        for minute in range(30):
+            for code, reason, target in FLOOD_KEYS:
+                for attempt in range(70):
+                    moment = start + timedelta(minutes=minute, seconds=attempt * 0.5)
+                    outcome = emit_security_event(
+                        code,
+                        result="denied",
+                        reason=reason,
+                        target_ref=target,
+                        home=self.home,
+                        clock=lambda moment=moment: moment,
+                        policy=policy,
+                    )
+                    statuses[outcome.status] = statuses.get(outcome.status, 0) + 1
+        self.assertGreater(statuses.get("suppressed", 0), 0)
+        self.assertNotIn("storage_full", statuses)
+        self.assertNotIn("failed", statuses)
+        anonymous = pool_bytes(self.home, anonymous=True)
+        self.assertLessEqual(anonymous, policy.max_bytes * security_events.ANONYMOUS_SHARE)
+        later = start + timedelta(minutes=31)
+        self.assertEqual(self.bound(policy, clock=lambda: later).status, "written")
+        security_events.flush_suppressed(self.home, clock=lambda: later, policy=policy)
+        summaries = read_security_events(
+            self.home, limit=5000, codes=frozenset({"security_journal.suppressed"})
+        )["events"]
+        self.assertTrue(summaries)
+        self.assertEqual(sum(item["count"] for item in summaries), statuses["suppressed"])
+        self.assertLessEqual(len(summaries), 31 * len(FLOOD_KEYS))
+
+    def test_global_operational_events_also_hit_an_explicit_ceiling(self):
+        policy = RetentionPolicy(max_bytes=64 * 1024)
+        statuses = {
+            emit_security_event(
+                "credential.changed",
+                result="changed",
+                reason="rotated",
+                target_ref="credential:x",
+                home=self.home,
+                policy=policy,
+            ).status
+            for _ in range(300)
+        }
+        self.assertIn("storage_full", statuses)
+        self.assertLessEqual(len(journal_bytes(self.home)), policy.max_bytes)
+
+    def test_invalid_retention_config_falls_back_and_is_recorded_once(self):
+        (self.home / "config.yaml").write_text("security_events:\n  retention_days: nope\n")
+        self.assertEqual(self.bound().status, "written")
+        self.assertEqual(self.bound().status, "written")
+        codes = [item["code"] for item in read_security_events(self.home)["events"]]
+        self.assertEqual(codes.count("workspace.denied"), 2)
+        self.assertEqual(codes.count("retention.config_invalid"), 1)
+
+    def test_torn_tail_is_quarantined_before_the_next_append(self):
+        self.assertEqual(self.bound(clock=clock()).status, "written")
+        (path,) = segment_files(self.home)
+        partial = b'{"schema_version":1,"event_id":"par'
+        with path.open("ab") as stream:
+            stream.write(partial)
+        self.assertEqual(self.bound(clock=clock()).status, "written")
+        strict = read_security_events(self.home)
+        self.assertEqual((strict["state"], len(strict["events"])), ("ready", 2))
+        quarantine = self.home / "logs" / "security" / "quarantine-20261201.partial"
+        self.assertEqual(quarantine.read_bytes(), partial + b"\n")
+
+    def test_tolerant_read_isolates_a_corrupt_line_with_a_limitation(self):
+        for _ in range(3):
+            self.bound(clock=clock())
+        (path,) = segment_files(self.home)
+        lines = path.read_bytes().splitlines(keepends=True)
+        path.write_bytes(lines[0] + b"{corrompido}\n" + lines[2])
+        self.assertEqual(read_security_events(self.home)["state"], "error")
+        tolerant = read_security_events(self.home, tolerate_corruption=True)
+        self.assertEqual(tolerant["state"], "ready")
+        self.assertEqual(tolerant["skipped_lines"], 1)
+        self.assertEqual(len(tolerant["events"]), 2)
+        self.assertTrue(tolerant["limitations"])
+
+    def test_unexpected_storage_error_is_a_counted_failure(self):
+        before = degradation_snapshot()["failed"]
+        with mock.patch(
+            "kairos_observability.security_journal.append_line",
+            side_effect=RuntimeError("inesperado"),
+        ):
+            outcome = self.bound()
+        self.assertEqual(outcome.status, "failed")
+        self.assertEqual(degradation_snapshot()["failed"], before + 1)
+
+    def test_unknown_argument_names_are_only_counted(self):
+        with security_context(context(self.home)):
+            outcome = emit_security_event(
+                "tool.denied",
+                result="denied",
+                reason="workspace_isolation_unproven",
+                target_ref="tool:terminal",
+                tool_call_id="call_x",
+                tool_name="terminal",
+                tool_arguments={"command": "ls", "favorite_color": "azul", "x1": 1},
+                tool_argument_names=frozenset({"command", "cwd"}),
+            )
+        self.assertEqual(outcome.status, "written")
+        (event,) = read_security_events(self.home)["events"]
+        self.assertEqual(event["tool_ref"]["arg_keys"], ["command"])
+        self.assertEqual(event["tool_ref"]["arg_count"], 3)
+
+    def test_realistic_token_shaped_identifiers_are_accepted(self):
+        call_id = "call_" + "aZ3_kQ9-mB7xR2pL5vN8tC4yH6wJ1sD0"
+        session = "protected_" + "Xk9_aB3-cD5eF7gH1iJ2kL4mN6oP8qR0s"
+        ctx = SecurityContext(
+            home=self.home,
+            session_id=session,
+            project_id="proj-a",
+            task_id="turn_" + "Qw8_Er7-Ty6Ui5Op4As3Df2Gh1Jk0Lz9X",
+            policy_revision="pol",
+            config_revision="cfg",
+        )
+        with security_context(ctx):
+            outcome = emit_security_event(
+                "tool.denied",
+                result="denied",
+                reason="workspace_isolation_unproven",
+                target_ref="tool:terminal",
+                tool_call_id=call_id,
+                tool_name="terminal",
+                tool_arguments={},
+            )
+        self.assertEqual(outcome.status, "written")
+        (event,) = read_security_events(self.home)["events"]
+        self.assertEqual((event["tool_call_id"], event["session_id"]), (call_id, session))
 
 
 class ConfigRevisionTests(unittest.TestCase):

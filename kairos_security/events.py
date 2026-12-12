@@ -27,28 +27,32 @@ import json
 import os
 import re
 import threading
-import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
+
+from kairos_observability.security_journal import ANONYMOUS_SHARE
 
 __all__ = [
+    "ANONYMOUS_SHARE",
     "CATALOG",
     "SCHEMA_VERSION",
     "EmitOutcome",
     "EventSpec",
+    "LoadedEvents",
     "SecurityContext",
     "config_revision",
     "current_context",
     "default_home",
     "degradation_snapshot",
     "emit_security_event",
+    "flush_suppressed",
     "load_security_events",
     "looks_secret",
     "project_ref",
@@ -79,6 +83,17 @@ class EventSpec:
     timeline: bool = False
     #: Conta como negação para as regras de suspeita.
     denial: bool = False
+    #: Evento do próprio diário (retenção, resumos): pode usar a folga do teto.
+    operational: bool = False
+
+    @property
+    def pool(self) -> str:
+        """Origem para o orçamento do diário (ver ``security_journal``)."""
+        if self.operational:
+            return "operational"
+        if self.correlation == "global" and self.denial:
+            return "anonymous"
+        return "bound"
 
 
 _DENIED = frozenset({"denied"})
@@ -228,6 +243,26 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             frozenset({"config"}),
             timeline=True,
         ),
+        "security_journal.suppressed": EventSpec(
+            "security_journal",
+            "suppression_summary",
+            "global",
+            "not_applicable",
+            frozenset({"suppressed"}),
+            frozenset({"rate_limited", "anonymous_budget"}),
+            operational=True,
+        ),
+        "retention.config_invalid": EventSpec(
+            "security_journal",
+            "retention_config",
+            "global",
+            "not_applicable",
+            frozenset({"defaulted"}),
+            frozenset({"invalid_retention_config"}),
+            frozenset({"config"}),
+            timeline=True,
+            operational=True,
+        ),
         "retention.discard_scheduled": EventSpec(
             "security_journal",
             "retention",
@@ -235,6 +270,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             "not_applicable",
             frozenset({"scheduled"}),
             frozenset({"age", "storage_pressure"}),
+            operational=True,
         ),
         "retention.discarded": EventSpec(
             "security_journal",
@@ -243,6 +279,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             "not_applicable",
             frozenset({"discarded"}),
             frozenset({"age", "storage_pressure"}),
+            operational=True,
         ),
         "retention.hold_placed": EventSpec(
             "security_journal",
@@ -252,6 +289,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             frozenset({"placed"}),
             frozenset({"incident"}),
             timeline=True,
+            operational=True,
         ),
         "retention.hold_released": EventSpec(
             "security_journal",
@@ -261,6 +299,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             frozenset({"released"}),
             frozenset({"incident"}),
             timeline=True,
+            operational=True,
         ),
     }
 )
@@ -306,12 +345,33 @@ def _optional(value: object, pattern: re.Pattern[str], what: str) -> str | None:
     return None if value is None else _token(value, pattern, what)
 
 
+def _is_identifier(value: object, pattern: re.Pattern[str]) -> bool:
+    # Identificadores são validados pelo formato: ids legítimos (``call_``+token,
+    # ``protected_``+token) têm forma de token. Recusa só prefixo de credencial
+    # no início — a heurística de entropia valeria para texto, não para ids.
+    return (
+        isinstance(value, str)
+        and bool(pattern.fullmatch(value))
+        and _SECRET_PREFIX.match(value) is None
+    )
+
+
+def _ident(value: object, pattern: re.Pattern[str], what: str) -> str:
+    if not _is_identifier(value, pattern):
+        raise ValueError(f"{what} inválido")
+    return value  # type: ignore[return-value]
+
+
+def _optional_ident(value: object, pattern: re.Pattern[str], what: str) -> str | None:
+    return None if value is None else _ident(value, pattern, what)
+
+
 # -- contexto de correlação -------------------------------------------------
 
 
 def valid_project_id(value: object) -> bool:
     """Identificador de projeto aceito pelo catálogo (sem prosa, caminho ou segredo)."""
-    return isinstance(value, str) and bool(_PROJECT.fullmatch(value)) and not looks_secret(value)
+    return _is_identifier(value, _PROJECT)
 
 
 def project_ref(label: str) -> str:
@@ -322,7 +382,7 @@ def project_ref(label: str) -> str:
     """
     if not isinstance(label, str) or not label:
         raise ValueError("rótulo de projeto inválido")
-    if _PROJECT.fullmatch(label) and not looks_secret(label):
+    if _is_identifier(label, _PROJECT):
         return label
     return "label-" + hashlib.sha256(label.encode("utf-8")).hexdigest()[:16]
 
@@ -352,10 +412,10 @@ class SecurityContext:
     def __post_init__(self) -> None:
         if not isinstance(self.home, Path):
             raise ValueError("home inválido")
-        _token(self.session_id, _SESSION, "session_id")
-        _token(self.project_id, _PROJECT, "project_id")
-        _optional(self.task_id, _SESSION, "task_id")
-        _optional(self.parent_task_id, _SESSION, "parent_task_id")
+        _ident(self.session_id, _SESSION, "session_id")
+        _ident(self.project_id, _PROJECT, "project_id")
+        _optional_ident(self.task_id, _SESSION, "task_id")
+        _optional_ident(self.parent_task_id, _SESSION, "parent_task_id")
         _token(self.policy_revision, _REVISION, "policy_revision")
         _token(self.config_revision, _REVISION, "config_revision")
 
@@ -428,17 +488,35 @@ class _Degradation:
 _degradation = _Degradation()
 
 
-def _settle(outcome: EmitOutcome) -> EmitOutcome:
+def _settle(outcome: EmitOutcome, home: Path | None = None) -> EmitOutcome:
     with _degradation.lock:
         _degradation.counts[outcome.status] += 1
         if not outcome.ok:
             _degradation.last_failure = outcome.status
             _degradation.last_failure_at = _timestamp(datetime.now(UTC))
+    # Supressões são persistidas pelo resumo agregado; as demais falhas, aqui.
+    if home is not None and outcome.status not in ("written", "suppressed"):
+        _persist_degradation(home, outcome.status, 1)
     return outcome
 
 
+def _persist_degradation(home: Path, status: str, amount: int) -> None:
+    from kairos_observability.security_journal import record_degradation
+
+    try:
+        record_degradation(home, status, amount=amount)
+    except Exception:  # noqa: BLE001
+        # DELIBERADO: o diário pode ser exatamente o que falhou; a contagem em
+        # memória (``degradation_snapshot``) continua registrando o evento.
+        return
+
+
 def degradation_snapshot() -> dict[str, Any]:
-    """Contagem de emissões por resultado neste processo; não-``written`` é degradação."""
+    """Contagem de emissões por resultado neste processo; não-``written`` é degradação.
+
+    O estado acumulado entre processos fica no disco: ver
+    ``security_journal.read_degradation`` e ``kairos security-events status``.
+    """
     with _degradation.lock:
         snapshot: dict[str, Any] = dict(_degradation.counts)
         snapshot["last_failure"] = _degradation.last_failure
@@ -447,30 +525,92 @@ def degradation_snapshot() -> dict[str, Any]:
     return snapshot
 
 
-# -- limite de eventos globais -------------------------------------------------
+# -- negações anônimas: cota, orçamento e resumo -------------------------------------
 
 #: Negações globais vêm de tráfego não autenticado (cookie inválido, assinatura
-#: de webhook). Sem limite, um cliente qualquer encheria o teto do diário e as
-#: negações vinculadas legítimas passariam a ser recusadas. O excedente vira
-#: ``suppressed`` (contado em ``degradation_snapshot``), não perda silenciosa.
+#: de webhook). Duas barreiras: cota por tipo/motivo/alvo por minuto e
+#: orçamento de bytes (``ANONYMOUS_SHARE`` do teto) no armazenamento. O
+#: excedente vira ``suppressed`` e é agregado em ``security_journal.suppressed``
+#: com contagem, no máximo um resumo por tipo/causa por período.
 GLOBAL_DENIALS_PER_MINUTE = 60
+SUMMARY_PERIOD = timedelta(minutes=1)
+_RATE_WINDOW = timedelta(minutes=1)
 _admission_lock = threading.Lock()
-_admission: dict[tuple[str, str, str], list[float]] = {}
+_admission: dict[tuple[str, str, str, str], list[datetime]] = {}
+_pending: dict[tuple[str, str, str], int] = {}
+_last_summary: dict[str, datetime] = {}
+_config_reported: set[str] = set()
 
 
-def _admit_global(code: str, reason: object, target: object) -> bool:
-    key = (code, str(reason)[:64], str(target)[:96])
-    now = time.monotonic()
+def _within(earlier: datetime, later: datetime, span: timedelta) -> bool:
+    return timedelta(0) <= later - earlier < span
+
+
+def _admit_global(home: Path, code: str, reason: object, target: object, now: datetime) -> bool:
+    key = (str(home), code, str(reason)[:64], str(target)[:96])
     with _admission_lock:
-        if len(_admission) > 1024:
+        if len(_admission) > 4096:
             _admission.clear()
-        recent = [moment for moment in _admission.get(key, ()) if now - moment < 60]
+        recent = [
+            moment for moment in _admission.get(key, ()) if _within(moment, now, _RATE_WINDOW)
+        ]
         if len(recent) >= GLOBAL_DENIALS_PER_MINUTE:
             _admission[key] = recent
             return False
         recent.append(now)
         _admission[key] = recent
         return True
+
+
+def _suppress(home: Path, code: str, cause: str) -> None:
+    with _admission_lock:
+        key = (str(home), code, cause)
+        _pending[key] = _pending.get(key, 0) + 1
+
+
+def flush_suppressed(
+    home: Path,
+    *,
+    clock: Callable[[], datetime] | None = None,
+    policy: Any = None,
+    force: bool = True,
+) -> int:
+    """Grava os resumos pendentes de supressão deste diário; devolve quantos gravou.
+
+    Contagens que não puderam ser gravadas continuam pendentes.
+    """
+    moment = (clock or (lambda: datetime.now(UTC)))()
+    root = str(home)
+    with _admission_lock:
+        last = _last_summary.get(root)
+        if not force and last is not None and _within(last, moment, SUMMARY_PERIOD):
+            return 0
+        batch = {key: count for key, count in _pending.items() if key[0] == root and count}
+        if not batch:
+            return 0
+        for key in batch:
+            _pending.pop(key, None)
+        _last_summary[root] = moment
+    written = 0
+    for (_, code, cause), count in sorted(batch.items()):
+        outcome = emit_security_event(
+            "security_journal.suppressed",
+            result="suppressed",
+            reason=cause,
+            target_ref=f"code:{code}",
+            home=Path(home),
+            clock=lambda: moment,
+            policy=policy,
+            count=count,
+        )
+        if outcome.ok:
+            written += 1
+            _persist_degradation(Path(home), "suppressed", count)
+        else:
+            with _admission_lock:
+                restore = (root, code, cause)
+                _pending[restore] = _pending.get(restore, 0) + count
+    return written
 
 
 # -- emissão -------------------------------------------------------------------
@@ -482,7 +622,9 @@ def _timestamp(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def _tool_reference(home: Path, name: object, arguments: object) -> dict[str, Any]:
+def _tool_reference(
+    home: Path, name: object, arguments: object, declared: frozenset[str] | None
+) -> dict[str, Any]:
     from kairos_observability.security_journal import reference_digest
 
     tool = _token(name, _TOOL, "tool_name")
@@ -490,10 +632,13 @@ def _tool_reference(home: Path, name: object, arguments: object) -> dict[str, An
         arguments = {}
     if not isinstance(arguments, dict):
         raise ValueError("tool_arguments inválido")
+    # Só nomes declarados no schema da ferramenta são registrados; nomes que o
+    # modelo inventou entram apenas na contagem.
+    names = declared or frozenset()
     keys = sorted(
         key
         for key in arguments
-        if isinstance(key, str) and _ARG_KEY.fullmatch(key) and not looks_secret(key)
+        if isinstance(key, str) and key in names and _ARG_KEY.fullmatch(key)
     )[:_MAX_ARG_KEYS]
     try:
         canonical = json.loads(json.dumps(arguments, sort_keys=True, default=repr))
@@ -527,6 +672,33 @@ def _revision_value(
     raise ValueError(f"{name}_revision ausente")
 
 
+def _applied_policy(home: Path, policy: Any, clock: Callable[[], datetime] | None) -> Any:
+    """Política aplicada; configuração inválida cai nos padrões e é registrada uma vez."""
+    from kairos_observability.security_journal import RetentionPolicy, load_retention_policy
+
+    if policy is not None:
+        return policy
+    try:
+        return load_retention_policy(home)
+    except ValueError:
+        fallback = RetentionPolicy()
+        root = str(home)
+        with _admission_lock:
+            first = root not in _config_reported
+            _config_reported.add(root)
+        if first:
+            emit_security_event(
+                "retention.config_invalid",
+                result="defaulted",
+                reason="invalid_retention_config",
+                target_ref="config:security_events",
+                home=Path(home),
+                clock=clock,
+                policy=fallback,
+            )
+        return fallback
+
+
 def emit_security_event(
     code: str,
     *,
@@ -538,36 +710,44 @@ def emit_security_event(
     tool_call_id: str | None = None,
     tool_name: str | None = None,
     tool_arguments: object = None,
+    tool_argument_names: frozenset[str] | None = None,
     revisions: Mapping[str, str] | None = None,
     clock: Callable[[], datetime] | None = None,
     policy: Any = None,
+    count: int = 1,
 ) -> EmitOutcome:
-    """Valida e grava um evento. **Nunca levanta**: o resultado é explícito."""
+    """Valida e grava um evento. **Nunca levanta**: o resultado é explícito.
+
+    ``tool_call_id`` é opcional: sem ele o evento de ferramenta é gravado com o
+    campo nulo (chamador não correlacionou a chamada), não recusado.
+    """
     from kairos_observability.security_journal import (
+        AnonymousBudgetExhausted,
         StorageFull,
         append_line,
-        load_retention_policy,
     )
 
+    target_home: Path | None = None
     try:
         spec = CATALOG.get(code) if isinstance(code, str) else None
         if spec is None:
             return _settle(EmitOutcome("rejected", detail="unknown_code"))
         bound = context if context is not None else _current.get()
         if spec.correlation != "global" and bound is None:
-            return _settle(EmitOutcome("unbound", detail="missing_correlation"))
-        if (
-            spec.correlation == "global"
-            and spec.denial
-            and not _admit_global(code, reason, target_ref)
-        ):
-            return _settle(EmitOutcome("suppressed", detail="rate_limited"))
+            unbound_home = Path(home) if home is not None else default_home()
+            return _settle(EmitOutcome("unbound", detail="missing_correlation"), unbound_home)
         if spec.correlation != "global":
             target_home = bound.home
         elif home is not None:
             target_home = Path(home)
         else:
             target_home = bound.home if bound is not None else default_home()
+        now = (clock or (lambda: datetime.now(UTC)))()
+        if spec.pool == "anonymous":
+            flush_suppressed(target_home, clock=lambda: now, policy=policy, force=False)
+            if not _admit_global(target_home, code, reason, target_ref, now):
+                _suppress(target_home, code, "rate_limited")
+                return _settle(EmitOutcome("suppressed", detail="rate_limited"))
         try:
             record = _build(
                 spec,
@@ -578,23 +758,30 @@ def emit_security_event(
                 reason=reason,
                 target_ref=target_ref,
                 revisions=revisions,
-                clock=clock,
+                moment=now,
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
                 tool_arguments=tool_arguments,
+                tool_argument_names=tool_argument_names,
+                count=count,
             )
         except (ValueError, TypeError) as exc:
-            return _settle(EmitOutcome("rejected", detail=_detail(exc)))
+            return _settle(EmitOutcome("rejected", detail=_detail(exc)), target_home)
         line = (json.dumps(record, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
-        moment = datetime.fromisoformat(record["timestamp"])
         try:
-            applied = policy if policy is not None else load_retention_policy(target_home)
-            append_line(target_home, moment.date(), line, policy=applied)
+            applied = _applied_policy(target_home, policy, clock)
+            day = now.astimezone(UTC).date()
+            append_line(target_home, day, line, policy=applied, pool=spec.pool)
+        except AnonymousBudgetExhausted:
+            _suppress(target_home, code, "anonymous_budget")
+            return _settle(EmitOutcome("suppressed", detail="anonymous_budget"))
         except StorageFull:
-            return _settle(EmitOutcome("storage_full", detail="ceiling_reached"))
+            return _settle(EmitOutcome("storage_full", detail="ceiling_reached"), target_home)
         return _settle(EmitOutcome("written", event_id=record["event_id"]))
-    except (OSError, ValueError, TypeError, RecursionError):
-        return _settle(EmitOutcome("failed", detail="write_failed"))
+    except Exception:  # noqa: BLE001
+        # DELIBERADO: o contrato é nunca levantar para o ponto de negação. A
+        # falha não é engolida: vira ``failed``, contado em memória e no disco.
+        return _settle(EmitOutcome("failed", detail="write_failed"), target_home)
 
 
 def _detail(exc: BaseException) -> str:
@@ -612,10 +799,12 @@ def _build(
     reason: object,
     target_ref: object,
     revisions: Mapping[str, str] | None,
-    clock: Callable[[], datetime] | None,
+    moment: datetime,
     tool_call_id: object,
     tool_name: object,
     tool_arguments: object,
+    tool_argument_names: frozenset[str] | None,
+    count: object,
 ) -> dict[str, Any]:
     if result not in spec.results:
         raise ValueError("result fora do catálogo")
@@ -628,11 +817,10 @@ def _build(
     if spec.correlation == "task" and (bound is None or bound.task_id is None):
         raise ValueError("task_id ausente")
     correlated = bound if spec.correlation != "global" else None
-    clock = clock or (lambda: datetime.now(UTC))
     record: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "event_id": uuid.uuid4().hex,
-        "timestamp": _timestamp(clock()),
+        "timestamp": _timestamp(moment),
         "code": code,
         "component": spec.component,
         "action": spec.action,
@@ -644,13 +832,17 @@ def _build(
         "policy_decision": spec.decision,
         "result": result,
         "reason": reason,
+        "count": count,
         "policy_revision": _revision_value("policy", spec, explicit, bound, home),
         "config_revision": _revision_value("config", spec, explicit, bound, home),
     }
     if spec.tool:
-        record["tool_call_id"] = _token(tool_call_id, _SESSION, "tool_call_id")
-        record["tool_ref"] = _tool_reference(home, tool_name, tool_arguments)
-    elif any(value is not None for value in (tool_call_id, tool_name, tool_arguments)):
+        record["tool_call_id"] = _optional_ident(tool_call_id, _SESSION, "tool_call_id")
+        record["tool_ref"] = _tool_reference(home, tool_name, tool_arguments, tool_argument_names)
+    elif any(
+        value is not None
+        for value in (tool_call_id, tool_name, tool_arguments, tool_argument_names)
+    ):
         raise ValueError("campos de ferramenta em evento que não é de ferramenta")
     _validate(record)
     return record
@@ -674,6 +866,7 @@ _COMMON_V1 = frozenset(
         "policy_decision",
         "result",
         "reason",
+        "count",
         "policy_revision",
         "config_revision",
     }
@@ -709,10 +902,12 @@ def _validate(record: Mapping[str, Any]) -> None:
     if record["result"] not in spec.results or record["reason"] not in spec.reasons:
         raise ValueError("resultado fora do catálogo")
     _token(record["target_ref"], _TARGET, "target_ref")
+    if type(record["count"]) is not int or not 1 <= record["count"] <= 1_000_000_000:
+        raise ValueError("count inválido")
     _validate_correlation(spec, record)
     _validate_revisions(spec, record)
     if spec.tool:
-        _token(record["tool_call_id"], _SESSION, "tool_call_id")
+        _optional_ident(record["tool_call_id"], _SESSION, "tool_call_id")
         _validate_tool_ref(record["tool_ref"])
 
 
@@ -722,13 +917,13 @@ def _validate_correlation(spec: EventSpec, record: Mapping[str, Any]) -> None:
         if any(record[name] is not None for name in names):
             raise ValueError("evento global com correlação")
         return
-    _token(record["session_id"], _SESSION, "session_id")
-    _token(record["project_id"], _PROJECT, "project_id")
+    _ident(record["session_id"], _SESSION, "session_id")
+    _ident(record["project_id"], _PROJECT, "project_id")
     if spec.correlation == "task":
-        _token(record["task_id"], _SESSION, "task_id")
+        _ident(record["task_id"], _SESSION, "task_id")
     else:
-        _optional(record["task_id"], _SESSION, "task_id")
-    _optional(record["parent_task_id"], _SESSION, "parent_task_id")
+        _optional_ident(record["task_id"], _SESSION, "task_id")
+    _optional_ident(record["parent_task_id"], _SESSION, "parent_task_id")
 
 
 def _validate_revisions(spec: EventSpec, record: Mapping[str, Any]) -> None:
@@ -768,42 +963,64 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def load_security_events(home: Path) -> tuple[str, list[dict[str, Any]], str | None]:
+class LoadedEvents(NamedTuple):
+    state: str
+    events: list[dict[str, Any]]
+    error: str | None
+    skipped_lines: int = 0
+
+
+CORRUPTION_LIMITATION = "Linhas inválidas do diário foram isoladas; os eventos delas não aparecem."
+
+
+def _parse_line(line: bytes, day: date, seen: set[str]) -> dict[str, Any]:
+    from kairos_observability.security_journal import MAX_LINE_BYTES
+
+    if len(line) > MAX_LINE_BYTES or not line.endswith(b"\n"):
+        raise ValueError("linha inválida")
+    record = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
+    _validate(record)
+    if datetime.fromisoformat(record["timestamp"]).date() != day:
+        raise ValueError("evento fora do segmento do dia")
+    if record["event_id"] in seen:
+        raise ValueError("event_id repetido")
+    seen.add(record["event_id"])
+    return record
+
+
+def load_security_events(home: Path, *, tolerate_corruption: bool = False) -> LoadedEvents:
     """Todos os eventos válidos, do mais antigo ao mais novo; somente leitura.
 
-    Estados: ``ready``, ``unavailable`` (nunca criado) ou ``error``. Um registro
-    inválido, de versão desconhecida ou com ``event_id`` repetido invalida a
-    leitura inteira — investigação sobre diário adulterado não é confiável.
+    Estados: ``ready``, ``unavailable`` (nunca criado) ou ``error``. No modo
+    estrito (padrão), um registro inválido, de versão desconhecida ou com
+    ``event_id`` repetido invalida a leitura inteira — investigação sobre
+    diário adulterado não é confiável. ``tolerate_corruption`` isola as linhas
+    inválidas e devolve quantas foram puladas, para o leitor declarar a
+    limitação.
     """
-    from kairos_observability.security_journal import MAX_LINE_BYTES, read_segments
+    from kairos_observability.security_journal import read_segments
 
     try:
         segments = read_segments(Path(home))
     except FileNotFoundError:
-        return "unavailable", [], None
+        return LoadedEvents("unavailable", [], None)
     except (ValueError, TypeError):
-        return "error", [], "invalid_journal"
+        return LoadedEvents("error", [], "invalid_journal")
     except OSError:
-        return "error", [], "read_failed"
+        return LoadedEvents("error", [], "read_failed")
     events: list[dict[str, Any]] = []
     seen: set[str] = set()
-    try:
-        for day, body in segments:
-            for line in body.splitlines(keepends=True):
-                if len(line) > MAX_LINE_BYTES or not line.endswith(b"\n"):
-                    raise ValueError("linha inválida")
-                record = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
-                _validate(record)
-                if datetime.fromisoformat(record["timestamp"]).date() != day:
-                    raise ValueError("evento fora do segmento do dia")
-                if record["event_id"] in seen:
-                    raise ValueError("event_id repetido")
-                seen.add(record["event_id"])
-                events.append(record)
-    except (ValueError, TypeError, RecursionError, UnicodeDecodeError):
-        return "error", [], "invalid_journal"
+    skipped = 0
+    for day, body in segments:
+        for line in body.splitlines(keepends=True):
+            try:
+                events.append(_parse_line(line, day, seen))
+            except (ValueError, TypeError, KeyError, RecursionError, UnicodeDecodeError):
+                if not tolerate_corruption:
+                    return LoadedEvents("error", [], "invalid_journal")
+                skipped += 1
     events.sort(key=lambda event: event["timestamp"])
-    return "ready", events, None
+    return LoadedEvents("ready", events, None, skipped)
 
 
 def _moment(value: datetime | None) -> str | None:
@@ -818,8 +1035,13 @@ def read_security_events(
     since: datetime | None = None,
     until: datetime | None = None,
     codes: frozenset[str] | None = None,
+    tolerate_corruption: bool = False,
 ) -> dict[str, Any]:
-    """Eventos mais recentes primeiro, filtrados; não cria arquivos."""
+    """Eventos mais recentes primeiro, filtrados; não cria arquivos.
+
+    Com ``tolerate_corruption``, a resposta traz ``skipped_lines`` e
+    ``limitations`` (ver ``load_security_events``).
+    """
 
     def response(state: str, items=None, error=None) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -835,15 +1057,16 @@ def read_security_events(
         if type(limit) is not int or not 1 <= limit <= 5000:
             raise ValueError
         if project_id is not None:
-            _token(project_id, _PROJECT, "project_id")
+            _ident(project_id, _PROJECT, "project_id")
         lower, upper = _moment(since), _moment(until)
         if codes is not None and not set(codes) <= set(CATALOG):
             raise ValueError
     except (ValueError, TypeError):
         return response("error", error="invalid_filters")
-    state, events, error = load_security_events(home)
-    if state != "ready":
-        return response(state, error=error)
+    loaded = load_security_events(home, tolerate_corruption=tolerate_corruption)
+    if loaded.state != "ready":
+        return response(loaded.state, error=loaded.error)
+    events = loaded.events
     matching = [
         event
         for event in reversed(events)
@@ -852,4 +1075,8 @@ def read_security_events(
         and (upper is None or event["timestamp"] <= upper)
         and (codes is None or event["code"] in codes)
     ]
-    return response("ready", matching[:limit])
+    payload = response("ready", matching[:limit])
+    if tolerate_corruption:
+        payload["skipped_lines"] = loaded.skipped_lines
+        payload["limitations"] = [CORRUPTION_LIMITATION] if loaded.skipped_lines else []
+    return payload
