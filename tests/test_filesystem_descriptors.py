@@ -238,7 +238,7 @@ class FileHandleErrorTests(unittest.TestCase):
     def test_permission_and_unexpected_errors_refuse(self):
         import errno
 
-        for number in (errno.EPERM, errno.EACCES, errno.EBADF):
+        for number in (errno.EPERM, errno.EACCES, errno.EBADF, errno.EOVERFLOW):
             with self.subTest(errno=errno.errorcode[number]):
                 with self.assertRaises(FilesystemError) as caught:
                     self.handle(number)

@@ -59,7 +59,8 @@ _AT_EMPTY_PATH = 0x1000
 _AT_HANDLE_FID = 0x200
 _MAX_HANDLE_SZ = 128
 # Sem suporte do sistema de arquivos ou do kernel: recai na identidade sem geração.
-_HANDLE_UNSUPPORTED = frozenset({errno.EOPNOTSUPP, errno.ENOSYS, errno.EOVERFLOW})
+# EOVERFLOW com o buffer no tamanho máximo do kernel é anomalia e recusa.
+_HANDLE_UNSUPPORTED = frozenset({errno.EOPNOTSUPP, errno.ENOSYS})
 # Sistemas de arquivos cujo handle traz uma geração renovada a cada inode novo:
 # ext2/3/4, xfs, btrfs e tmpfs. Overlay devolve handle com geração zero (o mesmo
 # handle depois de apagar e recriar), e o que não está aqui não é presumido.
