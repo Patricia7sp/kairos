@@ -339,3 +339,51 @@ def test_kill_switch_reason_is_a_closed_code(delegation):
         delegation.service.pause_admissions(operator="local:admin", reason="texto livre")
     assert refused.value.code == "invalid_request"
     assert not delegation.service.admission_control().paused
+
+
+# -- OOM do coletor real --------------------------------------------------------
+
+
+def test_collector_killed_like_the_oom_killer_fails_and_frees_the_slot(delegation, monkeypatch):
+    import os
+    import queue
+    import signal
+    import subprocess
+
+    from kairos_integration.task_service import TaskService
+    from kairos_security import audit_process
+    from kairos_tools.authorization import AuthorityDenied
+
+    real = subprocess.Popen
+    spawned = []
+
+    def oom_killed(*args, **kwargs):
+        proc = real(*args, **kwargs)
+        spawned.append(proc)
+        os.kill(proc.pid, signal.SIGKILL)
+        return proc
+
+    monkeypatch.setattr(audit_process.subprocess, "Popen", oom_killed)
+    service = TaskService(delegation.authority, delegation.state, anchor=delegation.anchor)
+    with pytest.raises(Exception, match="audit_execution_failed"):
+        service.delegate_audit(delegation.request("oom"), ancestor_grant=delegation.ancestor)
+    assert len(spawned) == 1 and spawned[0].returncode == -signal.SIGKILL
+    (grant,) = delegation.delegated_grants()
+    task_id = grant["task_id"]
+    status = service.status(task_id, principal=PRINCIPAL, grant=delegation.selectors["grant"])
+    assert (status.state, status.cause) == ("failed", "audit_execution_failed")
+    assert _slot(delegation)["source_id"] is None
+    with pytest.raises(AuthorityDenied):
+        delegation.authority.capture(
+            PRINCIPAL,
+            delegation.project,
+            delegation.revision,
+            grant["id"],
+            queue.Queue(maxsize=1),
+            task=task_id,
+        )
+    assert (
+        service.delegate_audit(delegation.request("oom"), ancestor_grant=delegation.ancestor).id
+        == task_id
+    )
+    assert len(spawned) == 1
