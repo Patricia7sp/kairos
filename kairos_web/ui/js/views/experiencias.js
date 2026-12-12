@@ -119,7 +119,9 @@ export async function experienciasView(raiz, _rota, { signal } = {}) {
             <thead><tr><th scope="col">Experiência</th><th scope="col">Estado</th>
               <th scope="col">Confiança</th><th scope="col">Uso</th><th scope="col">Ações</th></tr></thead>
             <tbody>${dados.items.map(linha).join("")}</tbody></table></div>`
-        : '<div class="k-card k-empty"><h2>Nada aqui</h2><p>Nenhuma experiência corresponde ao filtro.</p></div>';
+        : total
+          ? '<div class="k-card k-empty"><h2>Nenhum resultado</h2><p>Escolha outro filtro para ver mais experiências.</p></div>'
+          : '<div class="k-card k-empty"><h2>Registre a primeira experiência</h2><p>Abra “Nova experiência” para descrever uma correção.</p></div>';
       if (mensagem) summary.textContent = `${mensagem} — ${summary.textContent}`;
     } catch (error) {
       if (disposed || generation !== current) return;

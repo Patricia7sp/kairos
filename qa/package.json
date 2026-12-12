@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "resumo": "node resumo.js"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.63.0",
+    "playwright-core": "1.63.0"
+  }
+}
