@@ -70,7 +70,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | QA-1 | Harness Playwright e baseline de UI | Astra | PR #151 em rascunho (`4c7193f`); Fable aprovou e as ressalvas foram corrigidas; CI verde; aguarda merge | — | vitest 227/227, tsc e resumo do harness verificados pelo orquestrador |
 | UI-1 | Correções de UI fora dos arquivos do Codex | Astra | PR #151 (junto com QA-1) | QA-1 | 39 telas sem overflow nem violação axe séria ou crítica |
 | UI-2/UI-3 | Menu móvel e tela Runtime | Astra | **na `main`** (#164, `e83ec52`) | — | Playwright verde nas 42 combinações |
-| QA-CI | Playwright no CI como gate de deploy | Astra | **PR #165** sobre a `main`; job `qa` verde no runner (1min20s). O gate do Sonar reprovou por 4 alertas na instalação do job; 3 foram corrigidos de fato em `0b00398` (`uv sync --frozen`, `npm ci --ignore-scripts`, binário local no lugar do `npx`). O 4º (`S8541`, build do próprio projeto editável) não tem correção viável sem quebrar o harness; é da mesma classe dos 12 já abertos no `ci.yml` da `main` e fica para avaliação manual da operadora. Aguarda o CI novo | — | job `qa` verde no Actions |
+| QA-CI | Playwright no CI como gate de deploy | Astra | **PR #165**: todos os jobs verdes (Playwright 1min49s no runner); 3 dos 4 alertas do Sonar corrigidos. **Bloqueado pelo gate:** resta 1 `githubactions:S8541` (linha 215, build editável do próprio projeto), sem correção viável. Pela D-ORQ.6 não é mergeado com o gate `ERROR`; depende da operadora marcar o alerta como seguro no SonarCloud | operadora (Sonar) | gate `OK` |
 | SONAR-JS | Enviar a cobertura do vitest (`kairos_web/ui/js`) ao Sonar; hoje todo PR de SPA reprova `new_coverage` (#148: 66,3%, #151: 0%) | Astra (`openai/gpt-6.3-astra`) | PR #158 em rascunho (`3ff45e3`); conferir o artefato e o gate no CI | — | lcov local com 80,46% das linhas em 25 arquivos; 8 arquivos abaixo de 80% |
 | UI-COV | Testes de comportamento para as views com pouca cobertura | Astra | PR #160 (empilhado sobre o #158); Fable aprovou, ressalvas tratadas (18/18 mutações direcionadas mortas); bug de escape em `em-breve.js` corrigido | #158 | 271 testes; linhas da SPA 92,79% |
 | V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | PR #154 em rascunho (`79af032`); duas rodadas do Fable, ressalvas tratadas; baseline inconclusivo (4 aprovados, 8 indisponíveis) | — | proveniência e candidato defeituoso verificados pelo orquestrador |
@@ -116,7 +116,7 @@ alertas de taint do PR #145 em `worker_admin.py`/`worker_stream.py`. Triagem
 revisão (Fable). Marcar os falsos positivos como seguros exige a UI do Sonar
 (operadora).
 
-Próximos: #165 (aguarda CI e gate) → `fix/e2-fup-sec3` (Fable revisando a cerca do broker) → `fix/fd1-publicacao-descritores` (Opus).
+Próximos: #165 (bloqueado pelo gate do Sonar; aguarda a operadora) → `fix/e2-fup-sec3` (Fable revisando a cerca do broker) → `fix/fd1-publicacao-descritores` (Opus).
 
 ## Bloqueios que dependem da usuária
 
@@ -126,9 +126,15 @@ Próximos: #165 (aguarda CI e gate) → `fix/e2-fup-sec3` (Fable revisando a cer
 3. **Habilitação da E1.4b-2 no destino:** cadastro administrativo, grants e prova
    da matriz de escritores no deployment real (exige acesso administrativo ao host
    e ao Komodo).
-4. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
+4. **SonarCloud (marcação manual):** os 3 falsos positivos de taint do
+   `worker_admin`/`worker_stream` (texto em
+   `docs/superpowers/reports/2026-12-12-sonar-taint-worker-admin.md`), o quarto
+   alerta de `_serve` se continuar aberto, e o `githubactions:S8541` do job `qa`
+   no PR #165 (build editável do próprio projeto). Sem isso, o gate da `main`
+   segue `ERROR` e o #165 não entra.
+5. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
    pública, geração OpenRouter com `data_collection: deny`, Slack.
-5. **Retomada automática (autorizada em 12/12):** automação
+6. **Retomada automática (autorizada em 12/12):** automação
    `aut_26a54ac390016y92E6f6JN7Pwa` envia um prompt de retomada a esta sessão a
    cada 2 h até 19/12/2026 12:00 UTC. **Entrega validada:** o disparo de teste
    (`aut_26a54ac4a001BAGjDYT7SCmJX6`) chegou a esta sessão e foi registrado às 2026-12-12T13:00:47Z.
