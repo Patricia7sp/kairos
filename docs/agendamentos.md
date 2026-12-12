@@ -204,16 +204,24 @@ contagem), correlacionados ao projeto e ao job.
 `--times` limita os **alertas pagos** (execuções do agente); coletas sem mudança
 não consomem. Esgotado o limite, a agenda encerra, inclusive a coleta.
 
-O tick (serviço Web e `kairos cron tick`) compõe o `AuditService` da
-instalação a cada tick, com os caminhos do provisionamento do E1.5:
+O tick (serviço Web e `kairos cron tick`) compõe o `AuditService` a cada tick
+com `configured_audit_service`, que usa os caminhos do provisionamento do E1.5:
 `KAIROS_PROJECT_AUTHORITY_HOME` (autoridade), o `state.db` do `KAIROS_HOME` e
 `KAIROS_AUDIT_ANCHOR` (diretório `0700` da custódia, fora dos backups), todos
-absolutos. Sem essa configuração, cada tick devido é falha visível
-`audit_unavailable`; base ou âncora não provisionadas falham no próprio serviço
-(`audit_restore_unverified`). No `compose.yaml` atual, a autoridade só está no
-`runtime-broker`; o contêiner `kairos`, que roda o tick, não recebe a autoridade
-nem a âncora, então nessa implantação o monitor recusa até a composição ser
-estendida. `GET /api/cron/jobs/{id}/audit`
+absolutos. Essa composição vale para **instalações de processo único** (CLI e
+host) que definam as três variáveis. Sem elas, cada tick devido é a falha
+visível `audit_unavailable`. Base ou âncora não provisionadas falham no próprio
+serviço (`audit_restore_unverified`).
+
+**Em produção, com o `compose.yaml` atual, o monitor fica em
+`audit_unavailable`.** Pelo desenho da E2 (`docs/superpowers/plans/2026-12-10-painel-e2.md`),
+a autoridade de projetos fica só no `runtime-broker`, e a Web a consulta pelo
+socket Unix de runtime. A autoridade **não** deve ser montada no contêiner
+`kairos`. A ligação planejada é uma fatia separada (E1.7-impl), em que a
+auditoria é pedida ao broker pelo socket. Até lá, a recusa é visível no estado
+do job, no evento `audit.collection_failed` (`target_unavailable`) e no alerta.
+
+`GET /api/cron/jobs/{id}/audit`
 expõe o estado; `monitor-run`/`POST .../monitor/run` são recusados para esse
 tipo (a coleta só roda no tick devido). A tela de agendamentos mostra o último
 desfecho, a falha e o atraso, sem botão de teste avulso.

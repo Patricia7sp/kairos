@@ -544,7 +544,7 @@ Entregue (detalhes em docs/agendamentos.md, "Monitor de auditoria de segurança"
 
 Interfaces fechadas no mesmo incremento:
 
-- Composição de produção do `AuditService` em kairos_security/audit_composition.py (`configured_audit_service(state_db)`, autoridade de `KAIROS_PROJECT_AUTHORITY_HOME`, âncora de `KAIROS_AUDIT_ANCHOR`), usada pelo tick do serviço Web e do `kairos cron tick`. Sem configuração, `audit_unavailable`.
+- Composição de produção do `AuditService` em kairos_security/audit_composition.py (`configured_audit_service(state_db)`, autoridade de `KAIROS_PROJECT_AUTHORITY_HOME`, âncora de `KAIROS_AUDIT_ANCHOR`), usada pelo tick do serviço Web e do `kairos cron tick` em instalações de processo único. Sem configuração, `audit_unavailable`.
 - `AuditRun.result["findings"]`: por achado, `ref` (digest do fingerprint escopado ao projeto/perfil), severidade, check e regra; até 48 achados, acima disso `null`. Validado pelo pai em audit_process. Execuções antigas sem o campo comparam por contagem.
 - Grant da CLI por `--grant-stdin`, `--grant-file` (`0600`) ou `KAIROS_AUDIT_GRANT`; `--grant VALOR` recusado.
 - Evento `audit.findings_changed` no catálogo E1.6.
@@ -552,7 +552,7 @@ Interfaces fechadas no mesmo incremento:
 Pendências:
 
 - E1.4a: consulta pública `AuditAuthority.current_read_grant(principal, project, revision) -> str | None`; o monitor usa `current_grants` do módulo de autorização, como audit_exceptions.
-- Implantação: o `compose.yaml` só entrega a autoridade ao `runtime-broker`; o contêiner que roda o tick precisa da autoridade e da âncora para o monitor coletar.
+- E1.7-impl (fatia separada): em produção, com o `compose.yaml` atual, o monitor fica em `audit_unavailable` (falha visível). Pelo desenho da E2, a autoridade de projetos fica só no `runtime-broker` e a Web a consulta pelo socket Unix de runtime; a ligação planejada é pedir a auditoria ao broker pelo socket, **não** montar a autoridade no contêiner `kairos`. `configured_audit_service` vale para instalações de processo único (CLI e host) com as três variáveis (`KAIROS_PROJECT_AUTHORITY_HOME`, `KAIROS_HOME`, `KAIROS_AUDIT_ANCHOR`).
 
 ## E2 Interface própria e dashboard
 
