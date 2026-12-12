@@ -347,12 +347,13 @@ def _optional(value: object, pattern: re.Pattern[str], what: str) -> str | None:
 
 def _is_identifier(value: object, pattern: re.Pattern[str]) -> bool:
     # Identificadores são validados pelo formato: ids legítimos (``call_``+token,
-    # ``protected_``+token) têm forma de token. Recusa só prefixo de credencial
-    # no início — a heurística de entropia valeria para texto, não para ids.
+    # ``protected_``+token) têm forma de token. Recusa prefixo de credencial em
+    # qualquer posição, mas não aplica a heurística de entropia, que vale para
+    # texto e recusaria ids legítimos.
     return (
         isinstance(value, str)
         and bool(pattern.fullmatch(value))
-        and _SECRET_PREFIX.match(value) is None
+        and _SECRET_PREFIX.search(value) is None
     )
 
 

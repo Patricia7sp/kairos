@@ -703,6 +703,22 @@ class ReviewHardeningTests(unittest.TestCase):
         self.assertEqual(event["tool_ref"]["arg_keys"], ["command"])
         self.assertEqual(event["tool_ref"]["arg_count"], 3)
 
+    def test_credential_prefix_anywhere_in_an_identifier_is_refused(self):
+        for value in ("id.sk-" + "Zq9" * 10, "call_ghp_" + "a" * 20, "x-AKIA" + "B" * 16):
+            with self.subTest(value=value[:10]), self.assertRaises(ValueError):
+                context(self.home, session_id=value)
+        with security_context(context(self.home)):
+            outcome = emit_security_event(
+                "tool.denied",
+                result="denied",
+                reason="workspace_isolation_unproven",
+                target_ref="tool:terminal",
+                tool_call_id="call.sk-" + "Zq9" * 10,
+                tool_name="terminal",
+                tool_arguments={},
+            )
+        self.assertEqual(outcome.status, "rejected")
+
     def test_realistic_token_shaped_identifiers_are_accepted(self):
         call_id = "call_" + "aZ3_kQ9-mB7xR2pL5vN8tC4yH6wJ1sD0"
         session = "protected_" + "Xk9_aB3-cD5eF7gH1iJ2kL4mN6oP8qR0s"
