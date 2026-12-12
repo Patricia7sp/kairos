@@ -25,6 +25,8 @@ class Category(StrEnum):
     API_SURFACE = "api_surface"
     PROMPT_INJECTION = "prompt_injection"
     SOURCE_CODE = "source_code"
+    DEPENDENCIES = "dependencies"
+    RUNTIME_CONFIG = "runtime_config"
 
 
 class AuditProfile(StrEnum):
@@ -50,6 +52,10 @@ class CheckError(StrEnum):
     COLLECTION_ERROR = "collection_error"
     MISSING_RESULT = "missing_result"
     INVALID_RESULT = "invalid_result"
+    # E1.3: manifesto sem lock aplicável, fonte não aprovada e fonte fora do ar.
+    LOCK_MISSING = "lock_missing"
+    NOT_CONFIGURED = "not_configured"
+    SOURCE_UNAVAILABLE = "source_unavailable"
 
 
 @dataclass(frozen=True, slots=True)
