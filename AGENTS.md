@@ -32,11 +32,14 @@ a comentários novos.
 
 - `uv` + **Python 3.11** fixado (`.python-version`). O Python do sistema pode
   ser outro; não dependa do interpretador global.
-- Bootstrap:
+- Bootstrap pelo lock, igual ao CI:
   ```bash
-  uv venv --python 3.11
-  uv pip install -e ".[dev]"
+  uv sync --python 3.11 --extra dev
   ```
+  `uv pip install -e ".[dev]"` **ignora o `uv.lock`** e resolve as versões mais
+  novas permitidas pelo `pyproject.toml`. Já produziu uma venv com pytest
+  9.2.0 contra o 9.1.1 do lock, e o resultado foram erros de teardown que o CI
+  não tem. Teste sempre com as versões do lock.
 
 ## Testes
 
