@@ -54,7 +54,8 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E1.1/E1.2/E1.4a | Política, snapshot e autoridade de leitura | — | feito | — | #137–#139 |
 | E1.4b-1 | Exceções de auditoria | — | feito (aceite de eficácia pendente) | — | #140–#141 |
 | E1.4b-2 | Aprovações do Chat vinculadas ao efeito, composição isolada, HTTPS, seleção de modelo | — | feito no código; **habilitação depende do aceite no destino** | operadora | #142–#150; matriz de escritores no deployment |
-| E2-L / E4.1 / E1.5 | Painel E2, TaskRecord `runtime` e AuditRun | Opus (`claude-agent/opus`), assumida da sessão Codex | **PR #163** em rascunho (`08aa202`). Suíte completa com 4.928 aprovados; ressalvas da 2ª revisão tratadas (admissão vinculada sob a guarda da autoridade); 3ª rodada curta do Fable sobre o delta | — | revisão final sem bloqueantes e CI verde |
+| E2-L / E4.1 / E1.5 | Painel E2, TaskRecord `runtime` e AuditRun | Opus (`claude-agent/opus`), assumida da sessão Codex | **PR #163 aprovado pelo Fable na 3ª rodada (E2, E4.1 e E1.5: aprovar)**; atualizado com a `main` (`ed9e636`); aguarda CI e gate | — | CI verde e gate `OK` |
+| E2-FUP | Baixos remanescentes da E2: espera sem prazo no `flock` da autoridade (`kairos_runtime/store.py:126`); `runtime_internal` em vez de `unavailable` com a autoridade ausente; decidir a revalidação da leitura pelo socket (`subscribe`/`session.get`); eventos E1.6 para as recusas novas | Opus | aguarda | merge do #163 | testes de prazo e de código de erro |
 | E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
 | E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | PR #156 em rascunho (`bcfc9ea`); Fable aprovou (2 rodadas) e a rodada final foi conferida pelo orquestrador | — | 104 testes de segurança; 48 mutações mortas |
 | E1.3-int | Ligar os perfis ao runtime (inspeção do worker vivo), à Web e ao `AuditService` | Opus | aguarda | merge de E1.3 e E1.5 | perfis anunciados como ativos só quando ligados |
@@ -102,9 +103,10 @@ Estado em 12/12, ~14:30 UTC:
 | #158, #154, #156 | Lote 2a | **na `main`** (`4debdfd`), CI e deploy verdes |
 | #157 | E1.6 | **na `main`** (`61ac0c7`), CI e deploy verdes, `/api/health` ok |
 | #160 | Testes das views da SPA | **na `main`** (`f11370b`) |
-| #151 | Harness Playwright e UI | depois de integrar a `main`, o vitest quebrou por conflito semântico com o #160 (teste esperava o estado vazio antigo de Experiências); corrigido em `accf463`; o Sonar foi pulado nessa execução, então o gate exibido ainda é de `f9bea53`; aguarda CI e gate novos |
-| #162 | Telegram por usuário (SEC-2) | rascunho; Fable aprovou com ressalvas, já tratadas; 141 testes |
-| #163 | Frente E2/E4.1/E1.5 | rascunho; CI em execução; 3ª rodada do Fable |
+| #151 | Harness Playwright e UI | **na `main`** (`ffb4b84`); gate `OK` com 90% de cobertura em código novo, depois de tratar `qa/` como teste no Sonar |
+| #161 | Triagem de taint e defesa em profundidade no `worker_admin` | **na `main`** (`97c2d22`) |
+| #162 | Telegram por usuário (SEC-2) | **na `main`** (`3a10b3c`) |
+| #163 | Frente E2/E4.1/E1.5 | Fable aprovou (3ª rodada); atualizado com a `main` (`ed9e636`); CI e gate em execução |
 | #161 | Triagem dos alertas de taint | rascunho; CI em execução |
 
 **Quality Gate da `main`:** `ERROR` por `new_security_rating` = 3 desde `a41a166`
@@ -114,7 +116,7 @@ alertas de taint do PR #145 em `worker_admin.py`/`worker_stream.py`. Triagem
 revisão (Fable). Marcar os falsos positivos como seguros exige a UI do Sonar
 (operadora).
 
-Próximos: #151 (depois do gate) → #161 → #162 → frente E2/E4.1/E1.5 → `fix/ui-runtime-menu` (rebaseada) → SEC-3.
+Próximos: #163 → `fix/ui-runtime-menu` (rebaseada sobre a `main` com #151 e #163) → SEC-3 e E2-FUP → QA-CI (Playwright no CI).
 
 ## Bloqueios que dependem da usuária
 
