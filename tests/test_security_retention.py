@@ -239,6 +239,68 @@ class StorageCeilingTests(_Journal):
         )
 
 
+FLOOD = (
+    ("inbound.signature_denied", "token_invalid", "channel:telegram"),
+    ("inbound.signature_denied", "signature_invalid", "channel:slack"),
+    ("inbound.signature_denied", "signature_invalid", "channel:whatsapp"),
+    ("inbound.signature_denied", "token_invalid", "channel:webhook"),
+    ("protected_chat.ingress_denied", "session_cookie_invalid", "protected_chat"),
+)
+
+
+class LongFloodTests(_Journal):
+    policy = RetentionPolicy(days=2, max_bytes=64 * 1024, warn_lead=timedelta(hours=1))
+
+    def total_bytes(self) -> int:
+        directory = self.home / "logs" / "security"
+        return sum(
+            path.stat().st_size
+            for path in directory.iterdir()
+            if path.name.startswith(("events-", "quarantine-"))
+        )
+
+    def emit_bound(self, moment):
+        with security_context(self.context):
+            return emit_security_event(
+                "workspace.denied",
+                result="denied",
+                reason="outside_root",
+                target_ref="workspace",
+                clock=lambda: moment,
+                policy=self.policy,
+            ).status
+
+    def test_full_journal_under_continuous_flood_still_warns_discards_and_recovers(self):
+        start = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
+        expiry = datetime(2026, 11, 4, 0, 0, tzinfo=UTC)
+        moment = start
+        bound = []
+        while moment < expiry - timedelta(hours=1):
+            for code, reason, target in FLOOD:
+                for _ in range(3):
+                    emit_security_event(
+                        code,
+                        result="denied",
+                        reason=reason,
+                        target_ref=target,
+                        home=self.home,
+                        clock=lambda moment=moment: moment,
+                        policy=self.policy,
+                    )
+            bound.extend(self.emit_bound(moment) for _ in range(3))
+            moment += timedelta(minutes=10)
+        self.assertIn("storage_full", bound, "o cenário precisa encher o diário")
+        # Resumos de supressão não invadem a folga reservada à retenção.
+        self.assertLessEqual(self.total_bytes(), self.policy.max_bytes)
+
+        warned = apply_retention(self.home, policy=self.policy, now=expiry - timedelta(hours=1))
+        self.assertEqual(warned.warning_failed, ())
+        self.assertIn(start.date(), warned.scheduled)
+        done = apply_retention(self.home, policy=self.policy, now=expiry)
+        self.assertIn(start.date(), done.discarded)
+        self.assertEqual(self.emit_bound(expiry), "written")
+
+
 class RetentionAccessTests(_Journal):
     def test_status_is_read_only(self):
         self.assertEqual(retention_status(self.home, now=T0).state, "unavailable")

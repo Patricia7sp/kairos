@@ -11,12 +11,14 @@ orçamento por origem e durabilidade.
 Orçamento (D-E1.6.EVENTS):
 
 - ``anonymous``: negações globais disparáveis sem credencial vão para
-  ``events-AAAAMMDD.anon.jsonl`` e não passam de ``ANONYMOUS_SHARE`` do teto.
+  ``events-AAAAMMDD.anon.jsonl`` e não passam de ``ANONYMOUS_DENIAL_SHARE``
+  do teto.
+- ``summary``: resumos de supressão vão para os mesmos arquivos ``.anon`` e
+  usam o restante de ``ANONYMOUS_SHARE``; nunca o espaço vinculado nem a folga.
 - ``bound``: os demais eventos usam o teto inteiro; ao menos
   ``1 - ANONYMOUS_SHARE`` do teto fica, portanto, fora do alcance anônimo.
-- ``operational``: avisos de retenção e resumos do próprio diário podem usar
-  uma folga fixa acima do teto, para que o diário cheio ainda consiga avisar
-  antes de descartar.
+- ``operational``: só avisos e descartes de retenção podem usar a folga fixa
+  acima do teto, para que o diário cheio ainda consiga avisar e descartar.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from typing import Any, Literal
 from kairos_observability.service_events import _directory, _locked, _write_all
 
 __all__ = [
+    "ANONYMOUS_DENIAL_SHARE",
     "ANONYMOUS_SHARE",
     "MAX_LINE_BYTES",
     "OPERATIONAL_HEADROOM",
@@ -55,6 +58,7 @@ __all__ = [
 
 MAX_LINE_BYTES = 4096
 ANONYMOUS_SHARE = 0.25
+ANONYMOUS_DENIAL_SHARE = 0.20
 OPERATIONAL_HEADROOM = 64 * 1024
 _SUBDIR = "security"
 _FILE = re.compile(r"(?:events-(\d{8})(\.anon)?\.jsonl|quarantine-(\d{8})\.partial)")
@@ -64,7 +68,7 @@ _READ_CEILING = 64 * 1024 * 1024
 _MIN_BYTES = 64 * 1024
 _MAX_STATE_BYTES = 64 * 1024
 
-Pool = Literal["anonymous", "bound", "operational"]
+Pool = Literal["anonymous", "summary", "bound", "operational"]
 
 
 class StorageFull(Exception):
@@ -101,7 +105,13 @@ class RetentionPolicy:
 
     @property
     def anonymous_budget(self) -> int:
+        """Total dos arquivos ``.anon``: negações anônimas e resumos."""
         return int(self.max_bytes * ANONYMOUS_SHARE)
+
+    @property
+    def anonymous_denial_budget(self) -> int:
+        """Parte do orçamento anônimo disponível às negações em si."""
+        return int(self.max_bytes * ANONYMOUS_DENIAL_SHARE)
 
 
 _POLICY_KEYS = {"retention_days", "max_bytes", "warn_lead_hours"}
@@ -270,14 +280,17 @@ def append_line(
     with security_directory(home, create=True, exclusive=True) as directory:
         entries = _entries(directory)
         total = sum(entry.size for entry in entries)
-        if pool == "anonymous":
+        if pool in ("anonymous", "summary"):
             anonymous = sum(entry.size for entry in entries if entry.kind == "anonymous")
-            if anonymous + len(line) > policy.anonymous_budget:
+            limit = (
+                policy.anonymous_denial_budget if pool == "anonymous" else policy.anonymous_budget
+            )
+            if anonymous + len(line) > limit:
                 raise AnonymousBudgetExhausted()
         ceiling = policy.max_bytes + (OPERATIONAL_HEADROOM if pool == "operational" else 0)
         if total + len(line) > ceiling:
             raise StorageFull()
-        name = segment_name(day, anonymous=pool == "anonymous")
+        name = segment_name(day, anonymous=pool in ("anonymous", "summary"))
         with open_private(directory, name, read_write=True) as descriptor:
             _quarantine_torn_tail(directory, descriptor, day)
             _write_all(descriptor, line)
@@ -327,7 +340,7 @@ def journal_status(home: Path, policy: RetentionPolicy) -> dict[str, Any]:
         "quarantined_bytes": quarantined,
         "near_ceiling": total >= policy.max_bytes * policy.pressure_ratio,
         "at_ceiling": total + MAX_LINE_BYTES > policy.max_bytes,
-        "anonymous_budget_exhausted": anonymous + MAX_LINE_BYTES > policy.anonymous_budget,
+        "anonymous_budget_exhausted": anonymous + MAX_LINE_BYTES > policy.anonymous_denial_budget,
     }
 
 

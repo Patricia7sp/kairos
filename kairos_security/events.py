@@ -22,6 +22,7 @@ Contrato (plano-mestre da Fase 2, "Eventos e evidências" e E1.6):
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import os
@@ -83,14 +84,18 @@ class EventSpec:
     timeline: bool = False
     #: Conta como negação para as regras de suspeita.
     denial: bool = False
-    #: Evento do próprio diário (retenção, resumos): pode usar a folga do teto.
-    operational: bool = False
+    #: Orçamento no diário: ``auto`` deriva da correlação; ``summary`` debita
+    #: da fatia de resumos do orçamento anônimo; ``retention`` (avisos e
+    #: descartes) é o único que pode usar a folga acima do teto.
+    budget: Literal["auto", "summary", "retention"] = "auto"
 
     @property
     def pool(self) -> str:
         """Origem para o orçamento do diário (ver ``security_journal``)."""
-        if self.operational:
+        if self.budget == "retention":
             return "operational"
+        if self.budget == "summary":
+            return "summary"
         if self.correlation == "global" and self.denial:
             return "anonymous"
         return "bound"
@@ -250,7 +255,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             "not_applicable",
             frozenset({"suppressed"}),
             frozenset({"rate_limited", "anonymous_budget"}),
-            operational=True,
+            budget="summary",
         ),
         "retention.config_invalid": EventSpec(
             "security_journal",
@@ -261,7 +266,6 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             frozenset({"invalid_retention_config"}),
             frozenset({"config"}),
             timeline=True,
-            operational=True,
         ),
         "retention.discard_scheduled": EventSpec(
             "security_journal",
@@ -270,7 +274,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             "not_applicable",
             frozenset({"scheduled"}),
             frozenset({"age", "storage_pressure"}),
-            operational=True,
+            budget="retention",
         ),
         "retention.discarded": EventSpec(
             "security_journal",
@@ -279,7 +283,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             "not_applicable",
             frozenset({"discarded"}),
             frozenset({"age", "storage_pressure"}),
-            operational=True,
+            budget="retention",
         ),
         "retention.hold_placed": EventSpec(
             "security_journal",
@@ -289,7 +293,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             frozenset({"placed"}),
             frozenset({"incident"}),
             timeline=True,
-            operational=True,
+            budget="retention",
         ),
         "retention.hold_released": EventSpec(
             "security_journal",
@@ -299,7 +303,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             frozenset({"released"}),
             frozenset({"incident"}),
             timeline=True,
-            operational=True,
+            budget="retention",
         ),
     }
 )
@@ -535,11 +539,13 @@ def degradation_snapshot() -> dict[str, Any]:
 #: com contagem, no máximo um resumo por tipo/causa por período.
 GLOBAL_DENIALS_PER_MINUTE = 60
 SUMMARY_PERIOD = timedelta(minutes=1)
+SUMMARY_COALESCE = timedelta(hours=1)
 _RATE_WINDOW = timedelta(minutes=1)
 _admission_lock = threading.Lock()
 _admission: dict[tuple[str, str, str, str], list[datetime]] = {}
 _pending: dict[tuple[str, str, str], int] = {}
 _last_summary: dict[str, datetime] = {}
+_last_key_summary: dict[tuple[str, str, str], datetime] = {}
 _config_reported: set[str] = set()
 
 
@@ -578,7 +584,10 @@ def flush_suppressed(
 ) -> int:
     """Grava os resumos pendentes de supressão deste diário; devolve quantos gravou.
 
-    Contagens que não puderam ser gravadas continuam pendentes.
+    Sem ``force``, cada tipo/causa tem no máximo um resumo por
+    ``SUMMARY_COALESCE``: sob inundação contínua a contagem acumula e sai de
+    hora em hora. Contagens que não puderam ser gravadas continuam pendentes
+    (e se perdem se o processo terminar sem conseguir gravá-las).
     """
     moment = (clock or (lambda: datetime.now(UTC)))()
     root = str(home)
@@ -586,14 +595,23 @@ def flush_suppressed(
         last = _last_summary.get(root)
         if not force and last is not None and _within(last, moment, SUMMARY_PERIOD):
             return 0
-        batch = {key: count for key, count in _pending.items() if key[0] == root and count}
-        if not batch:
-            return 0
+        _last_summary[root] = moment
+        batch = {
+            key: count
+            for key, count in _pending.items()
+            if key[0] == root
+            and count
+            and (
+                force
+                or key not in _last_key_summary
+                or not _within(_last_key_summary[key], moment, SUMMARY_COALESCE)
+            )
+        }
         for key in batch:
             _pending.pop(key, None)
-        _last_summary[root] = moment
     written = 0
-    for (_, code, cause), count in sorted(batch.items()):
+    for key, count in sorted(batch.items()):
+        _, code, cause = key
         outcome = emit_security_event(
             "security_journal.suppressed",
             result="suppressed",
@@ -604,14 +622,32 @@ def flush_suppressed(
             policy=policy,
             count=count,
         )
+        with _admission_lock:
+            if outcome.ok:
+                _last_key_summary[key] = moment
+            else:
+                _pending[key] = _pending.get(key, 0) + count
         if outcome.ok:
             written += 1
             _persist_degradation(Path(home), "suppressed", count)
-        else:
-            with _admission_lock:
-                restore = (root, code, cause)
-                _pending[restore] = _pending.get(restore, 0) + count
     return written
+
+
+def _flush_at_exit() -> None:
+    """Última tentativa de gravar resumos pendentes ao encerrar o processo."""
+    with _admission_lock:
+        homes = {key[0] for key, count in _pending.items() if count}
+    for root in homes:
+        # Não recria diretórios que já sumiram (ex.: diretórios temporários).
+        if (Path(root) / "logs" / "security").is_dir():
+            try:
+                flush_suppressed(Path(root))
+            except Exception:  # noqa: BLE001, S112
+                # DELIBERADO: encerramento não pode falhar por causa do diário.
+                continue
+
+
+atexit.register(_flush_at_exit)
 
 
 # -- emissão -------------------------------------------------------------------
@@ -774,6 +810,9 @@ def emit_security_event(
             day = now.astimezone(UTC).date()
             append_line(target_home, day, line, policy=applied, pool=spec.pool)
         except AnonymousBudgetExhausted:
+            if spec.pool == "summary":
+                # O próprio resumo não cabe: a contagem fica pendente no chamador.
+                return _settle(EmitOutcome("storage_full", detail="summary_budget"))
             _suppress(target_home, code, "anonymous_budget")
             return _settle(EmitOutcome("suppressed", detail="anonymous_budget"))
         except StorageFull:
