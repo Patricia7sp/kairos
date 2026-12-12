@@ -438,13 +438,23 @@ def evaluate_audit_change(previous: AuditSummary | None, current) -> AuditChange
     same_basis = previous.basis == observed.basis
     if not same_basis:
         reasons.append("policy_changed")
-    can_resolve = same_basis and observed.coverage_complete
 
-    lost = {cid for cid, state, _, _ in previous.coverage if state in _OK_CHECK} - {
-        cid for cid, state, _, _ in observed.coverage if state in _OK_CHECK
-    }
+    def checks(summary, states):
+        return {cid for cid, state, _, _ in summary.coverage if state in states}
+
+    # Check que estava ``completed`` e deixou de estar (inclusive para
+    # ``not_applicable``) perdeu a evidência: é perda de cobertura.
+    lost = (checks(previous, _OK_CHECK) - checks(observed, _OK_CHECK)) | (
+        checks(previous, ("completed",)) - checks(observed, ("completed",))
+    )
     if lost or (previous.coverage_complete and not observed.coverage_complete):
         reasons.append("coverage_lost")
+    can_resolve = (
+        same_basis
+        and observed.coverage_complete
+        and observed.execution_state == "completed"
+        and not lost
+    )
     if _OUTCOME_RANK[observed.policy_outcome] > _OUTCOME_RANK[previous.policy_outcome]:
         reasons.append("policy_degraded")
 

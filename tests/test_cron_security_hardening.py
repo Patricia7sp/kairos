@@ -233,6 +233,26 @@ def test_pai_aceita_identificacao_coerente_e_nula():
     audit_process.validate_audit_result(capped)
 
 
+# -- 3. not_applicable no lugar de completed não resolve sem alerta ---------
+
+
+def test_check_que_vira_nao_aplicavel_nao_resolve_sem_alerta():
+    base = evaluate_audit_change(None, run_with([("a", "high")])).summary
+    run = run_with([])
+    run.result["checks"][2]["state"] = "not_applicable"
+    change = evaluate_audit_change(base, run)
+    assert change.alert and "coverage_lost" in change.reasons
+    assert change.resolved == {} and change.summary.counts == (("high", 1),)
+
+
+def test_execucao_nao_concluida_nao_resolve():
+    base = evaluate_audit_change(None, run_with([("a", "high")])).summary
+    run = run_with([])
+    run.execution_state = "partial"
+    change = evaluate_audit_change(base, run)
+    assert change.resolved == {} and change.summary.counts == (("high", 1),)
+
+
 # -- 4. identificação coerente com as contagens e resultados antigos -------------------------
 
 
