@@ -56,6 +56,10 @@ class RuntimeTask:
 #: projeto nem revisão, e credencial nunca é contexto de filho.
 REFERENCE_KINDS = frozenset({"task", "audit_run"})
 OBJECTIVE_LIMIT = 4000
+#: Tetos por pedido: o contexto do filho é mínimo e cada item custa uma
+#: consulta na transação de admissão.
+MAX_REFERENCES = 16
+MAX_DEPENDENCIES = 16
 
 
 @dataclass(frozen=True, slots=True)

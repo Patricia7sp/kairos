@@ -1002,3 +1002,16 @@ def test_retiring_a_project_clears_its_delegated_grants(authority_setup):
     assert _delegated_rows(authority) == 1
     authority.retire(selectors["project"])
     assert _delegated_rows(authority) == 0
+
+
+def test_references_and_dependencies_have_a_ceiling(delegation):
+    from kairos_integration.task_contract import (
+        MAX_DEPENDENCIES,
+        MAX_REFERENCES,
+        TaskReference,
+    )
+
+    references = tuple(TaskReference("task", f"t{index}") for index in range(MAX_REFERENCES + 1))
+    _refused(delegation, "invalid_request", references=references)
+    dependencies = tuple(f"d{index}" for index in range(MAX_DEPENDENCIES + 1))
+    _refused(delegation, "invalid_request", depends_on=dependencies)

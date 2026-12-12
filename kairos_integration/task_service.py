@@ -20,6 +20,8 @@ from pathlib import Path
 from types import MappingProxyType
 
 from kairos_integration.task_contract import (
+    MAX_DEPENDENCIES,
+    MAX_REFERENCES,
     OBJECTIVE_LIMIT,
     AuditTask,
     AuditTaskRequest,
@@ -93,7 +95,12 @@ def _sequence(value) -> bool:
 
 def _validate_shape(request: AuditTaskRequest) -> None:
     """Formato dos campos estruturados antes de qualquer acesso a atributo."""
-    if not _sequence(request.depends_on) or not _sequence(request.references):
+    if (
+        not _sequence(request.depends_on)
+        or not _sequence(request.references)
+        or len(request.depends_on) > MAX_DEPENDENCIES
+        or len(request.references) > MAX_REFERENCES
+    ):
         raise DelegationDenied("invalid_request")
     for reference in request.references:
         if not isinstance(reference, TaskReference) or any(
