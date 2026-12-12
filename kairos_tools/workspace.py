@@ -31,13 +31,48 @@ class WorkspaceDenied(PermissionError):
 def _denied(reason: str) -> WorkspaceDenied:
     """Registra a negação (correlação do turno ativo) e devolve o erro público.
 
-    A emissão nunca levanta; sem contexto de segurança ela resulta ``unbound``
-    e conta como degradação — a negação acontece de qualquer forma.
+    Dentro de ``denial_batch`` a negação é só contada e vira um evento agregado
+    por motivo ao fim da operação. A emissão nunca levanta; sem contexto de
+    segurança ela resulta ``unbound`` e conta como degradação — a negação
+    acontece de qualquer forma.
     """
+    batch = _batch.get()
+    if batch is not None:
+        batch[reason] = batch.get(reason, 0) + 1
+        return WorkspaceDenied()
+    _emit_workspace_denial(reason, 1)
+    return WorkspaceDenied()
+
+
+def _emit_workspace_denial(reason: str, count: int) -> None:
     from kairos_security.events import emit_security_event
 
-    emit_security_event("workspace.denied", result="denied", reason=reason, target_ref="workspace")
-    return WorkspaceDenied()
+    emit_security_event(
+        "workspace.denied", result="denied", reason=reason, target_ref="workspace", count=count
+    )
+
+
+_batch: ContextVar[dict[str, int] | None] = ContextVar("kairos_workspace_denials", default=None)
+
+
+@contextmanager
+def denial_batch():
+    """Agrega as negações de uma operação (ex.: uma chamada de ferramenta).
+
+    Uma busca que encontra 300 links não é 300 tentativas: vira um evento por
+    motivo com ``count``. Lotes aninhados somam no lote externo.
+    """
+    if _batch.get() is not None:
+        yield
+        return
+    counts: dict[str, int] = {}
+    token = _batch.set(counts)
+    try:
+        yield
+    finally:
+        _batch.reset(token)
+        for reason, count in sorted(counts.items()):
+            _emit_workspace_denial(reason, count)
 
 
 _active: ContextVar[Workspace | None] = ContextVar("kairos_tool_workspace", default=None)

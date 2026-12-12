@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kairos_tools.budget import ResultBudget
-from kairos_tools.workspace import tool_allowed
+from kairos_tools.workspace import denial_batch, tool_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -271,10 +271,13 @@ class ToolRegistry:
             }
 
         args = arguments or {}
+        # Recusas do workspace durante a chamada viram um evento agregado por
+        # motivo (``denial_batch``), não um por arquivo enumerado.
         try:
-            if entry.is_async:
-                return _run_async(entry.handler(**args))
-            return entry.handler(**args)
+            with denial_batch():
+                if entry.is_async:
+                    return _run_async(entry.handler(**args))
+                return entry.handler(**args)
         except Exception as exc:
             # DELIBERADO: o contrato é que nenhum handler derruba o turno.
             # Estreitar aqui exigiria prever toda exceção de 127 ferramentas

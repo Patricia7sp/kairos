@@ -145,6 +145,33 @@ class ToolDenialTests(_Home):
         self.assertNotIn(SECRET, text)
         self.assertNotIn("/etc/shadow", text)
 
+    def test_enumeration_over_links_is_one_aggregated_event_and_not_a_burst(self):
+        from kairos_security.investigation import investigate
+        from kairos_tools.file_search import search_files_tool
+
+        target = self.root / "alvo.txt"
+        target.write_text("conteúdo")
+        for index in range(300):
+            (self.root / f"link{index:03d}").symlink_to(target)
+        tools = ToolRegistry()
+        tools.register("search_files", search_files_tool, {"name": "search_files"})
+        with (
+            mock.patch.dict(os.environ, {"KAIROS_ALLOW_TOOLS_IN_TESTS": "1"}),
+            security_context(_context(self.home)),
+            fs.workspace_scope(self.root),
+        ):
+            result = tools.dispatch(
+                "search_files", {"pattern": "*", "target": "files"}, tool_call_id="call_s"
+            )
+        self.assertNotIn("error", result)
+        events = self.events(limit=1000)
+        self.assertEqual(len(events), 1)
+        (event,) = events
+        self.assertEqual((event["reason"], event["count"]), ("link_or_special_file", 300))
+        self.assertEqual(event["task_id"], "turn-1")
+        rules = {item.rule for item in investigate(self.home).hypotheses}
+        self.assertNotIn("denial_burst", rules)
+
     def test_allowed_dispatch_records_nothing(self):
         tools = ToolRegistry()
         tools.register("read_file", lambda **kwargs: "ok", {"name": "read_file"})
