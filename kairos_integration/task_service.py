@@ -285,6 +285,10 @@ class TaskService:
                 )
             except (AuditProcessFailed, ValueError):
                 raise _DeliveryBlocked("output_invalid", row) from None
+        # As refs dos achados (E1.7) servem à comparação entre execuções do
+        # monitor; o pai recebe cobertura, política, checks e contagens.
+        # Validadas acima, ficam fora da entrega por contexto mínimo.
+        delivered = {key: value for key, value in data.items() if key != "findings"}
         return ChildResult(
             task_id,
             row["audit_run_id"],
@@ -292,7 +296,7 @@ class TaskService:
             row["revision"],
             state,
             outcome,
-            _frozen(data),
+            _frozen(delivered),
         )
 
     def _dispatch(

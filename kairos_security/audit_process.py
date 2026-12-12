@@ -84,14 +84,20 @@ def worker_environment(environ) -> dict[str, str]:
 
 
 def validate_report(execution_state, policy_outcome, result) -> tuple[str, str, dict]:
-    """Confere um relatório persistido contra o mesmo contrato da saída do filho."""
+    """Confere um relatório **persistido** contra o contrato da saída do filho.
+
+    Usa o modo legado de ``validate_audit_result``: um resultado gravado antes
+    dos achados identificados (E1.7) continua legível; com ``findings``, a
+    lista é validada contra as contagens como na saída nova.
+    """
     return _validated_report(
         {
             "status": "ok",
             "execution_state": execution_state,
             "policy_outcome": policy_outcome,
             "result": result,
-        }
+        },
+        legacy=True,
     )
 
 
@@ -255,7 +261,7 @@ def _interpret(returncode: int, stdout: bytes) -> tuple[str, str, dict]:
     return _validated_report(payload)
 
 
-def _validated_report(payload):
+def _validated_report(payload, *, legacy=False):
     if set(payload) != {"status", "execution_state", "policy_outcome", "result"}:
         raise _invalid()
     state, outcome = payload["execution_state"], payload["policy_outcome"]
@@ -267,7 +273,7 @@ def _validated_report(payload):
         raise _invalid()
     if type(outcome) is not str or outcome not in {o.value for o in PolicyOutcome}:
         raise _invalid()
-    result = validate_audit_result(payload["result"])
+    result = validate_audit_result(payload["result"], legacy=legacy)
     if outcome == PolicyOutcome.PASS and (
         state != ExecutionState.COMPLETED or not result["coverage_complete"]
     ):

@@ -1044,3 +1044,48 @@ def test_closing_with_a_result_refuses_a_divergent_scope(authority_setup):
     authority.close_delegated(**owner, scope=current)
     with pytest.raises(AuthorityDenied):
         _capture(authority, selectors, delegated)
+
+
+# -- E1.7: achados identificados no resultado da coleta ------------------------
+
+
+def _persisted_result(delegation, run_id):
+    import json
+
+    with delegation.db() as db:
+        return json.loads(
+            db.execute("SELECT result_json FROM audit_runs WHERE id=?", (run_id,)).fetchone()[0]
+        )
+
+
+def test_delegated_collection_with_findings_reaches_parent_without_refs(delegation):
+    child = delegation.delegate()
+    persisted = _persisted_result(delegation, child.audit_run_id)
+    assert persisted["findings"], "a coleta real do fixture deve identificar achados"
+    assert len(persisted["findings"]) == sum(persisted["counts"].values())
+    result = delegation.service.deliver_result(child.id, principal=PRINCIPAL)
+    assert "findings" not in result.data
+    assert dict(result.data["counts"]) == persisted["counts"]
+    for item in persisted["findings"]:
+        assert item["ref"] not in repr(result)
+
+
+def test_result_persisted_before_finding_refs_is_still_delivered(delegation):
+    child = delegation.delegate()
+    _tamper_result(
+        delegation,
+        child.audit_run_id,
+        lambda data: {key: value for key, value in data.items() if key != "findings"},
+    )
+    result = delegation.service.deliver_result(child.id, principal=PRINCIPAL)
+    assert "findings" not in result.data and result.data["counts"]
+
+
+def test_findings_inconsistent_with_counts_are_refused_even_though_filtered(delegation):
+    from kairos_integration.task_scope import DelegationDenied
+
+    child = delegation.delegate()
+    _tamper_result(delegation, child.audit_run_id, lambda data: data | {"findings": []})
+    with pytest.raises(DelegationDenied) as refused:
+        delegation.service.deliver_result(child.id, principal=PRINCIPAL)
+    assert refused.value.code == "output_invalid"
