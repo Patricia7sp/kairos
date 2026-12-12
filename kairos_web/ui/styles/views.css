@@ -395,6 +395,7 @@
 .k-runtime-setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: var(--k-space-4); }
 .k-runtime-setup__form, .k-runtime-auth__form { display: grid; gap: var(--k-space-3); margin-top: var(--k-space-4); }
 .k-runtime-setup__form label { display: grid; gap: var(--k-space-1); }
+.k-runtime-setup__form[hidden], .k-runtime-setup__form label[hidden] { display: none; }
 .k-runtime__consent { color: var(--k-warn); font-size: var(--k-size-sm); }
 .k-runtime__head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--k-space-4); }
 .k-runtime__session-id { color: var(--k-text-3); font-family: var(--k-mono); overflow-wrap: anywhere; }

@@ -1,5 +1,5 @@
 const { execFileSync, spawn } = require('node:child_process');
-const { mkdtemp, readFile, rm, stat } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, stat } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { once } = require('node:events');
@@ -34,10 +34,15 @@ const test = base.extend({
     let concluido = false;
     try {
       execFileSync(join(bin, 'kairos'), ['token', 'new'], { cwd, env });
-      // Como no container (s6 sobe `main-kairos runtime`), o host do runtime
-      // existe ao lado da Web. Sem `agent_runtime` habilitado ele fica ocioso e
-      // responde só status (D-AR.1). Sem ele, a SPA consulta um socket ausente.
-      runtime = spawn(join(bin, 'kairos'), ['runtime', 'serve'], { cwd, env, stdio: 'ignore' });
+      // O broker atende ao status e ao catálogo do Assistente mesmo desabilitado.
+      // Só ele recebe a autoridade privada, sem projetos nem permissões.
+      const autoridade = join(home, 'autoridade');
+      await mkdir(autoridade, { mode: 0o700 });
+      const broker = { ...env, KAIROS_PROJECT_AUTHORITY_HOME: autoridade };
+      execFileSync(join(bin, 'python'), [
+        '-c', 'from kairos_tools.authorization import configured_project_authority; configured_project_authority().initialize()',
+      ], { cwd, env: broker });
+      runtime = spawn(join(bin, 'kairos'), ['runtime', 'serve'], { cwd, env: broker, stdio: 'ignore' });
       // events.once rejeita em 'error' (inclusive ENOENT) antes de 'spawn'.
       await once(runtime, 'spawn');
       const socket = join(home, 'run', 'runtime.sock');

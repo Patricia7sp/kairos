@@ -310,11 +310,35 @@ describe("DOM e controles do runtime", () => {
     expect(sessionStorage.length).toBe(0);
   });
 
-  it("carrega transcript persistido quando account falha e o host está unavailable", async () => {
+  it("só consulta a conta e mostra a criação após recuperar o runtime indisponível", async () => {
+    location.hash = "#/runtime";
+    const config = { enabled: true, authorized_projects: ["/work"], sandbox_profiles: ["read_only"] };
+    vi.spyOn(api, "runtimeStatus")
+      .mockResolvedValueOnce({ ...config, state: "unavailable" })
+      .mockResolvedValueOnce({ ...config, state: "ready" });
+    const account = vi.spyOn(api, "runtimeAccount").mockResolvedValue({ requires_openai_auth: false });
+    const root = document.createElement("main");
+    const cleanup = await runtimeView(root);
+    const form = () => root.querySelector<HTMLFormElement>("[data-runtime-create-form]");
+
+    expect(account).not.toHaveBeenCalled();
+    expect(root.textContent).toMatch(/runtime está indisponível/i);
+    expect(form()?.hidden).toBe(true);
+    expect(root.textContent).toMatch(/verifique.*serviço/i);
+    const retry = Array.from(root.querySelectorAll("button")).find(b => b.textContent === "Tentar novamente");
+    expect(retry).toBeDefined();
+    retry!.click();
+    await vi.waitFor(() => expect(form()?.hidden).toBe(false));
+    expect(account).toHaveBeenCalledOnce();
+    expect(root.textContent).not.toMatch(/indisponível|tentar novamente/i);
+    expect(root.querySelector<HTMLButtonElement>("[data-runtime-create]")?.disabled).toBe(false);
+    cleanup();
+  });
+
+  it("carrega transcript persistido quando o host está indisponível", async () => {
     location.hash = "#/runtime?session=runtime-1";
     vi.spyOn(api, "runtimeStatus").mockResolvedValue({ enabled: true, state: "unavailable",
       authorized_projects: ["/work"], sandbox_profiles: ["read_only"] });
-    vi.spyOn(api, "runtimeAccount").mockRejectedValue(new Error("host offline"));
     const sessionLoad = vi.spyOn(api, "sessao").mockResolvedValue({ id: "runtime-1",
       execution_kind: "agent_runtime", runtime_kind: "codex", canonical_cwd: "/work",
       sandbox: "read_only", runtime_state: "interrupted",

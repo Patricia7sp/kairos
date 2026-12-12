@@ -8,6 +8,7 @@ async function abrir(page, id) {
   const link = page.locator(`nav [data-rota="${id}"]`);
   await link.click();
   await expect(link).toHaveAttribute('aria-current', 'page');
+  await expect(menu).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#conteudo')).not.toBeEmpty();
   await page.evaluate(() => scrollTo(0, 0));
 }
@@ -31,13 +32,13 @@ function geometria() {
     controles.push([nome, r]);
   }
   const estados = document.querySelector('main').innerText.split('\n')
-    .filter(t => /nenhum|não foi possível|erro|carregando|indisponível|sem resultados/i.test(t));
+    .filter(t => /nenhum|não foi possível|erro|carregando|desabilitado|indisponível|sem resultados/i.test(t));
   return { cortes, sobreposicoes, estados, overflow: document.documentElement.scrollWidth - innerWidth };
 }
 
 test('auditoria do menu', async ({ painel: { page, erros } }, info) => {
   const rotas = await page.locator('nav [data-rota]').evaluateAll(links => links.map(a => a.dataset.rota));
-  expect(rotas).toEqual(expect.arrayContaining(['chat', 'visao-geral', 'modelos', 'provedores',
+  expect(rotas).toEqual(expect.arrayContaining(['chat', 'visao-geral', 'assistente', 'modelos', 'provedores',
     'agendamentos', 'sessoes', 'ferramentas', 'registros', 'integracoes', 'experiencias', 'skills', 'ajustes', 'runtime']));
   for (const id of rotas) {
     await test.step(id, async () => {
@@ -52,6 +53,13 @@ test('auditoria do menu', async ({ painel: { page, erros } }, info) => {
         window.observador.observe(document.querySelector('main'), { childList: true, subtree: true });
       });
       await abrir(page, id);
+      if (id === 'runtime') {
+        await expect.soft(page.getByText(/runtime está desabilitado/i)).toBeVisible();
+        await expect.soft(page.locator('[data-runtime-create-form]')).toBeHidden();
+      }
+      if (id === 'assistente') {
+        await expect.soft(page.getByText(/nenhum projeto disponível/i)).toBeVisible();
+      }
       await expect.soft(page.locator('main .k-skeleton:visible'), id).toHaveCount(0, { timeout: 30000 });
       await page.evaluate(() => document.fonts.ready);
       const { violations } = await new AxeBuilder({ page }).options({ resultTypes: ['violations'] }).analyze();
@@ -78,14 +86,26 @@ test('auditoria do menu', async ({ painel: { page, erros } }, info) => {
 
 test('teclado, formulários, filtros e persistência', async ({ painel: { page } }) => {
   const menu = page.locator('[data-menu]');
-  if (await menu.isVisible()) await menu.press('Enter');
-  await page.locator('nav [data-rota=visao-geral]').focus();
+  const atual = page.locator('nav [aria-current=page]');
+  if (await menu.isVisible()) {
+    await menu.press('Enter');
+    await expect(atual).toBeFocused();
+    await expect(menu).toHaveAccessibleName('Fechar menu');
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeFocused();
+    await expect(menu).toHaveAccessibleName('Abrir menu');
+    await expect(atual).toBeHidden();
+    await menu.press('Enter');
+  } else {
+    await atual.focus();
+  }
   await page.keyboard.press('Shift+Tab');
   const destino = page.locator('nav :focus');
   await expect(destino).toHaveCount(1);
   const id = await destino.getAttribute('data-rota');
   await page.keyboard.press('Enter');
   await expect(page.locator('nav [aria-current=page]')).toHaveAttribute('data-rota', id);
+  await expect(page.locator('main')).toBeFocused();
   if (id !== 'agendamentos') await abrir(page, 'agendamentos');
   const usar = page.locator('[data-blueprint-use]').first();
   await usar.click();
