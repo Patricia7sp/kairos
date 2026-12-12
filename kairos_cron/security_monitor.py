@@ -34,6 +34,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 __all__ = [
+    "MAX_STALL_SECONDS",
     "MONITOR_TYPE",
     "PROPOSALS",
     "STALLED",
@@ -80,8 +81,11 @@ _REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 _FINGERPRINT = re.compile(r"[a-f0-9]{64}|[a-f0-9]{32}")
 #: Espera por vaga/execução em curso acima do teto vira falha com este código.
 STALLED = "audit_collection_stalled"
-#: Teto mínimo da espera; o efetivo é ``max(2 cadências, MIN_STALL_SECONDS)``.
+#: Teto da espera: ``min(max(2 cadências, MIN_STALL_SECONDS), MAX_STALL_SECONDS)``.
+#: O mínimo evita alarme em agendas curtas; o máximo de 24 h impede que uma
+#: agenda semanal ou mensal deixe a vigilância parada por semanas sem aviso.
 MIN_STALL_SECONDS = 3600
+MAX_STALL_SECONDS = 86400
 #: Sobre a coleta de recuperação: contar além disto não informa mais nada.
 _MAX_MISSED = 100_000
 
@@ -753,7 +757,7 @@ def latest_due(schedule: dict, next_run_at: str, now: datetime) -> tuple[datetim
 
 
 def stall_after_seconds(schedule: dict, now: datetime) -> float:
-    """Teto da espera: duas cadências da agenda, nunca menos que o mínimo fixo."""
+    """Teto da espera: duas cadências, entre o mínimo (1 h) e o máximo (24 h)."""
     cadence = 0.0
     if schedule["kind"] == "interval":
         cadence = schedule["minutes"] * 60.0
@@ -763,7 +767,7 @@ def stall_after_seconds(schedule: dict, now: datetime) -> float:
         cursor = croniter.croniter(schedule["expr"], now)
         first = cursor.get_next(datetime)
         cadence = (cursor.get_next(datetime) - first).total_seconds()
-    return max(2 * cadence, float(MIN_STALL_SECONDS))
+    return min(max(2 * cadence, float(MIN_STALL_SECONDS)), float(MAX_STALL_SECONDS))
 
 
 # -- coleta pelo AuditService ---------------------------------------------------

@@ -173,10 +173,13 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
   `audit_storage_busy`, como numa coleta mais longa que o intervalo), fica
   `pending`, sem alerta e sem avançar a agenda; o próximo tick tenta de novo.
   A espera tem teto: `pending_since` guarda a primeira ocorrência não coletada
-  e `delay_seconds` conta desde ela. Acima de `max(2 cadências, 1 h)`, a espera
+  e `delay_seconds` conta desde ela. Acima de `min(max(2 cadências, 1 h), 24 h)`, a espera
   vira a falha `audit_collection_stalled`, com alerta uma vez por episódio e
   `audit.collection_failed` (motivo `collection_stalled`); quando a coleta
-  volta, o alerta `collection_recovered` fecha o episódio.
+  volta, o alerta `collection_recovered` fecha o episódio. O máximo de 24 h é
+  deliberado: numa agenda semanal ou mensal, duas cadências deixariam a
+  vigilância parada por semanas sem aviso; um dia sem coleta já merece alerta
+  num monitor de segurança.
 - **Sem replay após suspensão.** Só a **última** ocorrência devida é coletada;
   `last_due_at`, `delay_seconds` e `missed_occurrences` mostram o atraso e as
   ocorrências puladas. A agenda segue do presente.
