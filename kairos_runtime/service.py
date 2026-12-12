@@ -130,7 +130,7 @@ class AgentRuntimeService:
                 "unavailable", "autoridade de projeto ocupada; tente novamente", True
             ) from None
         except AuthorityDenied:
-            _emit_creation_denial()
+            await asyncio.to_thread(_emit_creation_denial)
             raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
         except (OSError, FilesystemError, sqlite3.Error):
             raise RuntimeErrorInfo(

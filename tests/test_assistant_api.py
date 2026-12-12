@@ -662,3 +662,40 @@ def test_concurrent_bound_creation_and_admission_do_not_deadlock(
     with start_blocking_portal() as portal:
         results = portal.call(scenario)
     assert len(results) == 8 and all(results)
+
+
+def test_denial_events_are_written_off_the_event_loop(
+    projects, bound_project_sessions, assistant_broker, tmp_path, monkeypatch
+):
+    import uuid
+
+    from kairos_runtime import RuntimeErrorInfo
+    from kairos_security import events as security_events
+
+    _authority, _roots, (_first, second) = projects
+    original = security_events.emit_security_event
+    on_loop = []
+
+    def recording(code, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(code)
+        except RuntimeError:
+            pass
+        return original(code, **kwargs)
+
+    monkeypatch.setattr(security_events, "emit_security_event", recording)
+    broker, _ = assistant_broker
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get(f"/api/assistant/projects/{second}/overview").status_code == 404
+    assert client.get(f"/api/assistant/projects/{second}/revisions").status_code == 404
+    assert client.get("/api/sessions/two/messages").status_code == 404
+
+    async def create():
+        async with asyncio.timeout(5):
+            return await broker.create_project(str(uuid.uuid4()), REV)
+
+    with start_blocking_portal() as portal, pytest.raises(RuntimeErrorInfo):
+        portal.call(create)
+    assert on_loop == []

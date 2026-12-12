@@ -206,10 +206,11 @@ class RuntimeStore:
             with _authority_guard(
                 project_authority, session_id, bound, self.authority_lock_timeout()
             ) as current:
-                if current != bound:
-                    _emit_binding_denial(session_id, bound, "export_changed")
-                    raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
-                return repo.admit(session_id, key, content)
+                if current == bound:
+                    return repo.admit(session_id, key, content)
+            # Grava a recusa depois de soltar a trava da autoridade.
+            _emit_binding_denial(session_id, bound, "export_changed")
+            raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
 
         return await self._call(admit)
 
