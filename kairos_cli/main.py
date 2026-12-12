@@ -102,8 +102,12 @@ def _audit_grant_args(parser) -> None:
     )
 
 
-def _cron_audit_args(subcommand: str, parser) -> bool:
-    """Argumentos do monitor de auditoria (E1.7); ``True`` quando tratou."""
+#: Subcomandos do monitor de auditoria (E1.7), tratados por `_cron_audit_args`.
+_CRON_AUDIT_SUBCOMMANDS = frozenset({"audit-create", "audit-activate", "audit-status"})
+
+
+def _cron_audit_args(subcommand: str, parser) -> None:
+    """Argumentos do monitor de auditoria (E1.7)."""
     if subcommand == "audit-create":
         from kairos_cron.security_monitor import PROPOSALS
 
@@ -125,15 +129,13 @@ def _cron_audit_args(subcommand: str, parser) -> bool:
         _audit_grant_args(parser)
     elif subcommand == "audit-status":
         parser.add_argument("job_id")
-    else:
-        return False
-    return True
 
 
 def _cron_args(subcommand: str, parser) -> None:
     import argparse
 
-    if _cron_audit_args(subcommand, parser):
+    if subcommand in _CRON_AUDIT_SUBCOMMANDS:
+        _cron_audit_args(subcommand, parser)
         return
     if subcommand == "create":
         parser.add_argument("--name", required=True)
