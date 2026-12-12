@@ -269,12 +269,20 @@ class JobStore:
             self._write(document)
             return job
 
-    def set_paused(self, job_id: str, paused: bool, *, authorized: bool = False) -> dict:
+    def set_paused(
+        self,
+        job_id: str,
+        paused: bool,
+        *,
+        authorized: bool = False,
+        activation: dict | None = None,
+    ) -> dict:
         """Pausa/retoma. Monitor de auditoria só retoma com ``authorized``.
 
-        ``authorized`` é passado por ``activate_security_audit_job``, depois de
-        revalidar o grant de leitura vigente; retomar pela CLI/API genérica é
-        recusado (``AuditActivationRequired``).
+        ``authorized`` e ``activation`` vêm de ``activate_security_audit_job``,
+        depois de revalidar o grant de leitura vigente; o registro da ativação
+        é gravado na mesma escrita que libera a agenda, e pausar o apaga.
+        Retomar pela CLI/API genérica é recusado (``AuditActivationRequired``).
         """
         if type(paused) is not bool:
             raise ValueError("pausa deve ser booleana")
@@ -292,6 +300,15 @@ class JobStore:
                 self._reconcile_repeat(job, db)
             was_active = not job["paused"]
             job.update(paused=paused, enabled=not paused)
+            if monitor_type(job) == "security_audit":
+                if not paused and activation is None:
+                    raise ValueError("ativação do monitor de auditoria sem registro")
+                state = validate_monitor_state(
+                    job.get("monitor_state") or default_monitor_state("security_audit"),
+                    kind="security_audit",
+                )
+                state["activation"] = None if paused else activation
+                job["monitor_state"] = validate_monitor_state(state, kind="security_audit")
             self._write(document)
         if paused and was_active and monitor_type(job) == "security_audit":
             from kairos_cron.security_monitor import emit_monitor_change

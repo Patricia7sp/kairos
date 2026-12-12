@@ -609,7 +609,12 @@ _STATE_KEYS = {
     "last_due_at",
     "delay_seconds",
     "missed_occurrences",
+    "activation",
+    "pending_since",
 }
+#: Campos acrescentados depois da primeira versão do estado; estados gravados
+#: antes deles são lidos com o valor neutro.
+_STATE_ADDED = {"activation": None, "pending_since": None}
 _OUTCOMES = ("alert", "no_change", "collection_failed", "pending")
 
 
@@ -624,12 +629,39 @@ def default_security_state() -> dict:
         "last_due_at": None,
         "delay_seconds": None,
         "missed_occurrences": 0,
+        "activation": None,
+        "pending_since": None,
     }
 
 
+def activation_record(grant: str, now: datetime) -> dict:
+    """Registro da ativação autorizada: digest do grant revalidado, nunca o grant."""
+    digest = hashlib.sha256(f"kairos-cron-audit-activation\0{grant}".encode()).hexdigest()
+    return {"grant_digest": digest, "activated_at": now.isoformat()}
+
+
+def _validate_activation(activation: object) -> None:
+    if activation is not None and (
+        not isinstance(activation, dict)
+        or set(activation) != {"grant_digest", "activated_at"}
+        or not isinstance(activation["grant_digest"], str)
+        or not re.fullmatch(r"[a-f0-9]{64}", activation["grant_digest"])
+        or not isinstance(activation["activated_at"], str)
+        or len(activation["activated_at"]) > 40
+    ):
+        raise ValueError("ativação inválida")
+
+
 def validate_security_state(state: object) -> dict:
-    if not isinstance(state, dict) or set(state) != _STATE_KEYS:
+    if not isinstance(state, dict):
         raise ValueError("estado de monitor de auditoria inválido")
+    state = {**_STATE_ADDED, **state}
+    if set(state) != _STATE_KEYS:
+        raise ValueError("estado de monitor de auditoria inválido")
+    _validate_activation(state["activation"])
+    pending = state["pending_since"]
+    if pending is not None and (not isinstance(pending, str) or len(pending) > 40):
+        raise ValueError("pending_since inválido")
     if state["summary"] is not None:
         AuditSummary.from_dict(state["summary"])
     for key in ("last_checked_at", "last_changed_at", "last_due_at"):
@@ -873,7 +905,9 @@ def activate_security_audit_job(store, authority, job_id: str, *, grant: str) ->
     if monitor.get("type") != MONITOR_TYPE:
         raise KeyError("agendamento sem monitor de auditoria")
     _require_read(authority, monitor["principal"], monitor["project"], monitor["revision"], grant)
-    job = store.set_paused(job_id, False, authorized=True)
+    job = store.set_paused(
+        job_id, False, authorized=True, activation=activation_record(grant, datetime.now(UTC))
+    )
     emit_monitor_change(store.home, job, "activated")
     return job
 

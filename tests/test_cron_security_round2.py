@@ -1,6 +1,8 @@
 """2ª revisão do E1.7: espera sem teto, troca de monitor, ativação registrada,
 leitura de resultados antigos, ordinal estável e mutações sobreviventes."""
 
+import json
+
 import pytest
 import test_cron_security_monitor as base
 from fastapi.testclient import TestClient
@@ -8,10 +10,13 @@ from test_audit_service import PRINCIPAL
 from test_cron_security_hardening import SECURITY_MONITOR, _result
 from test_cron_security_monitor import (
     NOW,
+    Service,
     create_job,
     finding,
+    make_due,
     report,
     run_with,
+    tick,
 )
 
 from kairos_cron.jobs import JobStore
@@ -22,6 +27,7 @@ from kairos_cron.security_monitor import (
     collect_audit,
     evaluate_audit_change,
     occurrence_key,
+    security_status,
 )
 from kairos_security import audit_process
 from kairos_security.audit_worker import finding_refs
@@ -77,6 +83,32 @@ def test_ativar_pausar_e_remover_registram_evento(audit):
     store.remove(job["id"])
     reasons = [r for code, r in codes(audit) if code == "audit.monitor_changed"]
     assert reasons == ["activated", "paused", "removed"]
+
+
+# -- 3. ativação registrada e exigida no tick ------------------------------
+
+
+def test_ativacao_fica_registrada_e_pausar_a_apaga(audit):
+    store, job = activated(audit)
+    activation = security_status(store.get(job["id"]))["activation"]
+    assert activation["activated_at"]
+    assert audit.selectors["grant"] not in json.dumps(activation)
+    store.set_paused(job["id"], True)
+    assert security_status(store.get(job["id"]))["activation"] is None
+
+
+def test_tick_exige_a_ativacao_registrada(audit):
+    store, job = create_job(audit)
+    document = json.loads(store.path.read_text())
+    for item in document["jobs"]:
+        if item["id"] == job["id"]:
+            item.update(enabled=True, paused=False)  # contorna a ativação no arquivo
+    store.path.write_text(json.dumps(document))
+    make_due(store, job["id"], NOW)
+    tick(audit, Service(), NOW)
+    assert audit.service.submits == []
+    status = security_status(store.get(job["id"]))
+    assert status["summary"]["failure"] == "audit_activation_missing"
 
 
 # -- 4. leitura de resultados antigos pelo monitor ---------------------------

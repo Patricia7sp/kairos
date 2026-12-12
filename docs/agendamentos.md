@@ -149,6 +149,19 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
   `semanal-ampla` (`0 5 * * 1`), esta **recusada** enquanto o `AuditService`
   não oferecer `dependency_advisories`/`runtime_config` — rodar o perfil leve com
   o nome "ampla" seria alegar cobertura inexistente.
+- **Ativação registrada.** `audit-activate` grava em `monitor_state.activation`
+  o digest do grant revalidado e o horário, na mesma escrita que libera a
+  agenda; pausar apaga o registro. Um job ativo sem esse registro (por exemplo,
+  `enabled`/`paused` editados à mão em `cron/jobs.json`) não coleta: o tick
+  registra a falha `audit_activation_missing`. **Limite do modelo de ameaça:**
+  quem escreve em `KAIROS_HOME` também pode forjar esse registro e já tem
+  acesso ao `state.db`; a barreira efetiva contra esse acesso é o grant de
+  leitura vigente na autoridade, exigido em cada coleta. O registro pega o
+  desvio comum (edição manual, ferramenta genérica), não um adversário local.
+- **Monitor fixo.** Trocar ou remover o monitor de um job de auditoria pela
+  via genérica (`PUT`/`DELETE /api/cron/jobs/{id}/monitor`, `monitor-set`,
+  `monitor-clear`) é recusado. Desligar a vigilância é pausar ou remover o
+  job; ativar, pausar e remover emitem `audit.monitor_changed` no diário.
 - **Sem credencial no job.** O monitor guarda só `principal`, `project`,
   `revision` e `profile`. O grant de leitura é resolvido a cada tick; sem grant
   vigente (expirado, revogado, outro boot), a coleta é falha `authority_denied`.

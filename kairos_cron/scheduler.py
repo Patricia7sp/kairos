@@ -342,6 +342,7 @@ class Scheduler:
         """
         from kairos_cron.monitor import validate_monitor_state
         from kairos_cron.security_monitor import (
+            AuditFailure,
             AuditSummary,
             collect_audit,
             configured_audit_backend,
@@ -356,13 +357,19 @@ class Scheduler:
             return None
         due, missed = latest_due(job["schedule"], job["next_run_at"], now)
         key = occurrence_key(job["id"], due.isoformat())
-        backend = self.audit_backend
-        if backend is _CONFIGURED:
-            backend = configured_audit_backend(self.home, process=self.audit_process)
-        run_id, observed = await asyncio.to_thread(collect_audit, backend, job["monitor"], key)
         state = validate_monitor_state(
             job.get("monitor_state") or default_security_state(), kind="security_audit"
         )
+        if state["activation"] is None:
+            # Ativo sem passar pela ativação autorizada (ex.: `jobs.json` editado):
+            # não coleta. Quem escreve em KAIROS_HOME está fora do modelo de
+            # ameaça; isto pega o desvio comum, não um adversário local.
+            run_id, observed = None, AuditFailure("audit_activation_missing")
+        else:
+            backend = self.audit_backend
+            if backend is _CONFIGURED:
+                backend = configured_audit_backend(self.home, process=self.audit_process)
+            run_id, observed = await asyncio.to_thread(collect_audit, backend, job["monitor"], key)
         state.update(
             last_checked_at=now.isoformat(),
             last_run_id=run_id,
@@ -423,7 +430,7 @@ class Scheduler:
         if change.failure is not None:
             reason = (
                 "target_unavailable"
-                if change.failure == "authority_denied"
+                if change.failure in ("authority_denied", "audit_activation_missing")
                 or change.failure.startswith("audit_unavailable")
                 else "detector_failed"
             )
