@@ -17,7 +17,7 @@
 }
 .k-skill-busca { flex: 1 1 260px; }
 
-.k-skill { display: flex; flex-direction: column; gap: var(--k-space-3); }
+.k-skill { display: flex; flex-direction: column; gap: var(--k-space-3); overflow-wrap: anywhere; }
 .k-skill__head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--k-space-3); }
 .k-skill__meta { display: flex; gap: var(--k-space-2); margin-top: var(--k-space-2); flex-wrap: wrap; }
 .k-skill__desc { color: var(--k-text-2); font-size: var(--k-size-sm); flex: 1; }
@@ -133,6 +133,7 @@
 }
 .k-sk__limpar { padding: var(--k-space-1) var(--k-space-2); font-size: var(--k-size-xs); }
 .k-sk__limpar svg { width: 13px; height: 13px; }
+.k-sk__limpar[hidden] { display: none; }
 
 /* A lista rola sozinha: 27 categorias não cabem na altura da janela, e deixar
  * a página inteira rolar tiraria a grade de vista junto. */
@@ -172,10 +173,10 @@
 @media (max-width: 860px) {
   /* Em coluna única a lista de categorias vira uma faixa que rola de lado:
    * empilhá-la inteira empurraria a grade para baixo da dobra. */
-  .k-sk { grid-template-columns: 1fr; }
+  .k-sk { grid-template-columns: minmax(0, 1fr); }
   .k-sk__cats { position: static; max-height: none; }
   .k-sk__lista-cats { flex-direction: row; overflow-x: auto; padding-bottom: var(--k-space-2); }
-  .k-sk__cat { white-space: nowrap; }
+  .k-sk__cat { white-space: nowrap; width: auto; flex: none; }
 }
 
 /* --- sessões ------------------------------------------------------------ */
@@ -234,6 +235,19 @@
   .k-ses__acoes { justify-content: flex-start; margin-top: var(--k-space-2); }
 }
 .k-app > div { min-width: 0; }
+.k-card > .k-form:not([hidden]), [data-cm-send-form] {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--k-space-3);
+}
+.k-form > :is(.k-field, p), [data-cm-send-form] > :is(.k-field, p) { flex: 1 0 100%; min-width: 0; }
+.k-form > p, .k-form small { color: var(--k-text-2); font-size: var(--k-size-sm); }
+.k-form > p { margin-top: calc(-1 * var(--k-space-2)); }
+.k-form, [data-settings-status]:not(:empty), [data-exp-content], [data-cm-lista],
+[data-blueprint-section], [data-blueprint-section] + .k-page-head { margin-top: var(--k-space-4); }
+[data-cron-status] { margin-bottom: var(--k-space-4); }
+[data-cm-send-form] textarea { min-height: 6rem; font-family: inherit; }
+[data-cm-vault]:not(:empty) { padding: var(--k-space-3); border-radius: var(--k-radius); }
+[data-cm-vault].k-badge--warn { color: var(--k-warn); }
+[data-cm-vault].k-badge--danger { color: var(--k-danger); }
 .k-modelo-padrao { flex-wrap: wrap; }
 .k-modelo-padrao strong { overflow-wrap: anywhere; }
 .k-provider-grid {
@@ -276,7 +290,7 @@
   gap: var(--k-space-3);
   margin: var(--k-space-4) 0;
 }
-.k-model-filters label { display: grid; gap: var(--k-space-1); }
+.k-model-filters label { display: grid; gap: var(--k-space-1); min-width: 0; }
 .k-model-filters label:has(input[type="checkbox"]) { display: flex; align-items: center; }
 .k-model-dialog {
   width: min(34rem, calc(100% - 2rem));

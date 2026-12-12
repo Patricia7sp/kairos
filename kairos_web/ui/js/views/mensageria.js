@@ -48,7 +48,7 @@ function plataformaCard(p) {
         <span class="k-badge">Ex.: <code>${esc(EXEMPLOS[p.platform] || "")}</code></span>
       </div>
     </div>
-    <label class="k-switch"><input type="checkbox" name="enabled" data-cm-enabled ${p.enabled ? "checked" : ""}>
+    <label class="k-switch"><input type="checkbox" name="enabled" aria-label="Ativar canal ${esc(p.label)}" data-cm-enabled ${p.enabled ? "checked" : ""}>
       <span class="k-switch__track"></span><span class="k-switch__thumb"></span></label>
     </header>
     <div class="k-provider__status" aria-live="polite" data-cm-status></div>
@@ -90,7 +90,8 @@ export async function mensageriaView(raiz, _rota, { signal } = {}) {
         <div class="k-skill__meta"><span class="k-badge">Ex.: <code>telegram:123456789</code></span></div></div></header>
       <form data-cm-send-form>
         <label class="k-field"><span class="k-label">Destino (plataforma:endereço)</span>
-          <input class="k-input" name="target" placeholder="telegram:123456789 ou webhook:nome-do-endpoint" required></label>
+          <input class="k-input" name="target" placeholder="telegram:123456789" required>
+          <small>Para webhooks, use webhook:nome-do-endpoint.</small></label>
         <label class="k-field"><span class="k-label">Texto</span>
           <textarea class="k-textarea" name="text" rows="2" required></textarea></label>
         <p class="k-provider__status" aria-live="polite" data-cm-send-status></p>
