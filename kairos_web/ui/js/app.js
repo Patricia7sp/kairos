@@ -134,8 +134,21 @@ function atualizarMenu(aberto, focoAoFechar) {
   barra.dataset.open = String(aberto);
   botao.setAttribute("aria-expanded", String(aberto));
   botao.setAttribute("aria-label", aberto ? "Fechar menu" : "Abrir menu");
-  if (aberto) barra.querySelector('[aria-current="page"]').focus();
-  else (focoAoFechar || botao).focus({ preventScroll: true });
+  if (aberto) {
+    const destino = barra.querySelector('[aria-current="page"]') || barra.querySelector("a") || botao;
+    destino.focus();
+  } else if (focoAoFechar) {
+    focoAoFechar.focus({ preventScroll: true });
+  }
+}
+
+function ajustarMenuAoRedimensionar() {
+  const barra = document.querySelector("[data-sidebar]");
+  if (window.innerWidth > 900) {
+    if (barra.dataset.open === "true") atualizarMenu(false);
+  } else if (barra.dataset.open !== "true" && barra.contains(document.activeElement)) {
+    document.querySelector("[data-menu]").focus();
+  }
 }
 
 async function navegar() {
@@ -189,6 +202,8 @@ async function pintarSaude() {
 
 async function sair() {
   disposeView();
+  removeEventListener("resize", ajustarMenuAoRedimensionar);
+  removeEventListener("hashchange", navegar);
   try {
     await api.logout();
   } finally {
@@ -205,19 +220,21 @@ function montarApp() {
   document.querySelector("[data-tema]").addEventListener("click", alternarTema);
   document.querySelector("[data-sair]").addEventListener("click", sair);
   const barra = document.querySelector("[data-sidebar]");
-  document.querySelector("[data-menu]").addEventListener("click", () => {
-    atualizarMenu(barra.dataset.open !== "true");
+  const menu = document.querySelector("[data-menu]");
+  menu.addEventListener("click", () => {
+    atualizarMenu(barra.dataset.open !== "true", menu);
   });
   document.querySelector(".k-app").addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || ev.defaultPrevented || barra.dataset.open !== "true") return;
     ev.preventDefault();
-    atualizarMenu(false);
+    atualizarMenu(false, menu);
   });
   barra.addEventListener("click", (ev) => {
     if (barra.dataset.open === "true" && ev.target.closest("[data-rota]")?.hash === location.hash) {
       atualizarMenu(false, document.querySelector("#conteudo"));
     }
   });
+  addEventListener("resize", ajustarMenuAoRedimensionar);
   addEventListener("hashchange", navegar);
   navegar();
   pintarSaude();
