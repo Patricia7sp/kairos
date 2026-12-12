@@ -248,6 +248,13 @@ def _validated_response(value, schema):
     return parsed.model_dump()
 
 
+def bound_project(project_id, revision):
+    """Rótulo público de uma sessão vinculada, no lugar do caminho da exportação."""
+    if isinstance(project_id, str) and isinstance(revision, str):
+        return {"id": project_id, "revision": revision}
+    return None
+
+
 def _session_response(value):
     if isinstance(value, JSONResponse):
         return value
@@ -255,12 +262,15 @@ def _session_response(value):
         return _runtime_error(
             RuntimeErrorInfo("invalid_event", "resposta de runtime inválida", False)
         )
+    project = bound_project(value.get("project_id"), value.get("project_revision"))
     return {
         "session_id": value["session_id"],
         "execution_kind": "agent_runtime",
         "runtime_kind": value.get("runtime_kind", "codex"),
-        "cwd": value.get("requested_cwd", value.get("canonical_cwd")),
-        "canonical_cwd": value.get("canonical_cwd"),
+        # Sessão vinculada: o caminho local da exportação fica nos serviços.
+        "cwd": None if project else value.get("requested_cwd", value.get("canonical_cwd")),
+        "canonical_cwd": None if project else value.get("canonical_cwd"),
+        "project": project,
         "sandbox": value.get("sandbox_profile"),
         "state": value.get("state"),
         "external_thread_id": value.get("external_thread_id"),

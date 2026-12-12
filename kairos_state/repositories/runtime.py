@@ -573,8 +573,10 @@ class RuntimeRepository:
 
     def session_details(self, session_id: str) -> dict[str, Any]:
         row = self._conn.execute(
-            "SELECT r.*,s.source,s.parent_session_id FROM runtime_sessions r "
-            "JOIN sessions s ON s.id=r.session_id WHERE session_id=?",
+            "SELECT r.*,s.source,s.parent_session_id,p.project_id,p.revision AS project_revision "
+            "FROM runtime_sessions r JOIN sessions s ON s.id=r.session_id "
+            "LEFT JOIN runtime_session_projects p ON p.session_id=r.session_id "
+            "WHERE r.session_id=?",
             (session_id,),
         ).fetchone()
         if row is None:

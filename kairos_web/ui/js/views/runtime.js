@@ -177,6 +177,22 @@ const canReview = (state, session) => !state.activeTurnId && !state.queue.length
   && (state.status === "completed" || (state.status === "idle"
     && state.messages.some((message) => message.turnState === "completed")));
 
+/** Sessão vinculada expõe só projeto e revisão; o caminho local fica no servidor. */
+export function projectLabel(session) {
+  if (session?.project) return `${session.project.id} @ ${session.project.revision.slice(0, 12)}`;
+  return session?.canonical_cwd || session?.cwd;
+}
+
+export function successorRequest(session) {
+  if (session.project) return { project_id: session.project.id, revision: session.project.revision };
+  return {
+    cwd: session.cwd || session.canonical_cwd,
+    sandbox: session.sandbox,
+    consent: session.sandbox === "broad_access" && session.broad_consent === true,
+    parent_session_id: session.session_id,
+  };
+}
+
 export function renderRuntimeSession(root, state, session, {
   connected = false,
   runtimeReady = true,
@@ -205,7 +221,7 @@ export function renderRuntimeSession(root, state, session, {
 
   const meta = node("dl", "k-det__meta");
   appendMeta(meta, "Modo", session.runtime_kind || "codex");
-  appendMeta(meta, "Projeto fixado", session.canonical_cwd || session.cwd);
+  appendMeta(meta, "Projeto fixado", projectLabel(session));
   appendMeta(meta, "Sandbox fixado", labelSandbox[session.sandbox] || session.sandbox);
   appendMeta(meta, "Estado", session.state || session.runtime_state || state.status);
   card.append(meta);
@@ -728,12 +744,7 @@ export async function runtimeView(root, _route, { signal } = {}) {
       mount.querySelector("[name=content]")?.focus();
     });
     mount.querySelector("[data-runtime-successor]")?.addEventListener("click", () => void run(async () => {
-      const created = await api.runtimeCreate({
-        cwd: session.cwd || session.canonical_cwd,
-        sandbox: session.sandbox,
-        consent: session.sandbox === "broad_access" && session.broad_consent === true,
-        parent_session_id: session.session_id,
-      });
+      const created = await api.runtimeCreate(successorRequest(session));
       if (!disposed) globalThis.location.hash = `#/runtime?session=${encodeURIComponent(created.session_id)}`;
     }));
     for (const row of mount.querySelectorAll("[data-runtime-approval]")) {

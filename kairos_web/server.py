@@ -720,11 +720,16 @@ def _linha_sessao(s) -> dict:
             capabilities = json.loads(capabilities) if capabilities else None
         except (TypeError, json.JSONDecodeError):
             capabilities = None
+        from kairos_web.runtime_api import bound_project
+
+        project = bound_project(campo("bound_project_id"), campo("bound_project_revision"))
         result.update(
             {
                 "runtime_kind": campo("runtime_kind"),
-                "cwd": campo("requested_cwd") or campo("cwd"),
-                "canonical_cwd": campo("canonical_cwd"),
+                # Sessão vinculada: o caminho local da exportação fica nos serviços.
+                "cwd": None if project else campo("requested_cwd") or campo("cwd"),
+                "canonical_cwd": None if project else campo("canonical_cwd"),
+                "project": project,
                 "sandbox": campo("sandbox_profile"),
                 "external_thread_id": campo("external_thread_id"),
                 "runtime_state": campo("runtime_state"),
@@ -739,7 +744,11 @@ def _linha_sessao(s) -> dict:
 _SESSION_RUNTIME_COLUMNS = (
     "r.runtime_kind,r.external_thread_id,r.requested_cwd,r.canonical_cwd,"
     "r.sandbox_profile,r.broad_consent_at,r.state AS runtime_state,"
-    "r.protocol_version AS runtime_protocol_version,r.capabilities_json AS runtime_capabilities"
+    "r.protocol_version AS runtime_protocol_version,r.capabilities_json AS runtime_capabilities,"
+    "(SELECT p.project_id FROM runtime_session_projects p WHERE p.session_id=r.session_id) "
+    "AS bound_project_id,"
+    "(SELECT p.revision FROM runtime_session_projects p WHERE p.session_id=r.session_id) "
+    "AS bound_project_revision"
 )
 
 

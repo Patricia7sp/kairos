@@ -128,6 +128,10 @@ def test_overview_reads_only_bound_project_and_revalidates_grant(
     link = source["items"][0]["href"]
     assert client.get(link, follow_redirects=False).status_code == 307
     assert client.get("/api/sessions/one/messages").status_code == 200
+    detail = client.get("/api/sessions/one")
+    assert detail.json()["project"] == {"id": first, "revision": REV}
+    assert str(roots[0]) not in detail.text
+    assert detail.json()["cwd"] is None and detail.json()["canonical_cwd"] is None
     assert client.get("/api/sessions/two").status_code == 404
     assert client.get("/api/sessions", params={"q": "conteúdo interno"}).json()["total"] == 2
     assert client.post("/api/sessions/one/shares", json={}).status_code == 404
@@ -261,7 +265,7 @@ def test_revoked_view_still_allows_owner_to_stop_active_runtime(
 def test_scoped_runtime_creation_passes_only_authorized_selectors(
     projects, assistant_broker, monkeypatch
 ):
-    authority, _, (project, _) = projects
+    authority, roots, (project, _) = projects
     expires = int(time.time()) + 120
     grant = authority.grant(OPERATOR, project, REV, expires=expires, action="bind_runtime_project")
     _, runtime = assistant_broker
@@ -281,6 +285,10 @@ def test_scoped_runtime_creation_passes_only_authorized_selectors(
     accepted = client.post("/api/runtime/sessions", headers=headers, json=payload)
     assert accepted.status_code == 200 and accepted.json()["sandbox"] == "read_only"
     assert grant not in accepted.text
+    created = accepted.json()
+    assert created["project"] == {"id": project, "revision": REV}
+    assert created["cwd"] is None and created["canonical_cwd"] is None
+    assert str(roots[0]) not in accepted.text
     authority.revoke(grant)
     assert client.post("/api/runtime/sessions", headers=headers, json=payload).status_code == 404
     assert runtime.creates == 1
