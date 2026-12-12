@@ -83,6 +83,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | ENV-4 | O bootstrap documentado (`uv pip install -e ".[dev]"`) ignora o `uv.lock`; 4 de 5 worktrees ficaram com pytest 9.2.0 | Orquestrador | PR #155 (`f106bfd`): bootstrap passa a ser `uv sync --python 3.11 --extra dev`; venvs das worktrees sincronizadas | — | venvs locais com as versões do lock |
 | FD-1 | A publicação de skills retém um descritor por operação até o fim da sessão (`publication_files.py:169-185`), e `open_directory` abre um por componente do caminho. O teste de orçamento (160) passa com `TMPDIR` de 3 componentes e falha com 13. Produção não é afetada hoje (`/opt/data`, limite de 524.288) | Opus | aguarda | merge da frente do Codex (`kairos_filesystem/descriptors.py` é dela) | teste de orçamento passa com o caminho profundo; uso de descritores limitado pelo lote |
 | FLAKY-1 | `RealImageTests::test_comando_implementado_roda_com_efeito_real_no_container` falhou uma vez no CI do #160 (run 48947349707): durante a inicialização do container, o `kairos backup` recusou com `backup_publication_refused` (fail-closed). O rerun passou; localmente, 10 de 10 aprovadas. Causa não identificada: a mensagem pública não diz qual atestação falhou | Luna | aguarda | — | registrar no diário operacional o motivo sanitizado da recusa (qual artefato e qual verificação), para a próxima ocorrência ser diagnosticável |
+| SONAR-TAINT | Gate da `main` vermelho por 4 alertas de taint do #145 | Terra (`openai/gpt-6.1-terra`) | em revisão (Fable); `fix/sonar-taint-worker-admin` (`8ac6912`) | — | gate da `main` `OK` depois do merge e da marcação dos falsos positivos pela operadora |
 | SEC-1 | Callback de aprovação do Telegram ignorava allowlist e canal desabilitado (alta) | Orquestrador | PR #153 em rascunho | — | 3 testes RED→GREEN; 78 testes de Telegram e inbound |
 | SEC-2 | A aprovação no Telegram fica vinculada ao chat, não ao usuário que pediu | — | bloqueado | decisão de produto | — |
 | REV | Revisão independente de E1.3, E1.6, QA-1 e UI-1 | Fable | QA-1/UI-1 aprovadas com ressalvas; E1.3/E1.6 aguardam | entregas | parecer sem achados bloqueantes |
@@ -94,22 +95,24 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 
 "Verde" significa todos os jobs aprovados **e** o Quality Gate do Sonar `OK`, conferido pela API (`qualitygates/project_status`). Contar jobs sem ler a lista inteira já produziu um registro errado aqui (D-ORQ.6).
 
-Estado conferido às 07:30 UTC de 12/12:
+Estado em 12/12, ~13:40 UTC:
 
-| PR | Conteúdo | Jobs | Quality Gate |
-| --- | --- | --- | --- |
-| #151 | Harness Playwright e correções de UI | verdes | ERROR `new_coverage` 0%: análise anterior à cobertura JS; reavaliar depois do #158 |
-| #152 | `pythonpath` do pytest | verdes | OK |
-| #153 | Allowlist no callback do Telegram (segurança alta) | verdes | OK |
-| #154 | Harness de avaliação V0 | verdes | OK (segredo sintético derivado de semente) |
-| #155 | Codex fixado nos testes + bootstrap pelo lock | em execução (commit `f106bfd`) | OK |
-| #156 | E1.3 perfis de runtime e dependências | verdes | OK |
-| #157 | E1.6 eventos de segurança (inclui #153) | verdes | OK |
-| #158 | Cobertura JS da SPA no Sonar | verdes | OK; o log do scanner mostra `Analysing [.../lcov.info]` sem caminhos não resolvidos |
-| #159 | Isolamento do `app.state` nos testes | verdes (rodar de novo para o commit do `AGENTS.md`) | OK; Fable aprovou a fixture `app_state_patcher` |
-| #160 | Testes das views da SPA (empilhado sobre o #158) | em execução | — |
+| PR | Conteúdo | Estado |
+| --- | --- | --- |
+| #153, #152, #159, #155 | Lote 1 | **na `main`** (`9a9341d`); CI e deploy verdes; `/api/health` ok |
+| #158, #154, #156 | Lote 2a | **na `main`** (`4debdfd`); CI da `main` em execução |
+| #157 | E1.6 (inclui o #153) | conflito em `inbound.py` resolvido no merge `ab7f4f0` (mantida a checagem do #153 mais a emissão); 255 testes; aguarda o CI do novo SHA |
+| #160 | Testes das views da SPA | base trocada para a `main` e atualizada (`204a1b9`); aguarda CI |
+| #151 | Harness Playwright e UI | atualizado com a `main` (`f9bea53`) para uma análise nova com cobertura JS; aguarda CI e gate |
 
-Ordem sugerida: #153 → #152 → #155 → #159 → #158 → #160 → #151 (reavaliar o gate) → #154 → #156 → #157 (rebase depois do #153).
+**Quality Gate da `main`:** `ERROR` por `new_security_rating` = 3 desde `a41a166`
+(9/12), **antes** desta orquestração (estava `OK` em `c81da3c`, 30/11). Causa:
+alertas de taint do PR #145 em `worker_admin.py`/`worker_stream.py`. Triagem
+(Terra, `8ac6912`): 3 falsos positivos e 1 defesa em profundidade corrigida. Em
+revisão (Fable). Marcar os falsos positivos como seguros exige a UI do Sonar
+(operadora).
+
+Próximos: #157 → #160 → #151 (depois do CI e do gate), em seguida a frente E2/E4.1/E1.5 e o Telegram por usuário.
 
 ## Bloqueios que dependem da usuária
 
@@ -274,6 +277,11 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 `fix/cobertura-local-limpa`, `recovery/autoria-skills-20261010`).
 
 ## Histórico de decisões da orquestração
+
+- **D-ORQ.8 (12/12):** a operação passou a 4 subagentes simultâneos mais o
+  orquestrador (5 no total), acima do teto de 4 da preferência permanente
+  `multiagent-orchestrator`, que conta o orquestrador. Motivo: pedido explícito e
+  mais recente da usuária para não deixar agentes ociosos com tarefa executável.
 
 - **D-ORQ.7 (12/12):** os testes locais rodaram com versões fora do lock
   (pytest 9.2.0) porque o bootstrap documentado usa `uv pip install`. Parte
