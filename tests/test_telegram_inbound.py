@@ -385,6 +385,55 @@ class InboundTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(fake.decisions, [("ap1", f"telegram:{CHAT}", "deny")])
 
+    async def test_callback_de_remetente_fora_da_allowlist_nao_decide(self):
+        # Em grupo, qualquer membro vê o teclado inline do pedido feito por um
+        # usuário autorizado; o botão não pode servir de atalho à allowlist.
+        log: list[tuple[str, str, dict]] = []
+        chan = TelegramChannel(
+            FAKE_ACCOUNT, client=httpx.AsyncClient(transport=httpx.MockTransport(make_handler(log)))
+        )
+        inbound, fake = self._make(channel=chan)
+        await inbound._dispatch(
+            TelegramUpdate(
+                update_id=19,
+                callback_data="ka:ap1:allow",
+                callback_query_id="cq4",
+                callback_chat_id=CHAT,
+                user_id=STRANGER,
+            )
+        )
+        self.assertEqual(fake.decisions, [])
+        respostas = [p for _, path, p in log if path.endswith("/answerCallbackQuery")]
+        self.assertEqual(len(respostas), 1)
+        self.assertEqual(respostas[0]["callback_query_id"], "cq4")
+        self.assertNotIn("Aprovado", respostas[0].get("text", ""))
+
+    async def test_callback_sem_remetente_nao_decide(self):
+        inbound, fake = self._make()
+        await inbound._dispatch(
+            TelegramUpdate(
+                update_id=20,
+                callback_data="ka:ap1:allow",
+                callback_query_id="cq5",
+                callback_chat_id=CHAT,
+                user_id=None,
+            )
+        )
+        self.assertEqual(fake.decisions, [])
+
+    async def test_callback_com_canal_desabilitado_nao_decide(self):
+        inbound, fake = self._make(enabled=False)
+        await inbound._dispatch(
+            TelegramUpdate(
+                update_id=21,
+                callback_data="ka:ap1:allow",
+                callback_query_id="cq6",
+                callback_chat_id=CHAT,
+                user_id=AUTH_USER,
+            )
+        )
+        self.assertEqual(fake.decisions, [])
+
     async def test_callback_desconhecida_ignorada(self):
         inbound, fake = self._make()
         await inbound._dispatch(
