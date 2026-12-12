@@ -26,6 +26,7 @@ achado assim que nenhum achado aberto ficar sem identificação.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -41,10 +42,13 @@ __all__ = [
     "AuditFailure",
     "AuditSummary",
     "activate_security_audit_job",
+    "audit_security_context",
     "collect_audit",
     "configured_audit_backend",
     "create_security_audit_job",
     "default_security_state",
+    "emit_audit_events",
+    "emit_monitor_change",
     "evaluate_audit_change",
     "latest_due",
     "occurrence_key",
@@ -53,6 +57,8 @@ __all__ = [
     "validate_security_monitor",
     "validate_security_state",
 ]
+
+logger = logging.getLogger(__name__)
 
 MONITOR_TYPE = "security_audit"
 _PROFILE = "snapshot_static"
@@ -867,7 +873,59 @@ def activate_security_audit_job(store, authority, job_id: str, *, grant: str) ->
     if monitor.get("type") != MONITOR_TYPE:
         raise KeyError("agendamento sem monitor de auditoria")
     _require_read(authority, monitor["principal"], monitor["project"], monitor["revision"], grant)
-    return store.set_paused(job_id, False, authorized=True)
+    job = store.set_paused(job_id, False, authorized=True)
+    emit_monitor_change(store.home, job, "activated")
+    return job
+
+
+# -- eventos E1.6 --------------------------------------------------------------
+
+
+def audit_security_context(home, job: dict, *, policy_version: int | None = None):
+    """Correlação do job no diário de segurança, ou ``None`` se inválida."""
+    from pathlib import Path
+
+    from kairos_security.events import SecurityContext, config_revision
+
+    try:
+        return SecurityContext(
+            home=Path(home),
+            session_id="cron-monitor-" + job["id"],
+            project_id=job["monitor"]["project"],
+            policy_revision=(
+                f"audit-policy-{policy_version}" if policy_version is not None else "unknown"
+            ),
+            config_revision=config_revision(Path(home)),
+            task_id="cron-" + job["id"],
+        )
+    except ValueError:
+        logger.warning("evento de auditoria sem correlação válida para o job %s", job["id"])
+        return None
+
+
+def emit_audit_events(home, job: dict, events, *, policy_version: int | None = None) -> None:
+    """Grava ``(código, resultado, motivo, contagem)`` correlacionados ao job."""
+    from kairos_security.events import emit_security_event
+
+    context = audit_security_context(home, job, policy_version=policy_version)
+    if context is None:
+        return
+    for code, result, reason, count in events:
+        outcome = emit_security_event(
+            code,
+            result=result,
+            reason=reason,
+            target_ref="cron_job:" + job["id"],
+            context=context,
+            count=count,
+        )
+        if not outcome.ok:
+            logger.warning("evento de auditoria não gravado: %s", outcome.status)
+
+
+def emit_monitor_change(home, job: dict, reason: str) -> None:
+    """Ativação, pausa ou remoção: a vigilância nunca liga ou desliga sem rastro."""
+    emit_audit_events(home, job, [("audit.monitor_changed", "changed", reason, 1)])
 
 
 # -- bloco do prompt -----------------------------------------------------------

@@ -262,6 +262,16 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             frozenset({"new_finding", "aggravated_finding", "recurring_finding"}),
             _BOTH,
         ),
+        # Emissor: ativação, pausa e remoção do monitor de auditoria do cron.
+        "audit.monitor_changed": EventSpec(
+            "security",
+            "audit_monitor",
+            "task",
+            "not_applicable",
+            frozenset({"changed"}),
+            frozenset({"activated", "paused", "removed"}),
+            _BOTH,
+        ),
         # Emissores pendentes: mudança de política/credencial/skill.
         "policy.changed": EventSpec(
             "security",

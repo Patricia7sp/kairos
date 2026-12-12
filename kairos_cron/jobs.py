@@ -67,6 +67,20 @@ def _repeat_limit(kind: str, times: int | None) -> int | None:
     return times
 
 
+def _refuse_audit_monitor_change(job: dict) -> None:
+    """Monitor de auditoria não é trocado nem removido pela via genérica.
+
+    Desligar a vigilância é pausar ou remover o job, que registram o evento
+    ``audit.monitor_changed``; trocar o monitor apagaria o estado sem rastro.
+    """
+    if monitor_type(job) == "security_audit":
+        from kairos_cron.security_monitor import AuditActivationRequired
+
+        raise AuditActivationRequired(
+            "monitor de auditoria não pode ser trocado nem removido: pause ou remova o job"
+        )
+
+
 class JobStore:
     def __init__(self, home: Path):
         self.home = Path(home)
@@ -219,6 +233,7 @@ class JobStore:
         with credential_file_lock(self.path):
             document = self._read()
             job = self._find(document, job_id)
+            _refuse_audit_monitor_change(job)
             if job["schedule"]["kind"] == "once":
                 raise ValueError("monitor exige agendamento recorrente")
             job["monitor"] = monitor
@@ -234,6 +249,7 @@ class JobStore:
         with credential_file_lock(self.path):
             document = self._read()
             job = self._find(document, job_id)
+            _refuse_audit_monitor_change(job)
             if job["schedule"]["kind"] == "once":
                 raise ValueError("monitor exige agendamento recorrente")
             job["monitor"] = monitor
@@ -247,6 +263,7 @@ class JobStore:
             job = self._find(document, job_id)
             if "monitor" not in job:
                 raise KeyError("agendamento não monitorado")
+            _refuse_audit_monitor_change(job)
             job.pop("monitor", None)
             job["monitor_state"] = None
             self._write(document)
@@ -273,9 +290,14 @@ class JobStore:
                 )
             with closing(self._db()) as db:
                 self._reconcile_repeat(job, db)
+            was_active = not job["paused"]
             job.update(paused=paused, enabled=not paused)
             self._write(document)
-            return job
+        if paused and was_active and monitor_type(job) == "security_audit":
+            from kairos_cron.security_monitor import emit_monitor_change
+
+            emit_monitor_change(self.home, job, "paused")
+        return job
 
     def remove(self, job_id: str) -> None:
         with credential_file_lock(self.path):
@@ -283,6 +305,10 @@ class JobStore:
             job = self._find(document, job_id)
             document["jobs"].remove(job)
             self._write(document)
+        if monitor_type(job) == "security_audit":
+            from kairos_cron.security_monitor import emit_monitor_change
+
+            emit_monitor_change(self.home, job, "removed")
         # Best effort: um bloco órfão após remover o job não pode bloquear a
         # remoção. Só abre o banco canônico se já existir, para não criar
         # `state.db` num volume virgem só por causa de uma remoção.

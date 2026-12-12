@@ -374,9 +374,10 @@ def test_achado_novo_alerta_e_chama_llm_uma_vez(audit, monkeypatch):
     assert [e["status"] for e in store.history(job["id"])] == ["completed"]
     events = load_security_events(audit.home).events
     assert [(e["code"], e["reason"], e["result"]) for e in events] == [
-        ("audit.findings_changed", "new_finding", "changed")
+        ("audit.monitor_changed", "activated", "changed"),
+        ("audit.findings_changed", "new_finding", "changed"),
     ]
-    assert events[0]["project_id"] == audit.selectors["project"]
+    assert {e["project_id"] for e in events} == {audit.selectors["project"]}
 
 
 def test_crash_alerta_evento_e_nao_resolve(audit, monkeypatch):
@@ -409,6 +410,7 @@ def test_crash_alerta_evento_e_nao_resolve(audit, monkeypatch):
     assert status["summary"]["failure"] == "audit_execution_failed"
     events = load_security_events(audit.home).events
     assert [(e["code"], e["reason"]) for e in events] == [
+        ("audit.monitor_changed", "activated"),
         ("audit.findings_changed", "new_finding"),
         ("audit.collection_failed", "detector_failed"),
     ]

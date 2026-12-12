@@ -437,34 +437,10 @@ class Scheduler:
         ):
             if counter:
                 events.append(("audit.findings_changed", "changed", reason, sum(counter.values())))
-        if not events:
-            return
-        from kairos_security.events import SecurityContext, config_revision, emit_security_event
+        if events:
+            from kairos_cron.security_monitor import emit_audit_events
 
-        policy = change.summary.policy_version
-        try:
-            context = SecurityContext(
-                home=self.home,
-                session_id="cron-monitor-" + job["id"],
-                project_id=job["monitor"]["project"],
-                policy_revision=f"audit-policy-{policy}" if policy is not None else "unknown",
-                config_revision=config_revision(self.home),
-                task_id="cron-" + job["id"],
-            )
-        except ValueError:
-            logger.warning("evento de auditoria sem correlação válida para o job %s", job["id"])
-            return
-        for code, result, reason, count in events:
-            outcome = emit_security_event(
-                code,
-                result=result,
-                reason=reason,
-                target_ref="cron_job:" + job["id"],
-                context=context,
-                count=count,
-            )
-            if not outcome.ok:
-                logger.warning("evento de auditoria não gravado: %s", outcome.status)
+            emit_audit_events(self.home, job, events, policy_version=change.summary.policy_version)
 
     async def run(self, *, interval: float = 60) -> None:
         while True:

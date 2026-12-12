@@ -3,6 +3,7 @@ leitura de resultados antigos, ordinal estável e mutações sobreviventes."""
 
 import pytest
 import test_cron_security_monitor as base
+from fastapi.testclient import TestClient
 from test_audit_service import PRINCIPAL
 from test_cron_security_hardening import SECURITY_MONITOR, _result
 from test_cron_security_monitor import (
@@ -27,6 +28,7 @@ from kairos_security.audit_worker import finding_refs
 from kairos_security.events import load_security_events
 from kairos_security.models import Severity
 from kairos_security.service import AuditRunFailed
+from kairos_web.server import SESSION_TOKEN, TOKEN_HEADER, app
 
 #: Fixture da suíte do monitor (exportação, autoridade e serviço reais).
 audit = base.audit
@@ -40,6 +42,41 @@ def activated(audit):
 
 def codes(audit):
     return [(e["code"], e["reason"]) for e in load_security_events(audit.home).events]
+
+
+# -- 2. monitor de auditoria não é trocado nem removido pela via genérica ---
+
+
+def test_api_nao_troca_nem_remove_monitor_de_auditoria(audit, app_state_patcher):
+    store, job = activated(audit)
+    app_state_patcher.set(app.state, "kairos_home", audit.home)
+    client = TestClient(app, headers={TOKEN_HEADER: SESSION_TOKEN})
+    url = f"/api/cron/jobs/{job['id']}/monitor"
+    assert client.put(url, json={"type": "script", "script": "/bin/true"}).status_code == 422
+    assert client.put(url, json={"type": "calendar"}).status_code == 422
+    assert client.delete(url).status_code == 422
+    assert store.get(job["id"])["monitor"]["type"] == "security_audit"
+    assert not store.get(job["id"])["paused"]
+
+
+def test_jobstore_nao_troca_nem_remove_monitor_de_auditoria(audit):
+    store, job = activated(audit)
+    for change in (
+        lambda: store.set_monitor(job["id"], "/bin/true"),
+        lambda: store.set_calendar_monitor(job["id"]),
+        lambda: store.clear_monitor(job["id"]),
+    ):
+        with pytest.raises(AuditActivationRequired):
+            change()
+    assert store.get(job["id"])["monitor"]["type"] == "security_audit"
+
+
+def test_ativar_pausar_e_remover_registram_evento(audit):
+    store, job = activated(audit)
+    store.set_paused(job["id"], True)
+    store.remove(job["id"])
+    reasons = [r for code, r in codes(audit) if code == "audit.monitor_changed"]
+    assert reasons == ["activated", "paused", "removed"]
 
 
 # -- 4. leitura de resultados antigos pelo monitor ---------------------------
