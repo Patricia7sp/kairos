@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import signal
 import subprocess
 import sys
@@ -54,6 +55,7 @@ _RESULT_KEYS = {
     "coverage_complete",
     "checks",
     "counts",
+    "findings",
 }
 
 
@@ -131,7 +133,36 @@ def _validate_result(result) -> dict:
         or not all(_is_count(v) for v in counts.values())
     ):
         raise _invalid()
+    _validate_findings(result["findings"], counts)
     return result
+
+
+def _validate_findings(findings, counts) -> None:
+    """``None`` (não identificáveis/acima do teto) ou a lista ordenada e única."""
+    if findings is None:
+        return
+    if type(findings) is not list or len(findings) > worker.MAX_FINDING_REFS:
+        raise _invalid()
+    refs = []
+    per_severity = dict.fromkeys(counts, 0)
+    for item in findings:
+        if type(item) is not dict or set(item) != {"ref", "severity", "check", "rule"}:
+            raise _invalid()
+        if type(item["ref"]) is not str or not re.fullmatch(r"[a-f0-9]{32}", item["ref"]):
+            raise _invalid()
+        if type(item["severity"]) is not str or item["severity"] not in per_severity:
+            raise _invalid()
+        if type(item["check"]) is not str or item["check"] not in scanner.DETECTOR_VERSIONS:
+            raise _invalid()
+        rule = item["rule"]
+        if rule is not None and (
+            type(rule) is not str or not re.fullmatch(worker.FINDING_RULE, rule)
+        ):
+            raise _invalid()
+        refs.append(item["ref"])
+        per_severity[item["severity"]] += 1
+    if refs != sorted(set(refs)) or any(per_severity[s] > counts[s] for s in per_severity):
+        raise _invalid()
 
 
 def _interpret(returncode: int, stdout: bytes) -> tuple[str, str, dict]:
