@@ -4,23 +4,32 @@ Cada teste trava um comportamento que a revisão independente mostrou que
 podia mudar sem quebrar a suíte anterior.
 """
 
+import hashlib
+import time
+
 import pytest
 import test_cron_security_monitor as base
 from fastapi.testclient import TestClient
 from test_audit_service import PRINCIPAL
 from test_cron_security_monitor import (
     CHECKS,
+    create_job,
+    finding,
+    report,
     run_with,
 )
 
 from kairos_cron.jobs import JobStore
 from kairos_cron.security_monitor import (
     AuditActivationRequired,
+    activate_security_audit_job,
     evaluate_audit_change,
 )
 from kairos_security import audit_process
 from kairos_security import snapshot as scanner
+from kairos_security.audit_worker import MAX_FINDING_REFS, finding_refs
 from kairos_security.models import Severity
+from kairos_tools.authorization import AuthorityDenied
 from kairos_web.server import SESSION_TOKEN, TOKEN_HEADER, app
 
 #: Fixture da suíte do monitor, reaproveitada (exportação, autoridade e serviço reais).
@@ -112,6 +121,116 @@ def test_api_put_monitor_nao_troca_o_tipo_para_auditoria(tmp_path, app_state_pat
     for body in ({"type": "security_audit"}, {"type": "security_audit", "script": "/bin/true"}):
         assert client.put(url, json=body).status_code == 422
     assert "monitor" not in store.get(job["id"]) or store.get(job["id"])["monitor"] is None
+
+
+# -- 2. mutações em pontos críticos ----------------------------------------
+
+
+def test_ativacao_revalida_o_grant(audit):
+    store, job = create_job(audit)
+    other = audit.authority.grant(
+        "outro",
+        audit.selectors["project"],
+        audit.selectors["revision"],
+        expires=int(time.time()) + 120,
+    )
+    with pytest.raises(AuthorityDenied):
+        activate_security_audit_job(store, audit.authority, job["id"], grant=other)
+    audit.authority.revoke(audit.selectors["grant"])
+    with pytest.raises(AuthorityDenied):
+        activate_security_audit_job(
+            store, audit.authority, job["id"], grant=audit.selectors["grant"]
+        )
+    assert store.get(job["id"])["paused"]
+
+
+def _bump_policy(run, version):
+    run.result["policy_version"] = version
+    return run
+
+
+def test_base_de_politica_trocada_alerta_e_nao_resolve():
+    base = evaluate_audit_change(None, run_with([("a", "high")])).summary
+    change = evaluate_audit_change(base, _bump_policy(run_with([]), 3))
+    assert change.alert and "policy_changed" in change.reasons
+    assert change.resolved == {} and change.summary.counts == (("high", 1),)
+
+
+def test_perda_de_cobertura_degrada_a_politica_e_alerta():
+    base = evaluate_audit_change(None, report()).summary
+    assert base.policy_outcome == "pass"
+    change = evaluate_audit_change(base, report(failed=("snapshot_sast",)))
+    assert "policy_degraded" in change.reasons and "coverage_lost" in change.reasons
+
+
+def test_primeira_execucao_parcial_alerta_cobertura_incompleta():
+    change = evaluate_audit_change(None, report(failed=("snapshot_sast",)))
+    assert change.alert and change.reasons == ("coverage_incomplete",)
+
+
+def test_resultado_com_cobertura_incoerente_e_falha():
+    run = run_with([("a", "high")])
+    run.result["coverage_complete"] = False
+    change = evaluate_audit_change(None, run)
+    assert change.failure == "invalid_result" and change.alert
+
+
+def test_ref_escopada_ao_projeto_e_distinta_do_fingerprint():
+    found = report([finding("A", Severity.HIGH)])
+    first = finding_refs(found, "projeto-1")
+    second = finding_refs(found, "projeto-2")
+    assert first[0]["ref"] != second[0]["ref"]
+    raw = found.findings[0].fingerprint
+    assert first[0]["ref"] not in raw
+    assert first[0]["ref"] != hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def test_ref_por_ocorrencia_preserva_cada_severidade():
+    same = [finding("A", Severity.LOW), finding("A", Severity.CRITICAL)]
+    refs = finding_refs(report(same), "projeto")
+    assert sorted(item["severity"] for item in refs) == ["critical", "low"]
+    assert len({item["ref"] for item in refs}) == 2
+
+
+def test_ref_respeita_o_teto_e_o_padrao_da_regra():
+    many = [finding(f"R{i}", Severity.LOW, line=i + 1) for i in range(MAX_FINDING_REFS)]
+    assert len(finding_refs(report(many), "p")) == MAX_FINDING_REFS
+    extra = [*many, finding("EXTRA", Severity.LOW, line=999)]
+    assert finding_refs(report(extra), "p") is None
+    odd = finding_refs(report([finding("regra minúscula", Severity.LOW)]), "p")
+    assert odd[0]["rule"] is None
+    assert finding_refs(report([finding("SEC-SRC-001", Severity.LOW)]), "p")[0]["rule"] == (
+        "SEC-SRC-001"
+    )
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param(_result([_ref(1), _ref(1)]), id="duplicada"),
+        pytest.param(_result([_ref(2), _ref(1)]), id="fora-de-ordem"),
+        pytest.param(
+            _result([_ref(1), _ref(2)], counts={s.value: 0 for s in Severity} | {"low": 1}),
+            id="mais-refs-que-contagem",
+        ),
+        pytest.param(
+            _result([], counts={s.value: 0 for s in Severity} | {"high": 2}),
+            id="menos-refs-que-contagem",
+        ),
+        pytest.param(_result([_ref(i) for i in range(MAX_FINDING_REFS + 1)]), id="acima-do-teto"),
+    ],
+)
+def test_pai_recusa_identificacao_incoerente(result):
+    with pytest.raises(audit_process.AuditProcessFailed, match="invalid_result"):
+        audit_process.validate_audit_result(result)
+
+
+def test_pai_aceita_identificacao_coerente_e_nula():
+    audit_process.validate_audit_result(_result([_ref(1), _ref(2, "high")]))
+    capped = _result([])
+    capped["findings"] = None
+    capped["counts"]["low"] = 3
+    audit_process.validate_audit_result(capped)
 
 
 # -- 4. identificação coerente com as contagens e resultados antigos -------------------------
