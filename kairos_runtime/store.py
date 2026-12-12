@@ -259,8 +259,15 @@ class RuntimeStore:
             lambda repo: repo.settle_undispatched_task(turn_id, clock, cancel=cancel)
         )
 
-    async def expired_undispatched_tasks(self, now: float) -> tuple[str, ...]:
-        return await self._call(lambda repo: repo.expired_undispatched_tasks(now))
+    async def expire_undispatched_task(self, session_id: str, clock: Callable[[], float]) -> bool:
+        def expire(repo):
+            turn_id = repo.expired_undispatched_task(session_id, clock())
+            return (
+                turn_id is not None
+                and repo.settle_undispatched_task(turn_id, clock, cancel=False) is not None
+            )
+
+        return await self._call(expire)
 
     async def _call(self, operation: Callable[[Any], _T]) -> _T:
         def run() -> _T:
