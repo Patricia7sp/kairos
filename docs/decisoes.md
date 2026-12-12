@@ -2714,7 +2714,100 @@ implementadas, sem acrescentar validação de nova criação à exclusão para
 satisfazer a contagem textual. Guards novos de publicações ou de proteção
 local devem ser registrados como decisões novas, não atribuídos à fonte.
 
+## D-SEC.E13 — coletores de runtime e dependências sem cobertura presumida
+
+Referências: plano-mestre da Fase 2, E1.3; spec de evolução v0.2 §8.3.
+
+O plano propõe `Detector.run(snapshot, context) -> CheckResult`. Um detector
+cobre mais de um check obrigatório e produz achados, então `run` devolve
+`DetectorOutput` (checks + achados) e `run_detector` normaliza a saída:
+exceção vira `failed/collection_error` sem mensagem; check omitido, duplicado
+ou inventado vira `failed/invalid_result`. `AuditContext` tem só alvo, revisão
+e origens de egress aprovadas (`https://host[:porta]`, ou `http` em loopback);
+userinfo, caminho e query são recusados.
+
+`runtime_config` usa a mesma `WorkerPolicy.validate` do runtime como veredito
+de conformidade e acrescenta controles itemizados com severidade. Observação
+ausente fica `unavailable`, campo ausente reduz a cobertura, e nome, rótulo ou
+imagem não substituem a inspeção. A observação carrega o alvo inspecionado,
+que precisa coincidir com o alvo do contexto e com o worker declarado. A saída
+crua do `docker container inspect` (lista com um objeto) é desembrulhada.
+Backend observado diferente do declarado, em qualquer sentido, gera
+`SEC-RT-001`. O backend `local` não tem coletor, então o perfil fica
+`unknown`. Os achados não reproduzem valores observados.
+
+`run_detector` invalida todos os checks declarados quando a saída foge do
+contrato: tipo errado, campos que não são tuplas, check omitido, duplicado ou
+inventado.
+
+`dependency_advisories` faz o inventário da cópia autorizada sem instalar e sem
+rede. Só versões travadas por lockfile (`uv.lock`, `package-lock.json`) ou pin
+exato em arquivos de requirements/constraints `.txt` são consultadas.
+
+Regra de escopo do lock: o manifesto é travado pelo lock do próprio diretório
+ou pelo lock da raiz de um workspace explícito que o declare como membro
+(`[tool.uv.workspace] members`/`exclude`, `workspaces` do `package.json`, com
+glob por segmento). Lock de ancestral sem essa declaração não trava o
+subprojeto. Toda dependência declarada precisa aparecer no lock que a trava.
+Em Python, isso vale para `project.dependencies`, `optional-dependencies`,
+`dependency-groups`, `tool.uv.dev-dependencies` e as tabelas
+`tool.poetry.*dependencies`. Em npm, vale para `dependencies`,
+`devDependencies` e `optionalDependencies`; `peerDependencies` exigem lock,
+mas ficam fora da correlação. Os códigos de cobertura são:
+
+- `lock_missing`: manifesto com dependências sem lock que o trave;
+- `lock_divergent`: dependência declarada ausente do lock;
+- `unsupported_manifest`: manifesto conhecido que o perfil não analisa
+  (`setup.py`, `Pipfile`, `poetry.lock`, `yarn.lock`, `go.mod`,
+  `Cargo.toml` e outros) ou `pyproject.toml` com dependências dinâmicas.
+
+`not_applicable` exige que não haja nenhum arquivo dessa lista conhecida.
+Ecossistemas fora dela não são reconhecidos, e isso aparece no escopo do
+relatório. Os nomes de manifesto são comparados sem diferenciar maiúsculas.
+`requirements/*.in`, `[tool.pdm.dev-dependencies]` e `[tool.hatch.envs.*]`
+(`dependencies`/`extra-dependencies`) também são reconhecidos. Em
+`workspaces` do npm, um padrão com `!` exclui o diretório.
+
+`setup.py` só conta como manifesto com evidência, e o arquivo nunca é
+executado. Quando um `pyproject.toml` irmão traz `[project]` com dependências
+estáticas, o `setup.py` é shim e não conta. Fora isso, conta se houver
+`setup.cfg` ou `pyproject.toml` irmão, ou se o texto importar `setuptools` ou
+`distutils`. Assim, scripts homônimos (o comando `kairos setup`, o OAuth do
+Google Workspace) não derrubam a auditoria para `unknown`. O risco residual é
+um `setup.py` de pacote sem nenhuma dessas evidências.
+
+Versões PyPI são comparadas na forma canônica PEP 440, com implementação
+própria e sem dependência nova. Uma versão com rótulo local
+(`2.1.0+cpu`) consulta também a versão pública (`2.1.0`). Advisory que cita
+o rótulo local exato continua exato. Alias npm consulta o pacote real
+indicado pelo campo `name` do lock.
+
+A consulta passa por `AdvisorySource`, cujo `egress` é obrigatório: `None`
+para fonte local ou uma origem aprovada no contexto. Sem fonte, sem `egress`
+ou com egress fora do contexto, o resultado é `not_configured`, e a fonte não
+é chamada. Fonte fora do ar dá `source_unavailable`. Resposta fora do
+contrato, pacote não consultado ou proveniência de outra fonte dão
+`invalid_result`. Advisory repetido fica com a maior severidade.
+
+O relatório sempre registra a proveniência da base consultada (id, versão,
+data de geração e digest), mesmo sem achados. A base local
+`kairos-advisories/1` exige `generated_at` e `database_version`, valida cada
+entrada mesmo com `versions: []`, compara versões exatas e não interpreta
+faixas. `generated_at` precisa ser uma data real e não futura; caso
+contrário, o resultado é `invalid_result`. A idade máxima aceitável da base
+fica para a decisão da operadora junto com a escolha da fonte.
+
+Nenhum dos dois perfis está ligado à CLI, à Web ou ao cron. Eles só aparecem
+quando um chamador fornece a observação ou o snapshot.
+
 ## Ainda em aberto
+
+### Fonte de advisories de dependências
+
+A escolha de um serviço externo (ex.: OSV), com origem, versão, licença,
+semântica de faixas e egress, é decisão pendente da operadora. Até lá,
+`dependency_advisories` só fica completo com uma base local aprovada. Sem ela,
+o resultado é `unknown`.
 
 ### `messages.id` continua não sendo estável
 

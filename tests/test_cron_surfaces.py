@@ -12,9 +12,9 @@ from kairos_web.server import SESSION_TOKEN, TOKEN_HEADER, app
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def home(tmp_path, monkeypatch, app_state_patcher):
     monkeypatch.setenv("KAIROS_HOME", str(tmp_path))
-    monkeypatch.setattr(app.state, "kairos_home", tmp_path, raising=False)
+    app_state_patcher.set(app.state, "kairos_home", tmp_path)
     return tmp_path
 
 
@@ -319,8 +319,8 @@ def test_cli_rejects_malformed_delivery_target(home, capsys):
     assert JobStore(home).list() == []
 
 
-def test_api_rejects_delivery_platform_not_among_registered_adapters(home, monkeypatch):
-    monkeypatch.setattr(app.state, "delivery_adapters", {"wpp", "telegram"}, raising=False)
+def test_api_rejects_delivery_platform_not_among_registered_adapters(home, app_state_patcher):
+    app_state_patcher.set(app.state, "delivery_adapters", {"wpp", "telegram"})
     client = TestClient(app, headers={TOKEN_HEADER: SESSION_TOKEN})
     result = client.post(
         "/api/cron/jobs",
@@ -336,7 +336,7 @@ def test_api_rejects_delivery_platform_not_among_registered_adapters(home, monke
     assert JobStore(home).list() == []
 
 
-def test_delivery_targets_derive_from_registered_adapters(home):
+def test_delivery_targets_derive_from_registered_adapters(home, app_state_patcher):
     client = TestClient(app, headers={TOKEN_HEADER: SESSION_TOKEN})
     assert TestClient(app).get("/api/cron/delivery-targets").status_code == 401
 
@@ -344,11 +344,8 @@ def test_delivery_targets_derive_from_registered_adapters(home):
     assert sem_adapter.status_code == 200
     assert sem_adapter.json() == {"targets": [{"id": "local", "name": "Local (só grava)"}]}
 
-    app.state.delivery_adapters = {"wpp", "telegram", "slack_pub"}
-    try:
-        with_adapter = client.get("/api/cron/delivery-targets")
-    finally:
-        del app.state.delivery_adapters
+    app_state_patcher.set(app.state, "delivery_adapters", {"wpp", "telegram", "slack_pub"})
+    with_adapter = client.get("/api/cron/delivery-targets")
     assert with_adapter.status_code == 200
     ids = [t["id"] for t in with_adapter.json()["targets"]]
     assert ids == ["local", "slack_pub", "telegram", "wpp"]
@@ -522,8 +519,8 @@ def test_api_blueprint_job_enforces_lifecycle_guard(home):
     assert JobStore(home).list() == []
 
 
-def test_api_blueprint_delivery_still_validated(home, monkeypatch):
-    monkeypatch.setattr(app.state, "delivery_adapters", {"wpp"}, raising=False)
+def test_api_blueprint_delivery_still_validated(home, app_state_patcher):
+    app_state_patcher.set(app.state, "delivery_adapters", {"wpp"})
     client = TestClient(app, headers={TOKEN_HEADER: SESSION_TOKEN})
     result = client.post(
         "/api/cron/blueprints/custom-reminder/jobs",

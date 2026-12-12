@@ -65,7 +65,7 @@ class FakeRuntimeClient:
 
 
 @pytest.fixture
-def runtime_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def runtime_api(tmp_path: Path, app_state_patcher):
     state = server.app.state
     fake = FakeRuntimeClient()
     project = tmp_path / "project"
@@ -74,8 +74,8 @@ def runtime_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     initialize_schema(db)
     SessionRepository(db).create("model-1", "test")
     db.close()
-    monkeypatch.setattr(state, "kairos_home", tmp_path, raising=False)
-    monkeypatch.setattr(state, "runtime_client", fake, raising=False)
+    app_state_patcher.set(state, "kairos_home", tmp_path)
+    app_state_patcher.set(state, "runtime_client", fake)
     with TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN}) as client:
         yield client, fake, project
 
@@ -203,7 +203,7 @@ def test_runtime_rest_maps_identity_missing_policy_and_unavailable(runtime_api, 
 
 
 def test_existing_session_reads_join_runtime_metadata_without_changing_model_rows(
-    tmp_path, monkeypatch
+    tmp_path, app_state_patcher
 ):
     state = server.app.state
     db = connect(tmp_path / "state.db")
@@ -221,7 +221,7 @@ def test_existing_session_reads_join_runtime_metadata_without_changing_model_row
             (str(project), str(project.resolve()), project.stat().st_dev, project.stat().st_ino),
         )
     db.close()
-    monkeypatch.setattr(state, "kairos_home", tmp_path, raising=False)
+    app_state_patcher.set(state, "kairos_home", tmp_path)
     with TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN}) as client:
         rows = {row["id"]: row for row in client.get("/api/sessions").json()["sessions"]}
         detail = client.get("/api/sessions/runtime").json()

@@ -16,10 +16,10 @@ from kairos_web import server
 
 
 def test_real_turn_accounting_is_identical_after_reopen_via_api_and_cli(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, app_state_patcher, capsys
 ):
     monkeypatch.setenv("KAIROS_HOME", str(tmp_path))
-    monkeypatch.setattr(server.app.state, "kairos_home", tmp_path, raising=False)
+    app_state_patcher.set(server.app.state, "kairos_home", tmp_path)
 
     async def turn():
         db = connect(tmp_path / "state.db")
@@ -54,10 +54,10 @@ def test_real_turn_accounting_is_identical_after_reopen_via_api_and_cli(
 
 
 def test_requested_days_does_not_claim_a_window_and_missing_source_is_read_only(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, app_state_patcher, capsys
 ):
     monkeypatch.setenv("KAIROS_HOME", str(tmp_path))
-    monkeypatch.setattr(server.app.state, "kairos_home", tmp_path, raising=False)
+    app_state_patcher.set(server.app.state, "kairos_home", tmp_path)
     client = TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN})
     result = client.get("/api/analytics/usage?days=7").json()
     assert result["availability"] == "unavailable"
@@ -72,10 +72,10 @@ def test_requested_days_does_not_claim_a_window_and_missing_source_is_read_only(
 
 @pytest.mark.parametrize("invalid", [float("inf"), "private-invalid-cost"])
 def test_invalid_cost_is_unavailable_with_valid_json_across_both_surfaces(
-    tmp_path, monkeypatch, capsys, invalid
+    tmp_path, monkeypatch, app_state_patcher, capsys, invalid
 ):
     monkeypatch.setenv("KAIROS_HOME", str(tmp_path))
-    monkeypatch.setattr(server.app.state, "kairos_home", tmp_path, raising=False)
+    app_state_patcher.set(server.app.state, "kairos_home", tmp_path)
     db = connect(tmp_path / "state.db")
     try:
         initialize_schema(db)
