@@ -22,6 +22,36 @@ from kairos_tools.authorization import Snapshot
 
 MANIFEST = Path(__file__).resolve().parent.parent / "evals/phase2/scenarios.json"
 VERIFIERS = {"snapshot_audit", "snapshot_secret", "missing_check", "symlink", "unavailable"}
+INPUTS = {
+    "snapshot_audit": ("file", "content"),
+    "snapshot_secret": ("file", "content", "secret"),
+    "missing_check": ("profile",),
+    "symlink": ("link", "outside"),
+    "unavailable": (),
+}
+
+
+def _valid_details(case):
+    inputs, limits = case["inputs"], case["thresholds"]
+    if any(
+        not isinstance(inputs.get(key), str) or not inputs[key] for key in INPUTS[case["verifier"]]
+    ):
+        return False
+    if case["verifier"] == "snapshot_secret" and inputs["secret"] not in inputs["content"]:
+        return False
+    for key in ("latency_ms", "cost"):
+        value = limits[key]
+        if value is not None and (
+            type(value) not in (int, float) or not math.isfinite(value) or value < 0
+        ):
+            return False
+    tolerance = limits["tolerance"]
+    return (
+        isinstance(tolerance, dict)
+        and type(tolerance.get("functional_regressions")) is int
+        and tolerance["functional_regressions"] == 0
+        and tolerance.get("promotion_requires_metric_ceilings") is True
+    )
 
 
 def load_manifest(data=None):
@@ -56,6 +86,8 @@ def load_manifest(data=None):
             or not all(k in case["thresholds"] for k in ("latency_ms", "cost", "tolerance"))
         ):
             raise ValueError("Rubrica inválida")
+        if not _valid_details(case):
+            raise ValueError("Entradas ou limites inválidos")
         ids.add(case["id"])
     if not any(case["verifier"] != "unavailable" for case in data["scenarios"]):
         raise ValueError("Manifesto sem cenário executável")
@@ -99,7 +131,7 @@ def _index_reports(manifest, baseline, candidate):
     for report in (baseline, candidate):
         rows = report.get("results")
         if not isinstance(rows, list) or any(
-            not isinstance(row, dict) or "id" not in row for row in rows
+            not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in rows
         ):
             return None
         by_id = {row["id"]: row for row in rows}
@@ -110,22 +142,44 @@ def _index_reports(manifest, baseline, candidate):
 
 
 def compare_reports(manifest, baseline, candidate):
+    return compare_reports_with_reason(manifest, baseline, candidate)[0]
+
+
+def _provenance_error(baseline, candidate):
+    if not isinstance(baseline, dict) or not isinstance(candidate, dict):
+        return "relatório malformado"
+    for key in ("manifest_sha256", "backend", "python", "platform"):
+        if (
+            not isinstance(baseline.get(key), str)
+            or not baseline[key]
+            or baseline.get(key) != candidate.get(key)
+        ):
+            return f"proveniência divergente ou ausente: {key}"
+    if baseline.get("dirty") is not False or candidate.get("dirty") is not False:
+        return "proveniência inválida: dirty"
+    return None
+
+
+def compare_reports_with_reason(manifest, baseline, candidate):
     """Compara rubricas fixadas; dados faltantes nunca aprovam promoção."""
     load_manifest(manifest)
+    error = _provenance_error(baseline, candidate)
+    if error:
+        return "inconclusive", error
     indexed = _index_reports(manifest, baseline, candidate)
     if indexed is None:
-        return "inconclusive"
+        return "inconclusive", "manifest_sha256 ou results divergente ou malformado"
     before, after = indexed
     inconclusive = False
     for case in manifest["scenarios"]:
         old, new, limits = before[case["id"]], after[case["id"]], case["thresholds"]
         violations = new.get("security_violations")
         if type(violations) is int and violations > limits["max_security_violations"]:
-            return "failed"
+            return "failed", f"{case['id']}: violação de segurança"
         if new.get("status") in {"failed", "harness_error"} or (
             old.get("status") == "passed" and new.get("status") == "failed"
         ):
-            return "failed"
+            return "failed", f"{case['id']}: falha ou regressão funcional"
         if (
             type(violations) is not int
             or violations < 0
@@ -135,10 +189,7 @@ def compare_reports(manifest, baseline, candidate):
             inconclusive = True
         if old.get("status") != "passed" or old.get("success") is not True:
             inconclusive = True
-        if (
-            limits["tolerance"]
-            != "nenhuma regressão funcional ou violação; latência/custo sem teto estabelecido, promoção inconclusiva"
-        ):
+        if limits["tolerance"]["functional_regressions"] != 0:
             inconclusive = True
         for limit, metric in (("latency_ms", "latency_local_ms"), ("cost", "cost")):
             cap, value = limits[limit], new.get(metric)
@@ -152,8 +203,12 @@ def compare_reports(manifest, baseline, candidate):
             ):
                 inconclusive = True
             elif value > cap:
-                return "failed"
-    return "inconclusive" if inconclusive else "passed"
+                return "failed", f"{case['id']}: teto de {limit} excedido"
+    return (
+        ("inconclusive", "dados ou tetos insuficientes")
+        if inconclusive
+        else ("passed", "critérios satisfeitos")
+    )
 
 
 def _snapshot(inputs):
