@@ -264,7 +264,7 @@ class JobStore:
         with credential_file_lock(self.path):
             document = self._read()
             job = self._find(document, job_id)
-            if not paused and not authorized and monitor_type(job) == "security_audit":
+            if not paused and authorized is not True and monitor_type(job) == "security_audit":
                 from kairos_cron.security_monitor import AuditActivationRequired
 
                 raise AuditActivationRequired(
