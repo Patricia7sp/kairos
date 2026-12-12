@@ -317,10 +317,13 @@ async def require_session_token(request, call_next):
     if path.startswith(("/api/sessions/protected_", "/api/runtime/sessions/protected_")):
         return JSONResponse({"error": "session_not_found"}, status_code=404)
     if path.startswith("/api/") and path not in _OPEN_PATHS and not _autenticado(request):
-        from kairos_web.auth_events import record_auth_denied
+        # Preflight CORS não carrega credencial por definição: a resposta não
+        # muda, mas não é tentativa de acesso e não vira evento.
+        if request.method != "OPTIONS":
+            from kairos_web.auth_events import record_auth_denied
 
-        reason = "session_token_invalid" if _credencial(request) else "session_token_missing"
-        await record_auth_denied(request, reason)
+            reason = "session_token_invalid" if _credencial(request) else "session_token_missing"
+            await record_auth_denied(request, reason)
         return JSONResponse({"error": "invalid_session_token"}, status_code=401)
     for prefix in ("/api/sessions/", "/api/runtime/sessions/", "/api/chat/sessions/"):
         if path.startswith(prefix):

@@ -308,3 +308,10 @@ def test_unknown_share_token_is_recorded_without_the_token(web):
         "route:shared.-share_token",
     )
     assert_no_leak(home, guess)
+
+
+def test_preflight_without_credential_records_nothing(web):
+    client, home = web
+    response = client.options("/api/config")
+    assert response.status_code == 401
+    assert auth_events(home) == []
