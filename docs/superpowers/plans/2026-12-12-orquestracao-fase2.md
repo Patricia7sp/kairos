@@ -1,0 +1,110 @@
+# Orquestração da Fase 2 — backlog, responsáveis e retomada
+
+Estado verificado em 12/12/2026 sobre `origin/main` = `c88caea` (CI da main verde
+nos quatro últimos merges, #144, #148, #149 e #150). Este arquivo é o backlog
+persistente e o painel de acompanhamento. Ele vale mais que a memória de qualquer
+sessão: ao retomar, comece por aqui e confira os SHAs citados antes de confiar no
+status. Cada linha só muda de estado com a evidência indicada; relato de agente
+não basta.
+
+## Regras de operação
+
+- **Isolamento:** uma worktree e uma branch por frente, criadas de `origin/main`.
+  Nenhum arquivo tem dois escritores ao mesmo tempo. Os arquivos de cada frente
+  ficam listados abaixo.
+- **Gate de aceite:** testes de comportamento, `ruff`, suíte completa local,
+  **revisão independente** (Fable 5.2; quem implementou não revisa) e CI verde
+  no SHA publicado. Para UI, use o harness Playwright (`qa/`) nas larguras 390, 900
+  e 1400 px.
+- **Merge e deploy:** um merge na `main` dispara o deploy automático no Komodo
+  (produção). Por isso, o merge depende de confirmação da usuária para cada PR
+  (ver Bloqueios). As frentes entregam a branch pronta: revisada, com suíte verde
+  e PR em rascunho.
+- **Teto de agentes:** no máximo 4 simultâneos, contando o orquestrador
+  (preferência permanente `multiagent-orchestrator`). A distribuição segue em
+  ondas.
+- **Trabalho de terceiros:** uma sessão Codex é dona da frente E2/E4.1/E1.5
+  (`docs/desenho-painel-delegacao`, worktree `~/.codex/worktrees/aa95`). Nenhum
+  agente desta orquestração escreve nos arquivos dela.
+
+## Equipe e modelos (efetivos)
+
+| Persona | Modelo despachado | Responsabilidade |
+| --- | --- | --- |
+| Orquestrador | `claude-opus-5-5` (sessão principal) | Backlog, contratos, integração, verificação |
+| Astra | `openai/gpt-6.3-astra` | UI/UX, harness Playwright, correções visuais |
+| Opus | `opencode/claude-opus-5-5` | Back-end, segurança, integrações |
+| Fable | `opencode/claude-fable-5-2` | Revisão independente de cada entrega |
+| Terra | `opencode/gpt-5.6-terra` | Dados, regras de negócio, consistência |
+| Luna | `opencode/gpt-6-luna` | Testes, documentação, investigação de falhas |
+
+## Backlog
+
+Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
+`pronto` (dependências satisfeitas), `bloqueado` (motivo na coluna), `aguarda`
+(depende de outra linha).
+
+| ID | Item | Dono | Status | Depende de | Aceite |
+| --- | --- | --- | --- | --- | --- |
+| E0 | Base, destino, benchmark, threat model | — | feito | — | Aceite de 22/11 em `reports/2026-11-02-fase2-plataforma.md` |
+| E1.1/E1.2/E1.4a | Política, snapshot e autoridade de leitura | — | feito | — | #137–#139 |
+| E1.4b-1 | Exceções de auditoria | — | feito (aceite de eficácia pendente) | — | #140–#141 |
+| E1.4b-2 | Aprovações do Chat vinculadas ao efeito, composição isolada, HTTPS, seleção de modelo | — | feito no código; **habilitação depende do aceite no destino** | operadora | #142–#150; matriz de escritores no deployment |
+| E2-L | Painel E2 de leitura (vínculo sessão↔projeto, projeção, rota Assistente) | Codex | em execução | — | `plans/2026-12-10-painel-e2.md` |
+| E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
+| E4.1 | TaskRecord tipo `runtime` | Codex | em execução | E4-D, E2-L | `plans/2026-12-10-tarefas-runtime-e41.md` |
+| E1.5 | AuditRun persistido e supervisionado | Codex | em execução | E4-D | testes `test_audit_{service,persistence,recovery,restore,limits}` |
+| E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus | em execução | — | `tests/test_security_{runtime,dependency}_profile.py`; sem rede |
+| E1.3-ext | Consulta externa de advisories | — | bloqueado | decisão da usuária sobre o serviço e o egress | — |
+| E1.6 | Eventos de segurança, retenção e investigação | Opus | em execução | — | `tests/test_security_{events,retention,investigation}.py` |
+| E1.6-int | Emissão na autenticação HTTP (`server.py`) | — | aguarda | merge de E2-L | evento em 401/403 real |
+| E1.7 | Monitor cron de auditorias | Opus | aguarda | E1.5 | `tests/test_cron_security_monitor.py` |
+| E4.2 | Autoridade pai/filho e grant delegado | Opus | aguarda | E4.1, E1.5 | AG-01..AG-09 parciais |
+| E4.3 | Fila, orçamento, cancelamento, kill switch | Opus | aguarda | E4.2 | testes de admissão pesada e crash |
+| E4.4 | Cenário auditor→executor→analista | Opus + Luna | aguarda | E4.3 | cenário ponta a ponta |
+| QA-1 | Harness Playwright e baseline de UI | Astra | em execução | — | `qa/`; `reports/2026-12-12-qa-ui-baseline.md` |
+| UI-1 | Correções de UI fora dos arquivos do Codex | Astra | em execução | QA-1 | harness verde nas três larguras |
+| UI-2 | Correções em `app.js`, `api.js`, `views/{assistant,runtime}.js` | Astra | aguarda | merge de E2-L | harness verde |
+| V0 | Harness de avaliação (12 cenários) | Terra | pronto | — | manifesto fixado e baseline executado |
+| REV | Revisão independente de E1.3, E1.6, QA-1 e UI-1 | Fable | aguarda | entregas | parecer sem achados bloqueantes |
+| HYG | Triagem de 73 branches e de cerca de 30 worktrees antigas | Orquestrador | pronto | — | lista com destino de cada uma; nada é apagado sem confirmação |
+| E3 | Voz | — | fora da fase mínima | autorização própria | — |
+| E5/E6/S | Evolução, extensões, testes ativos | — | fora da fase mínima | autorização própria | — |
+
+## Bloqueios que dependem da usuária
+
+1. **Merge e deploy de cada PR:** o merge na `main` publica em produção pelo Komodo.
+2. **Serviço de advisories (E1.3-ext):** escolha do serviço (ex.: OSV) e
+   autorização de egress do servidor.
+3. **Habilitação da E1.4b-2 no destino:** cadastro administrativo, grants e prova
+   da matriz de escritores no deployment real (exige acesso administrativo ao host
+   e ao Komodo).
+4. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
+   pública, geração OpenRouter com `data_collection: deny`, Slack.
+5. **Retomada automática:** agendar uma retomada periódica desta orquestração
+   consome tokens sem supervisão. Hoje não há agendamento configurado; a
+   retomada é manual, a partir deste arquivo.
+
+## Histórico de decisões da orquestração
+
+- **D-ORQ.1 (12/12):** diagnóstico refeito sobre `origin/main`. A estimativa
+  anterior usou a `main` local desatualizada (`43cf04d`) e tratava como abertos
+  E0 e o corte da E1.4b, que já estavam integrados.
+- **D-ORQ.2 (12/12):** a frente E2/E4.1/E1.5 fica com a sessão Codex que a
+  conduz. Duplicá-la ou escrever nos mesmos arquivos geraria conflito, sem ganho.
+- **D-ORQ.3 (12/12):** o harness Playwright fica num pacote próprio (`qa/`). Assim
+  não altera as dependências de `web/` nem o job `frontends` do CI antes da
+  revisão.
+- **D-ORQ.4 (12/12):** a ordem do pedido da usuária (autonomia contínua) se
+  concilia com o teto de 4 agentes. Os modelos escolhidos por ela substituem, nesta
+  orquestração, os papéis padrão Sol/Terra/Luna da skill.
+
+## Como retomar
+
+1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
+2. `git worktree list | grep -E 'qa-ui|e13-|e16-|orquestracao'` e
+   `git log --oneline origin/main..<branch>` de cada frente.
+3. Para cada linha `em execução`, verificar se há commits novos; para `em revisão`,
+   localizar o parecer do Fable no relatório da frente.
+4. Despachar o próximo item `pronto`, respeitando o teto de agentes e a propriedade
+   de arquivos.
