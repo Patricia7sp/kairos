@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
@@ -43,7 +44,8 @@ class PauseJob(BaseModel):
 
 class MonitorSet(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    type: str = "script"
+    #: Só fontes sem autoridade; monitor de auditoria nasce por `audit-create`.
+    type: Literal["script", "calendar"] = "script"
     script: StrictStr | None = None
     janela_min: StrictInt | None = Field(default=None, ge=1, le=1440)
 

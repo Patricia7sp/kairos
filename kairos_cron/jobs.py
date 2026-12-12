@@ -151,10 +151,23 @@ class JobStore:
         monitor: dict | None = None,
         delivery: dict | None = None,
         paused: bool = False,
+        authorized: bool = False,
     ) -> dict:
+        """Cria um job. Monitor de auditoria só com ``authorized``.
+
+        ``authorized`` vem de ``create_security_audit_job``, depois de validar
+        o grant de leitura vigente; API, CLI e blueprints genéricos recebem
+        ``AuditActivationRequired``.
+        """
         now = now or datetime.now(UTC)
         if type(paused) is not bool:
             raise ValueError("pausa deve ser booleana")
+        if monitor_type({"monitor": monitor}) == "security_audit" and authorized is not True:
+            from kairos_cron.security_monitor import AuditActivationRequired
+
+            raise AuditActivationRequired(
+                "monitor de auditoria exige autorização: use `kairos cron audit-create`"
+            )
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
             raise ValueError("nome deve conter de 1 a 120 caracteres")
         if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 32000:

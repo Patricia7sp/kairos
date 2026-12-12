@@ -812,6 +812,7 @@ def create_security_audit_job(
         monitor=monitor,
         now=now,
         paused=True,
+        authorized=True,
     )
 
 
