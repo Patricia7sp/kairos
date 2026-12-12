@@ -529,3 +529,14 @@ def test_api_blueprint_delivery_still_validated(home, app_state_patcher):
     assert result.status_code == 422
     assert "não está entre os adapters registrados" in result.json()["detail"]
     assert JobStore(home).list() == []
+
+
+def test_cli_monitor_set_define_a_fonte_do_job(home, capsys):
+    """Exercita o ramo `monitor-set` do parser da CLI até o JobStore."""
+    job = JobStore(home).create(
+        name="Vigiado", prompt="Aja", schedule={"kind": "interval", "minutes": 5}
+    )
+    assert main(["cron", "monitor-set", job["id"], "/bin/true", "--json"]) == 0
+    capsys.readouterr()
+    assert JobStore(home).get(job["id"])["monitor"] == {"type": "script", "script": "/bin/true"}
+    assert main(["cron", "audit-status", job["id"]]) == 1  # sem monitor de auditoria

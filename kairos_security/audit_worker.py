@@ -18,6 +18,7 @@ fecham) e é marcado como não herdável para qualquer ``exec`` futuro.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -45,6 +46,11 @@ EXIT_CANCELLED = 6
 EXIT_UNVERIFIED = 7
 EXIT_BUSY = 8
 _PROFILE = AuditProfile.SNAPSHOT_STATIC
+#: Teto de achados identificados no resultado; acima dele a lista é ``None``
+#: (tudo ou nada) e o consumidor compara por contagem. Cabe em ``RESULT_LIMIT``.
+MAX_FINDING_REFS = 48
+FINDING_REF_VERSION = 1
+FINDING_RULE = r"[A-Z][A-Z0-9-]{0,31}"
 _FIELDS = ("home", "principal", "project", "revision", "grant", "scope", "timeout", "checkpoint")
 _SCOPE_FIELDS = ("export_identity", "fingerprint", "policy_epoch")
 
@@ -55,6 +61,50 @@ class InvalidAuditResult(RuntimeError):
 
 class AuditProcessCancelled(RuntimeError):
     """A coleta observou a intenção persistida antes de iniciar a análise."""
+
+
+def finding_refs(report, project: str) -> list[dict] | None:
+    """Identificação sanitizada por achado: ``ref``, severidade, check e regra.
+
+    ``ref`` é o digest do fingerprint e da ocorrência dele no relatório,
+    escopado ao projeto e ao perfil — sem caminho, trecho ou segredo; não
+    inclui revisão nem severidade, para que o mesmo achado seja reconhecido em
+    outra execução e um agravamento seja visto como agravamento. Cada
+    ocorrência tem a própria ``ref`` (o total bate com as contagens). ``None``
+    quando algum achado não é identificável ou o total passa do teto.
+    """
+    import re
+
+    if len(report.findings) > MAX_FINDING_REFS:
+        return None
+    refs: list[dict] = []
+    seen: dict[str, int] = {}
+    # O ordinal da ocorrência não pode depender da ordem do relatório: com o
+    # mesmo fingerprint em severidades diferentes, a ordem trocada geraria um
+    # falso agravamento. Numera depois de ordenar por (fingerprint, severidade).
+    rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+    ordered = sorted(report.findings, key=lambda f: (f.fingerprint, rank[str(f.severity)]))
+    for finding in ordered:
+        check = finding.detector
+        if check not in scanner.DETECTOR_VERSIONS:
+            return None
+        occurrence = seen.get(finding.fingerprint, 0) + 1
+        seen[finding.fingerprint] = occurrence
+        canonical = json.dumps(
+            [FINDING_REF_VERSION, project, str(_PROFILE), check, finding.fingerprint, occurrence]
+        )
+        rule = finding.id if isinstance(finding.id, str) else None
+        if rule is not None and not re.fullmatch(FINDING_RULE, rule):
+            rule = None
+        refs.append(
+            {
+                "ref": hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32],
+                "severity": str(finding.severity),
+                "check": check,
+                "rule": rule,
+            }
+        )
+    return sorted(refs, key=lambda item: item["ref"])
 
 
 def collect_snapshot(authority, *, principal, project, revision, grant, scope, checkpoint=None):
@@ -95,6 +145,7 @@ def collect_snapshot(authority, *, principal, project, revision, grant, scope, c
             for check in assessment.checks
         ],
         "counts": dict(report.counts_by_severity),
+        "findings": finding_refs(report, project),
     }
     return str(assessment.execution_state), str(assessment.policy_outcome), result
 

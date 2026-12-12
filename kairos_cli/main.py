@@ -88,9 +88,55 @@ def build_parser():
     return parser
 
 
+def _audit_grant_args(parser) -> None:
+    """Fontes do grant de leitura que não aparecem na lista de processos."""
+    parser.add_argument(
+        "--grant",
+        help="Recusado: o valor na linha de comando aparece em `ps`; use uma das opções abaixo",
+    )
+    parser.add_argument(
+        "--grant-stdin", action="store_true", help="Lê o grant de leitura da entrada padrão"
+    )
+    parser.add_argument(
+        "--grant-file", help="Lê o grant de um arquivo regular do próprio usuário, modo 0600"
+    )
+
+
+#: Subcomandos do monitor de auditoria (E1.7), tratados por `_cron_audit_args`.
+_CRON_AUDIT_SUBCOMMANDS = frozenset({"audit-create", "audit-activate", "audit-status"})
+
+
+def _cron_audit_args(subcommand: str, parser) -> None:
+    """Argumentos do monitor de auditoria (E1.7)."""
+    if subcommand == "audit-create":
+        from kairos_cron.security_monitor import PROPOSALS
+
+        parser.add_argument("--name", required=True)
+        parser.add_argument("--prompt", help="Instrução do alerta (padrão: resumo da mudança)")
+        parser.add_argument("--project", required=True, help="Projeto cadastrado na autoridade")
+        parser.add_argument("--revision", required=True, help="Revisão exportada do projeto")
+        _audit_grant_args(parser)
+        parser.add_argument(
+            "--principal",
+            help="Principal do grant (padrão: o operador local da autoridade)",
+        )
+        timing = parser.add_mutually_exclusive_group(required=True)
+        timing.add_argument("--proposal", choices=sorted(PROPOSALS), help="Agenda proposta")
+        timing.add_argument("--every", type=int, help="Intervalo em minutos")
+        timing.add_argument("--expr", help="Expressão cron de cinco campos, em UTC")
+    elif subcommand == "audit-activate":
+        parser.add_argument("job_id")
+        _audit_grant_args(parser)
+    elif subcommand == "audit-status":
+        parser.add_argument("job_id")
+
+
 def _cron_args(subcommand: str, parser) -> None:
     import argparse
 
+    if subcommand in _CRON_AUDIT_SUBCOMMANDS:
+        _cron_audit_args(subcommand, parser)
+        return
     if subcommand == "create":
         parser.add_argument("--name", required=True)
         parser.add_argument("--prompt", required=True)

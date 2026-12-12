@@ -164,3 +164,18 @@ it('delivery: manual create sends plataforma:destino, local is omitted and datal
  await flush();await flush();
  expect(writes[1]!.delivery).toBeUndefined();
 });
+
+it('monitor de auditoria: mostra o último estado sem botão de teste avulso',async()=>{
+ const job:any={id:'a',name:'Auditoria',prompt:'Aja',enabled:false,paused:true,schedule:{kind:'cron',expr:'0 6 * * *'},next_run_at:'2026-12-02T06:00:00Z',
+  monitor:{type:'security_audit',principal:'web:operador',project:'p',revision:'r',profile:'snapshot_static'},
+  monitor_state:{summary:{policy_outcome:'fail',failure:'audit_execution_failed'},last_checked_at:'2026-12-01T06:00:00Z',last_changed_at:'2026-12-01T06:00:00Z',last_outcome:'collection_failed',last_reasons:['collection_failed'],delay_seconds:120,missed_occurrences:3}};
+ vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.endsWith('/status')?json({running:true,last_tick:null}):json({jobs:[job]})));
+ const root=document.createElement('main');
+ await cronView(root,{});
+ const text=root.querySelector('.k-monitor')!.textContent!;
+ expect(text).toContain('Auditoria de segurança');
+ expect(text).toContain('collection_failed');
+ expect(text).toContain('audit_execution_failed');
+ expect(text).toContain('3 ocorrência(s) pulada(s)');
+ expect(root.querySelector('[data-monitor-test]')).toBeNull();
+});

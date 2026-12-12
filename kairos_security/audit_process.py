@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import signal
 import subprocess
 import sys
@@ -54,6 +55,7 @@ _RESULT_KEYS = {
     "coverage_complete",
     "checks",
     "counts",
+    "findings",
 }
 
 
@@ -92,14 +94,26 @@ def _is_count(value) -> bool:
     return type(value) is int and 0 <= value < 2**31
 
 
-def _validate_result(result) -> dict:
-    if type(result) is not dict or set(result) != _RESULT_KEYS:
+def validate_audit_result(result, *, legacy: bool = False) -> dict:
+    """Contrato do resultado sanitizado; ``AuditProcessFailed("invalid_result")``.
+
+    ``legacy=True`` é para **ler** resultados persistidos: aceita a ausência
+    de ``findings`` (o consumidor compara por contagem) e versões anteriores
+    de perfil, política e detector (o consumidor compara a base). Resultado
+    novo do coletor é validado estrito: campo presente e versões vigentes.
+    """
+    keys = set(result) if type(result) is dict else None
+    if keys != _RESULT_KEYS and not (legacy and keys == _RESULT_KEYS - {"findings"}):
         raise _invalid()
+
+    def version_ok(value, current):
+        if value == current and type(value) is type(current):
+            return True
+        return legacy and type(current) is int and type(value) is int and 0 < value <= current
+
     if (
-        type(result["profile_version"]) is not int
-        or result["profile_version"] != PROFILE_VERSION
-        or type(result["policy_version"]) is not int
-        or result["policy_version"] != AUDIT_POLICY_VERSION
+        not version_ok(result["profile_version"], PROFILE_VERSION)
+        or not version_ok(result["policy_version"], AUDIT_POLICY_VERSION)
         or type(result["threshold"]) is not str
         or result["threshold"] not in {s.value for s in Severity}
         or type(result["coverage_complete"]) is not bool
@@ -122,7 +136,7 @@ def _validate_result(result) -> dict:
             type(check["error"]) is not str or check["error"] not in {e.value for e in CheckError}
         ):
             raise _invalid()
-        if check["detector_version"] != scanner.DETECTOR_VERSIONS.get(cid):
+        if not version_ok(check["detector_version"], scanner.DETECTOR_VERSIONS.get(cid)):
             raise _invalid()
     counts = result["counts"]
     if (
@@ -131,7 +145,38 @@ def _validate_result(result) -> dict:
         or not all(_is_count(v) for v in counts.values())
     ):
         raise _invalid()
+    if "findings" in result:
+        _validate_findings(result["findings"], counts)
     return result
+
+
+def _validate_findings(findings, counts) -> None:
+    """``None`` (não identificáveis/acima do teto) ou a lista ordenada e única."""
+    if findings is None:
+        return
+    if type(findings) is not list or len(findings) > worker.MAX_FINDING_REFS:
+        raise _invalid()
+    refs = []
+    per_severity = dict.fromkeys(counts, 0)
+    for item in findings:
+        if type(item) is not dict or set(item) != {"ref", "severity", "check", "rule"}:
+            raise _invalid()
+        if type(item["ref"]) is not str or not re.fullmatch(r"[a-f0-9]{32}", item["ref"]):
+            raise _invalid()
+        if type(item["severity"]) is not str or item["severity"] not in per_severity:
+            raise _invalid()
+        if type(item["check"]) is not str or item["check"] not in scanner.DETECTOR_VERSIONS:
+            raise _invalid()
+        rule = item["rule"]
+        if rule is not None and (
+            type(rule) is not str or not re.fullmatch(worker.FINDING_RULE, rule)
+        ):
+            raise _invalid()
+        refs.append(item["ref"])
+        per_severity[item["severity"]] += 1
+    # Uma ``ref`` por ocorrência: a lista identifica exatamente o que foi contado.
+    if refs != sorted(set(refs)) or per_severity != counts:
+        raise _invalid()
 
 
 def _interpret(returncode: int, stdout: bytes) -> tuple[str, str, dict]:
@@ -186,7 +231,7 @@ def _validated_report(payload):
         raise _invalid()
     if type(outcome) is not str or outcome not in {o.value for o in PolicyOutcome}:
         raise _invalid()
-    result = _validate_result(payload["result"])
+    result = validate_audit_result(payload["result"])
     if outcome == PolicyOutcome.PASS and (
         state != ExecutionState.COMPLETED or not result["coverage_complete"]
     ):

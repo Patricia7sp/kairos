@@ -140,12 +140,19 @@ export async function cronView(root, _route, { signal } = {}) {
     const state = job.monitor_state || {};
     const monitor = job.monitor;
     const isCalendar = monitor.type === "calendar";
-    const summary = isCalendar
-      ? `Monitor de calendário · janela de ${esc(monitor.janela_min)} min`
-      : `Comando de fonte: <code>${esc(monitor.script)}</code>`;
-    const testAction = isCalendar ? "" : `<button class="k-btn k-btn--ghost" data-monitor-test="${esc(job.id)}">Testar fonte</button>`;
+    const isAudit = monitor.type === "security_audit";
+    const summary = isAudit
+      ? `Auditoria de segurança · perfil <code>${esc(monitor.profile)}</code> · ativar exige o grant de leitura (<code>kairos cron audit-activate</code>)`
+      : isCalendar
+        ? `Monitor de calendário · janela de ${esc(monitor.janela_min)} min`
+        : `Comando de fonte: <code>${esc(monitor.script)}</code>`;
+    const testAction = isCalendar || isAudit ? "" : `<button class="k-btn k-btn--ghost" data-monitor-test="${esc(job.id)}">Testar fonte</button>`;
+    const audit = state.summary || {};
+    const auditInfo = isAudit && state.last_outcome
+      ? `<p>Último desfecho: ${esc(state.last_outcome)}${(state.last_reasons || []).length ? ` (${esc(state.last_reasons.join(", "))})` : ""} · política: ${esc(audit.policy_outcome ?? "—")}${audit.failure ? ` · falha da coleta: ${esc(audit.failure)}` : ""}${state.delay_seconds ? ` · atraso ${esc(state.delay_seconds)} s, ${esc(state.missed_occurrences)} ocorrência(s) pulada(s)` : ""}</p>`
+      : "";
     return `<div class="k-monitor">
-      <p><strong>Monitor</strong> · ${summary}</p>
+      <p><strong>Monitor</strong> · ${summary}</p>${auditInfo}
       <p>Última verificação: ${esc(date(state.last_checked_at))} · Última mudança: ${esc(date(state.last_changed_at))}</p>
       <div class="k-actions">
         ${testAction}

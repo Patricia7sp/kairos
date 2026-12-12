@@ -527,15 +527,48 @@ Files: kairos_cron/monitor.py, scheduler.py e jobs.py; novo kairos_cron/security
 
 Interface proposta: evaluate_audit_change(previous: AuditSummary | None, current: SecurityReport) -> AuditChange. Normalização exclui timestamp/duração e inclui cobertura/política relevantes.
 
-- [ ] RED: mesmo relatório com outro horário não alerta nem chama LLM; achado novo/agravado/reincidente, crash e perda de cobertura alertam.
-- [ ] Registrar estado anterior completo; ausência causada por falha nunca resolve achado. Resolução exige nova evidência válida.
-- [ ] Fonte tipada consome resultado estruturado. Não aceitar qualquer exit code no run_script genérico nem ampliar seu timeout/saída.
-- [ ] Auditoria longa é tarefa supervisionada consultada pelo monitor. Após suspensão, recuperar a última execução devida, com atraso visível e sem replay de toda a fila.
-- [ ] Manter agenda diária leve/semanal ampla propostas e desativadas até configuração/autorização. Coleta independe de LLM; recorrência paga espera orçamento.
+- [x] RED: mesmo relatório com outro horário não alerta nem chama LLM; achado novo/agravado/reincidente, crash e perda de cobertura alertam.
+- [x] Registrar estado anterior completo; ausência causada por falha nunca resolve achado. Resolução exige nova evidência válida.
+- [x] Fonte tipada consome resultado estruturado. Não aceitar qualquer exit code no run_script genérico nem ampliar seu timeout/saída.
+- [x] Auditoria longa é tarefa supervisionada consultada pelo monitor. Após suspensão, recuperar a última execução devida, com atraso visível e sem replay de toda a fila.
+- [x] Manter agenda diária leve/semanal ampla propostas e desativadas até configuração/autorização. Coleta independe de LLM; recorrência paga espera orçamento.
 
 Verificação: testes cron_source/monitors/operational existentes e tests/test_cron_security_monitor.py. Commit: feat(cron): monitora auditorias por resultado estruturado.
 
-Gate E1: perfis e cobertura honestos, sanitização, testes reais de política e integração cron/eventos; revisão independente; suíte/CI pertinentes verdes. Nenhuma alegação de pentest ou cobertura global a partir de um único perfil.
+Entregue (detalhes em docs/agendamentos.md, "Monitor de auditoria de segurança"):
+
+- `evaluate_audit_change(previous: AuditSummary | None, current: SecurityReport | AuditRun | AuditFailure) -> AuditChange` em kairos_cron/security_monitor.py. Granularidade por fingerprint para SecurityReport e por contagem para o AuditRun (que só publica contagens).
+- Monitor `security_audit` no cron: chave idempotente por ocorrência no AuditService, consulta do resultado, falha `audit_interrupted` para coleta morta, `pending` sem avançar a agenda, última ocorrência devida com `delay_seconds`/`missed_occurrences`. Estado em `monitor_state`, gravado na mesma reescrita atômica da decisão.
+- Criação desativada com grant de leitura vigente; ativação só por `audit-activate` (revalida o grant); o job não guarda grant. Proposta `semanal-ampla` recusada até existirem perfis amplos no AuditService.
+- `audit.collection_failed` (E1.6) em falha de coleta e perda de cobertura; CLI `kairos cron audit-create|audit-activate|audit-status`, `GET /api/cron/jobs/{id}/audit` e o estado na tela de agendamentos.
+
+Interfaces fechadas no mesmo incremento:
+
+- Composição de produção do `AuditService` em kairos_security/audit_composition.py (`configured_audit_service(state_db)`, autoridade de `KAIROS_PROJECT_AUTHORITY_HOME`, âncora de `KAIROS_AUDIT_ANCHOR`), usada pelo tick do serviço Web e do `kairos cron tick` em instalações de processo único. Sem configuração, `audit_unavailable`.
+- `AuditRun.result["findings"]`: por achado, `ref` (digest do fingerprint escopado ao projeto/perfil), severidade, check e regra; até 48 achados, acima disso `null`. Validado pelo pai em audit_process. Execuções antigas sem o campo comparam por contagem.
+- Grant da CLI por `--grant-stdin`, `--grant-file` (`0600`) ou `KAIROS_AUDIT_GRANT`; `--grant VALOR` recusado.
+- Evento `audit.findings_changed` no catálogo E1.6.
+
+Ressalvas da revisão independente (PR #172), fechadas:
+
+- Monitor `security_audit` só nasce por `create_security_audit_job` (`JobStore.create(..., authorized=True)`); API `POST /api/cron/jobs`, `PUT .../monitor` (tipo restrito a `script`/`calendar`), blueprints e CLI genérica recebem 422/`AuditActivationRequired`.
+- Resolução exige execução `completed`, cobertura completa, mesma base e nenhum check que deixou de estar `completed` (inclusive para `not_applicable`).
+- `findings` tem uma `ref` por ocorrência e o pai exige `len(findings) == soma das contagens`; `validate_audit_result(..., legacy=True)` lê resultados antigos sem o campo.
+- `times` recusado no monitor de auditoria; processo Web recusa abrir a autoridade (`audit_unavailable_web_process`); vaga do coletor ocupada vira `pending` sem alerta.
+- Testes de mutação em tests/test_cron_security_hardening.py: as 23 mutações listadas na revisão morrem.
+
+Segunda rodada da revisão (PR #172), fechada:
+
+- Espera por vaga ou execução em curso com teto `max(2 cadências, 1 h)`, medida desde a primeira ocorrência não coletada (`pending_since`); acima dele, `audit_collection_stalled` alerta uma vez por episódio, com `audit.collection_failed` (`collection_stalled`), e a volta alerta `collection_recovered`.
+- Monitor de auditoria não é trocado nem removido pela via genérica; ativar, pausar e remover emitem `audit.monitor_changed`.
+- Ativação gravada em `monitor_state.activation` (digest do grant revalidado) e exigida no tick (`audit_activation_missing`); quem escreve em `KAIROS_HOME` fica fora do modelo de ameaça (docs/agendamentos.md).
+- `_from_run` valida com `validate_audit_result(..., legacy=True)`, que aceita resultados sem `findings` e versões anteriores; ordinal da ocorrência estável por (fingerprint, severidade); `authorized` exige `True`.
+- Mutações da rodada em tests/test_cron_security_round2.py: 17 mortas.
+
+Pendências:
+
+- E1.4a: consulta pública `AuditAuthority.current_read_grant(principal, project, revision) -> str | None`; o monitor usa `current_grants` do módulo de autorização, como audit_exceptions.
+- E1.7-impl (fatia separada): em produção, com o `compose.yaml` atual, o monitor fica em `audit_unavailable` (falha visível). Pelo desenho da E2, a autoridade de projetos fica só no `runtime-broker` e a Web a consulta pelo socket Unix de runtime; a ligação planejada é pedir a auditoria ao broker pelo socket, **não** montar a autoridade no contêiner `kairos`. `configured_audit_service` vale para instalações de processo único (CLI e host) com as três variáveis (`KAIROS_PROJECT_AUTHORITY_HOME`, `KAIROS_HOME`, `KAIROS_AUDIT_ANCHOR`).
 
 ## E2 Interface própria e dashboard
 

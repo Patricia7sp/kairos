@@ -111,8 +111,8 @@ A execução da fonte é deliberadamente estreita:
 
 O campo persistido é `monitor: {"type": "script", "script": "<comando>"}`. O
 estado fica em `monitor_state: {last_output_hash, last_changed_at,
-last_checked_at}`. Só `script` existe hoje; `once` com monitor é recusado na
-criação. Suprimir/encontrar erro não consome o limite de ocorrências — o orçamento
+last_checked_at}`. Além de `script`, existem `calendar` e `security_audit`
+(seção abaixo); `once` com monitor é recusado na criação. Suprimir/encontrar erro não consome o limite de ocorrências — o orçamento
 remanescente é o mesmo após um tick suprimido. Pausar um job evita até a execução
 da fonte. Habilitar o monitor de um job existente redefine o estado: o próximo
 tick devido é tratado como primeira verificação.
@@ -120,6 +120,138 @@ tick devido é tratado como primeira verificação.
 A API Web expõe `GET/PUT/DELETE /api/cron/jobs/{id}/monitor` e
 `POST /api/cron/jobs/{id}/monitor/run` (teste avulso da fonte); o painel mostra a
 fonte, a última verificação e a última mudança de cada job monitorado.
+
+## Monitor de auditoria de segurança (E1.7)
+
+O tipo `security_audit` vigia a auditoria estática de um projeto exportado. A
+fonte **não** é o `run_script` genérico (que segue com o mesmo prazo e a mesma
+saída): é o resultado estruturado do `AuditService` (E1.5). O agente só roda
+quando a auditoria **muda**; coletar não depende do modelo.
+
+```bash
+# Cria DESATIVADO; exige o grant de leitura vigente (autoridade E1.4a).
+# O grant nunca vai na linha de comando: stdin, arquivo 0600 ou ambiente.
+printf '%s' "$GRANT" | kairos cron audit-create --name 'Auditoria diária' \
+  --proposal diaria-leve --project UUID --revision SHA --grant-stdin
+kairos cron audit-activate ID --grant-file ~/.kairos-grant   # revalida e ativa
+kairos cron audit-status ID --json             # último estado, motivos, atraso
+```
+
+O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
+(arquivo regular do próprio usuário, modo `0600`, sem link simbólico) ou
+`KAIROS_AUDIT_GRANT`; sem nenhuma, num terminal, a CLI pergunta sem eco.
+`--grant VALOR` é recusado, porque o valor apareceria em `ps`.
+
+- **Criação desativada.** O job nasce `paused` numa única escrita. Retomar pela
+  CLI/API genérica (`kairos cron resume`, `PATCH /api/cron/jobs/{id}`) é recusado
+  com 422/saída 1: ativar exige `audit-activate`, que revalida o grant de leitura
+  vigente. Propostas: `diaria-leve` (`0 6 * * *`, perfil `snapshot_static`) e
+  `semanal-ampla` (`0 5 * * 1`), esta **recusada** enquanto o `AuditService`
+  não oferecer `dependency_advisories`/`runtime_config` — rodar o perfil leve com
+  o nome "ampla" seria alegar cobertura inexistente.
+- **Ativação registrada.** `audit-activate` grava em `monitor_state.activation`
+  o digest do grant revalidado e o horário, na mesma escrita que libera a
+  agenda; pausar apaga o registro. Um job ativo sem esse registro (por exemplo,
+  `enabled`/`paused` editados à mão em `cron/jobs.json`) não coleta: o tick
+  registra a falha `audit_activation_missing`. **Limite do modelo de ameaça:**
+  quem escreve em `KAIROS_HOME` também pode forjar esse registro e já tem
+  acesso ao `state.db`; a barreira efetiva contra esse acesso é o grant de
+  leitura vigente na autoridade, exigido em cada coleta. O registro pega o
+  desvio comum (edição manual, ferramenta genérica), não um adversário local.
+- **Monitor fixo.** Trocar ou remover o monitor de um job de auditoria pela
+  via genérica (`PUT`/`DELETE /api/cron/jobs/{id}/monitor`, `monitor-set`,
+  `monitor-clear`) é recusado. Desligar a vigilância é pausar ou remover o
+  job; ativar, pausar e remover emitem `audit.monitor_changed` no diário.
+- **Sem credencial no job.** O monitor guarda só `principal`, `project`,
+  `revision` e `profile`. O grant de leitura é resolvido a cada tick; sem grant
+  vigente (expirado, revogado, outro boot), a coleta é falha `authority_denied`.
+- **Coleta supervisionada.** Cada ocorrência tem uma chave idempotente derivada
+  de `(job, horário devido)`. Uma admissão existente nunca reinicia a coleta: um
+  tick que morreu no meio é retomado pela mesma chave, e a execução interrompida
+  aparece como falha `audit_interrupted`. Coleta ainda em curso noutro detentor,
+  ou a vaga única do coletor ocupada (`audit_capacity_unavailable`,
+  `audit_storage_busy`, como numa coleta mais longa que o intervalo), fica
+  `pending`, sem alerta e sem avançar a agenda; o próximo tick tenta de novo.
+  A espera tem teto: `pending_since` guarda a primeira ocorrência não coletada
+  e `delay_seconds` conta desde ela. Acima de `max(2 cadências, 1 h)`, a espera
+  vira a falha `audit_collection_stalled`, com alerta uma vez por episódio e
+  `audit.collection_failed` (motivo `collection_stalled`); quando a coleta
+  volta, o alerta `collection_recovered` fecha o episódio.
+- **Sem replay após suspensão.** Só a **última** ocorrência devida é coletada;
+  `last_due_at`, `delay_seconds` e `missed_occurrences` mostram o atraso e as
+  ocorrências puladas. A agenda segue do presente.
+
+A decisão é `evaluate_audit_change(previous, current)` (`kairos_cron/security_monitor.py`).
+A normalização exclui horário e duração e inclui a base da política (perfil e
+versões, limiar, versões dos detectores), o desfecho, a cobertura por check e os
+achados abertos:
+
+| Observação | Alerta (agente roda) | Estado |
+|---|---|---|
+| Mesmo resultado com outro horário/duração | não (`cron.no_change`, sem LLM) | inalterado |
+| Achado novo, agravado ou reincidente | sim | achados atualizados |
+| Falha da coleta (crash, interrupção, autoridade, serviço ausente, espera acima do teto) | sim, na transição; a mesma falha repetida não realerta | achados **intocados** |
+| Coleta volta depois de `audit_collection_stalled` | sim (`collection_recovered`) | achados comparados normalmente |
+| Perda de cobertura | sim | ausência **não** resolve |
+| Mudança de política/perfil/detector | sim | ausência não resolve nesse tick |
+| Achado ausente com cobertura completa na mesma base | não | resolvido (base da reincidência) |
+
+**Ausência causada por falha nunca resolve um achado**: resolver exige nova
+evidência válida, cobertura completa, mesma base de política e mesmas versões de
+detector. Uma coleta parcial também não "melhora" o desfecho da política.
+
+Granularidade: o `AuditRun` traz, por achado, uma `ref` sanitizada (digest do
+fingerprint escopado ao projeto e ao perfil, sem caminho, trecho ou segredo),
+a severidade, o check e o código da regra; o monitor compara achado a achado,
+inclusive a troca de um achado por outro da mesma severidade. Execuções antigas
+sem essa identificação, ou com mais de 48 achados (`findings: null`), caem na
+comparação por **contagem** (`granularity: "counts"`), em que essa troca não é
+distinguível e um agravamento aparece como achado novo na severidade maior. O
+resumo volta a ser por achado assim que todo achado aberto estiver identificado.
+A `ref` não usa chave secreta: quem lê o `state.db` e conhece o código pode
+confirmar um palpite de achado, como já acontece com o digest de caminho do
+snapshot e a chave de achado do E1.4b.
+
+O estado fica em `monitor_state` (`summary`, `last_outcome`, `last_reasons`,
+`last_run_id`, `last_due_at`, `delay_seconds`, `missed_occurrences`, marcos) e
+é gravado na **mesma** reescrita atômica que avança a agenda (tick suprimido) ou
+que reserva a ocorrência (alerta). O bloco injetado no prompt traz só códigos e
+contagens. No diário de segurança (catálogo E1.6), falha de coleta e perda de
+cobertura emitem `audit.collection_failed` (motivos `detector_failed`,
+`target_unavailable`, `coverage_lost`) e achados novos, agravados ou
+reincidentes emitem `audit.findings_changed` (um evento por motivo, com a
+contagem), correlacionados ao projeto e ao job.
+
+Limite de ocorrências (`times`) é **recusado** no monitor de auditoria:
+esgotá-lo encerraria a agenda e também a coleta, deixando o projeto sem
+vigilância em silêncio. Para parar, pause ou remova o job.
+
+O tick do `kairos cron tick` compõe o `AuditService` a cada tick
+com `configured_audit_service`, que usa os caminhos do provisionamento do E1.5:
+`KAIROS_PROJECT_AUTHORITY_HOME` (autoridade), o `state.db` do `KAIROS_HOME` e
+`KAIROS_AUDIT_ANCHOR` (diretório `0700` da custódia, fora dos backups), todos
+absolutos. Essa composição vale para **instalações de processo único** (CLI e
+host) que definam as três variáveis. Sem elas, cada tick devido é a falha
+visível `audit_unavailable`. Base ou âncora não provisionadas falham no próprio
+serviço (`audit_restore_unverified`).
+
+O serviço Web declara-se processo Web (`Scheduler(..., audit_process="web")`)
+e **nunca** monta o `AuditService`, mesmo com as três variáveis presentes: cada
+tick devido registra `audit_unavailable_web_process`. Só o `kairos cron tick` de
+uma instalação de processo único compõe o serviço.
+
+**Em produção, com o `compose.yaml` atual, o monitor fica em
+`audit_unavailable` (no processo Web, `audit_unavailable_web_process`).** Pelo desenho da E2 (`docs/superpowers/plans/2026-12-10-painel-e2.md`),
+a autoridade de projetos fica só no `runtime-broker`, e a Web a consulta pelo
+socket Unix de runtime. A autoridade **não** deve ser montada no contêiner
+`kairos`. A ligação planejada é uma fatia separada (E1.7-impl), em que a
+auditoria é pedida ao broker pelo socket. Até lá, a recusa é visível no estado
+do job, no evento `audit.collection_failed` (`target_unavailable`) e no alerta.
+
+`GET /api/cron/jobs/{id}/audit`
+expõe o estado; `monitor-run`/`POST .../monitor/run` são recusados para esse
+tipo (a coleta só roda no tick devido). A tela de agendamentos mostra o último
+desfecho, a falha e o atraso, sem botão de teste avulso.
 
 ## Bloco de notas persistente por job
 
