@@ -10,11 +10,14 @@ catálogo. A gravação roda fora do laço de eventos e não altera a resposta.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 
 from starlette.routing import Match
 
 __all__ = ["record_auth_denied", "route_ref"]
+
+_log = logging.getLogger(__name__)
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 _PARAMETER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?::[^}]*)?\}")
@@ -91,9 +94,23 @@ def _emit(home, reason: str, target: str) -> None:
 
 
 async def record_auth_denied(connection, reason: str) -> None:
-    """Grava a recusa sem bloquear o laço; falhas viram degradação, não erro."""
-    from kairos_web.server import _application_home
+    """Grava a recusa sem bloquear o laço. **Nunca levanta.**
 
-    app = connection.app
-    target = route_ref(app, connection.scope)
-    await asyncio.to_thread(_emit, _application_home(app), reason, target)
+    Qualquer falha aqui (resolução da rota, thread, diário) vira uma linha no
+    log operacional só com o tipo da exceção; a resposta 401/403/4401 do
+    chamador sai idêntica.
+    """
+    try:
+        from kairos_web.server import _application_home
+
+        app = connection.app
+        target = route_ref(app, connection.scope)
+        await asyncio.to_thread(_emit, _application_home(app), reason, target)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        # DELIBERADO: o evento é evidência, não parte da decisão de acesso.
+        # A mensagem da exceção pode carregar dados da requisição; só o tipo sai.
+        _log.warning(
+            "auth_denied_record_failed reason=%s error_type=%s", reason, type(exc).__name__
+        )

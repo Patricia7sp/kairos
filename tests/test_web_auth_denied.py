@@ -260,3 +260,29 @@ def test_auth_flood_exhausts_only_its_own_budget(tmp_path):
         policy=policy,
     )
     assert other.status == "written"
+
+
+def test_failure_inside_the_recorder_keeps_the_same_401_and_4401(web, monkeypatch, caplog):
+    from kairos_web import auth_events
+
+    client, _ = web
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(server.SESSION_TOKEN)
+
+    for target in ("route_ref", "_emit"):
+        with monkeypatch.context() as patch:
+            patch.setattr(auth_events, target, broken)
+            response = client.get(
+                f"/api/sessions/{SESSION_ID}", headers={server.TOKEN_HEADER: WRONG_TOKEN}
+            )
+            assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+            with (
+                pytest.raises(WebSocketDisconnect) as closed,
+                client.websocket_connect("/ws/chat") as ws,
+            ):
+                ws.receive_text()
+            assert closed.value.code == 4401
+    assert "auth_denied_record_failed" in caplog.text
+    for value in (server.SESSION_TOKEN, WRONG_TOKEN, SESSION_ID):
+        assert value not in caplog.text
