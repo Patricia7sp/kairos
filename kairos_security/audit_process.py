@@ -285,6 +285,7 @@ def run_snapshot(
     collector_fd: int,
     timeout: float,
     checkpoint: tuple[Path, Path, str],
+    task: str | None = None,
 ) -> tuple[str, str, dict]:
     """Coleta em processo filho. Retorna ``(execution_state, policy_outcome, result)``."""
     if type(collector_fd) is not int or collector_fd < 3:
@@ -310,6 +311,7 @@ def run_snapshot(
                 },
                 "timeout": float(timeout),
                 "checkpoint": [str(value) for value in checkpoint],
+                "task": task,
             },
             allow_nan=False,
         ).encode("utf-8")

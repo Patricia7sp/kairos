@@ -54,9 +54,16 @@ def _issue(authority, selectors, ancestor, *, task="task-1", deadline=None, dige
     )
 
 
-def _capture(authority, selectors, grant, principal=PRINCIPAL):
+def _capture(authority, selectors, grant, principal=PRINCIPAL, task="task-1"):
     inbox = queue.Queue(maxsize=1)
-    authority.capture(principal, selectors["project"], selectors["revision"], grant, inbox)
+    authority.capture(
+        principal,
+        selectors["project"],
+        selectors["revision"],
+        grant,
+        inbox,
+        task=task if grant.startswith("dg_") else None,
+    )
     return inbox.get_nowait()
 
 
@@ -109,7 +116,7 @@ def test_capture_revalidates_delegated_grant_and_ancestor(authority_setup):
     assert _capture(authority, selectors, delegated).fingerprint
     expected = _ancestor(authority, selectors, ancestor).scope
     with authority.snapshot_access(
-        PRINCIPAL, selectors["project"], selectors["revision"], delegated
+        PRINCIPAL, selectors["project"], selectors["revision"], delegated, task="task-1"
     ) as scope:
         assert scope == expected
     with pytest.raises(AuthorityDenied):
@@ -120,7 +127,7 @@ def test_capture_revalidates_delegated_grant_and_ancestor(authority_setup):
     with (
         pytest.raises(AuthorityDenied),
         authority.snapshot_access(
-            PRINCIPAL, selectors["project"], selectors["revision"], delegated
+            PRINCIPAL, selectors["project"], selectors["revision"], delegated, task="task-1"
         ),
     ):
         pass
@@ -131,7 +138,7 @@ def test_generation_change_and_direct_revocation_invalidate_delegation(authority
     revoked = _issue(authority, selectors, ancestor, task="revoked")
     authority.revoke(revoked)
     with pytest.raises(AuthorityDenied):
-        _capture(authority, selectors, revoked)
+        _capture(authority, selectors, revoked, task="revoked")
     active = _issue(authority, selectors, ancestor)
     assert _capture(authority, selectors, active)
     previous = authority.generation()
@@ -612,3 +619,95 @@ def test_empty_limit_request_keeps_parent_and_profile_ceilings(tmp_path, asked):
     setup = make_delegation(tmp_path, parent_limits={"timeout_seconds": 15})
     fields = {} if asked is None else {"limits": asked}
     assert setup.delegate(**fields).scope.limits["timeout_seconds"] == 15
+
+
+# -- revisão do PR #171: o grant delegado só vale para a coleta da tarefa ----
+
+
+def _delegated_ref(delegation, task):
+    (row,) = [row for row in delegation.delegated_grants() if row["task_id"] == task.id]
+    return row["id"]
+
+
+def test_delegated_grant_is_refused_by_web_submit_get_and_cancel(delegation):
+    from kairos_security.service import AuditService
+
+    child = delegation.delegate()
+    delegated = _delegated_ref(delegation, child)
+    audit = AuditService(delegation.authority, delegation.state, anchor=delegation.anchor)
+    web_run = audit.submit(
+        principal=PRINCIPAL,
+        idempotency_key=str(uuid4()),
+        project=delegation.project,
+        revision=delegation.revision,
+        grant=delegation.selectors["grant"],
+    )
+    selectors = {"project": delegation.project, "revision": delegation.revision}
+    with pytest.raises(AuthorityDenied):
+        audit.submit(
+            principal=PRINCIPAL, idempotency_key=str(uuid4()), grant=delegated, **selectors
+        )
+    for run_id in (web_run, child.audit_run_id):
+        with pytest.raises(AuthorityDenied):
+            audit.get(run_id, principal=PRINCIPAL, grant=delegated)
+        with pytest.raises(AuthorityDenied):
+            audit.cancel(run_id, principal=PRINCIPAL, grant=delegated)
+    assert audit.get(web_run, principal=PRINCIPAL, grant=delegation.selectors["grant"])
+
+
+def test_delegated_grant_captures_only_for_its_own_task(delegation):
+    child = delegation.delegate()
+    other = delegation.delegate()
+    delegated = _delegated_ref(delegation, child)
+    selectors = delegation.selectors
+    for task in (None, other.id, "tarefa-inventada"):
+        inbox = queue.Queue(maxsize=1)
+        with pytest.raises(AuthorityDenied):
+            delegation.authority.capture(
+                PRINCIPAL, selectors["project"], selectors["revision"], delegated, inbox, task=task
+            )
+        with (
+            pytest.raises(AuthorityDenied),
+            delegation.authority.snapshot_access(
+                PRINCIPAL, selectors["project"], selectors["revision"], delegated, task=task
+            ),
+        ):
+            pass
+    inbox = queue.Queue(maxsize=1)
+    delegation.authority.capture(
+        PRINCIPAL, selectors["project"], selectors["revision"], delegated, inbox, task=child.id
+    )
+    assert inbox.get_nowait().fingerprint
+    with pytest.raises(AuthorityDenied):
+        delegation.authority.capture(
+            PRINCIPAL,
+            selectors["project"],
+            selectors["revision"],
+            selectors["grant"],
+            queue.Queue(maxsize=1),
+            task=child.id,
+        )
+
+
+def test_admitted_collection_refuses_grant_of_another_task(delegation):
+    from kairos_security.service import AuditService
+
+    first = delegation.delegate()
+    second = delegation.delegate()
+    audit = AuditService(delegation.authority, delegation.state, anchor=delegation.anchor)
+    with delegation.authority.delegation_ancestor(
+        PRINCIPAL, delegation.project, delegation.revision, delegation.ancestor
+    ) as ancestor:
+        scope = ancestor.scope
+    with pytest.raises(AuthorityDenied):
+        audit.collect_admitted(
+            second.audit_run_id,
+            principal=PRINCIPAL,
+            project=delegation.project,
+            revision=delegation.revision,
+            grant=_delegated_ref(delegation, first),
+            scope=scope,
+            collector_fd=-1,
+            timeout=5,
+            task=first.id,
+        )

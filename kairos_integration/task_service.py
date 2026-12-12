@@ -279,6 +279,7 @@ class TaskService:
                 scope=ancestor.scope,
                 collector_fd=collector_fd,
                 timeout=timeout,
+                task=task.id,
             )
         except AuthorityDenied:
             # Revogação depois de liberar o snapshot: o coletor já registrou

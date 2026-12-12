@@ -128,13 +128,22 @@ class AuditService:
         return run_id
 
     def collect_admitted(
-        self, run_id, *, principal, project, revision, grant, scope, collector_fd, timeout
+        self, run_id, *, principal, project, revision, grant, scope, collector_fd, timeout, task
     ) -> None:
         """Coleta de uma admissão já confirmada por outro serviço canônico (tarefa delegada).
 
-        A confirmação final revalida o mesmo grant, como em ``submit``.
+        A confirmação final revalida o mesmo grant, como em ``submit``. O grant
+        delegado só vale para a coleta cuja chave é ``task:<tarefa>``.
         """
         with _storage_errors():
+            with self._authority.active_audit_state():
+                row = self._runs.get(run_id, principal)
+            require(
+                row is not None
+                and type(task) is str
+                and row["idempotency_key"] == f"task:{task}"
+                and (row["project"], row["revision"]) == (project, revision)
+            )
             self._collect(
                 run_id,
                 principal=principal,
@@ -144,8 +153,11 @@ class AuditService:
                 scope=scope,
                 collector_fd=collector_fd,
                 timeout=timeout,
+                task=task,
             )
-            with self._authority.snapshot_access(principal, project, revision, grant) as current:
+            with self._authority.snapshot_access(
+                principal, project, revision, grant, task=task
+            ) as current:
                 require(current == scope)
 
     def block_admitted(self, run_id: str, code: str) -> None:
@@ -210,7 +222,17 @@ class AuditService:
         return True
 
     def _collect(
-        self, run_id, *, principal, project, revision, grant, scope, collector_fd, timeout=None
+        self,
+        run_id,
+        *,
+        principal,
+        project,
+        revision,
+        grant,
+        scope,
+        collector_fd,
+        timeout=None,
+        task=None,
     ):
         if self._finish_if_cancelled(run_id):
             return
@@ -225,6 +247,7 @@ class AuditService:
                 collector_fd=collector_fd,
                 timeout=self._timeout if timeout is None else timeout,
                 checkpoint=(self._db_path, self._anchor, run_id),
+                task=task,
             )
         except AuthorityDenied:
             self._fail(run_id, "authority_denied")
@@ -251,6 +274,7 @@ class AuditService:
                 execution="failed",
                 outcome="unknown",
                 error_code="audit_timeout",
+                task=task,
             )
             if terminal == "cancelled":
                 return
@@ -284,6 +308,7 @@ class AuditService:
             execution=execution,
             outcome=outcome,
             result=result,
+            task=task,
         )
 
     def _finish_result(
@@ -299,9 +324,12 @@ class AuditService:
         outcome,
         result=None,
         error_code=None,
+        task=None,
     ):
         try:
-            with self._authority.snapshot_access(principal, project, revision, grant) as current:
+            with self._authority.snapshot_access(
+                principal, project, revision, grant, task=task
+            ) as current:
                 require(current == scope)
                 return self._runs.finish(
                     run_id,

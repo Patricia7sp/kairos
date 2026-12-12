@@ -510,12 +510,21 @@ class AuditAuthority(AuthorityStore):
             )
 
     @contextmanager
-    def _snapshot_grant(self, principal, project, revision, grant, *, durable=False):
+    def _snapshot_grant(self, principal, project, revision, grant, *, durable=False, task=None):
+        """Grant Web, ou grant delegado só na coleta da tarefa à qual pertence.
+
+        Um ``dg_`` sem a tarefa correspondente é recusado: ele não vale como
+        ``read_snapshot`` geral em submissão, leitura ou cancelamento Web.
+        """
         require(type(grant) is str and (_GRANT.fullmatch(grant) or _DELEGATED.fullmatch(grant)))
+        delegated = _DELEGATED.fullmatch(grant) is not None
+        require(delegated == (task is not None))
         with self.connection() as db:
-            if _DELEGATED.fullmatch(grant):
+            if delegated:
                 require(isinstance(project, str) and project and isinstance(revision, str))
                 row = _delegated_grant(db, Clock.read(), principal, project, revision, ref=grant)
+                if row is not None and row["task_id"] != task:
+                    row = None
             else:
                 row = next(
                     current_grants(
@@ -536,14 +545,16 @@ class AuditAuthority(AuthorityStore):
             yield row
 
     @contextmanager
-    def snapshot_access(self, principal, project, revision, grant):
+    def snapshot_access(self, principal, project, revision, grant, *, task=None):
         """Vincula metadados de auditoria ao grant vigente e à exportação atestada no cadastro."""
-        with self._snapshot_grant(principal, project, revision, grant, durable=True) as row:
+        with self._snapshot_grant(
+            principal, project, revision, grant, durable=True, task=task
+        ) as row:
             yield SnapshotAccess(row["root_identity"], row["fingerprint"], row["epoch"])
 
     @contextmanager
-    def _guard(self, principal, project, revision, grant):
-        with self._snapshot_grant(principal, project, revision, grant) as row:
+    def _guard(self, principal, project, revision, grant, task=None):
+        with self._snapshot_grant(principal, project, revision, grant, task=task) as row:
             yield tuple(
                 row[k]
                 for k in (
@@ -559,12 +570,12 @@ class AuditAuthority(AuthorityStore):
                 )
             )
 
-    def capture(self, principal, project, revision, grant, inbox):
+    def capture(self, principal, project, revision, grant, inbox, *, task=None):
         """Só para adaptadores confiáveis; nunca passar o principal do payload."""
         require(type(inbox) is queue.Queue and inbox.maxsize > 0)
 
         def guard():
-            return self._guard(principal, project, revision, grant)
+            return self._guard(principal, project, revision, grant, task)
 
         try:
             with ExitStack() as stack:

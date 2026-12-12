@@ -51,7 +51,17 @@ _PROFILE = AuditProfile.SNAPSHOT_STATIC
 MAX_FINDING_REFS = 48
 FINDING_REF_VERSION = 1
 FINDING_RULE = r"[A-Z][A-Z0-9-]{0,31}"
-_FIELDS = ("home", "principal", "project", "revision", "grant", "scope", "timeout", "checkpoint")
+_FIELDS = (
+    "home",
+    "principal",
+    "project",
+    "revision",
+    "grant",
+    "scope",
+    "timeout",
+    "checkpoint",
+    "task",
+)
 _SCOPE_FIELDS = ("export_identity", "fingerprint", "policy_epoch")
 
 
@@ -107,14 +117,16 @@ def finding_refs(report, project: str) -> list[dict] | None:
     return sorted(refs, key=lambda item: item["ref"])
 
 
-def collect_snapshot(authority, *, principal, project, revision, grant, scope, checkpoint=None):
+def collect_snapshot(
+    authority, *, principal, project, revision, grant, scope, checkpoint=None, task=None
+):
     """Captura via autoridade real, roda os detectores e devolve a projeção sanitizada.
 
     Retorna ``(execution_state, policy_outcome, result)`` idêntico a ``service._collect``.
     Propaga ``AuthorityDenied``; relatório incoerente levanta ``InvalidAuditResult``.
     """
     inbox = queue.Queue(maxsize=1)
-    authority.capture(principal, project, revision, grant, inbox)
+    authority.capture(principal, project, revision, grant, inbox, task=task)
     snapshot = inbox.get_nowait()
     require(
         (snapshot.export_identity, snapshot.fingerprint)
@@ -167,6 +179,8 @@ def _read_request():
         raise ValueError("bad scope")
     if type(scope["policy_epoch"]) is not int:
         raise ValueError("bad scope")
+    if request["task"] is not None and type(request["task"]) is not str:
+        raise ValueError("bad task")
     checkpoint = request["checkpoint"]
     if (
         type(checkpoint) is not list
@@ -239,7 +253,11 @@ def main(argv) -> int:
 
         def checkpoint():
             with authority.snapshot_access(
-                request["principal"], request["project"], request["revision"], request["grant"]
+                request["principal"],
+                request["project"],
+                request["revision"],
+                request["grant"],
+                task=request["task"],
             ) as current:
                 require(current == scope)
                 if runs.cancel_requested(run_id):
@@ -253,6 +271,7 @@ def main(argv) -> int:
             grant=request["grant"],
             scope=scope,
             checkpoint=checkpoint,
+            task=request["task"],
         )
     except AuthorityDenied:
         _emit(out, {"status": "denied"})
