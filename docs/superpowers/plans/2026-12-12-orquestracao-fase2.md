@@ -85,6 +85,27 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
    consome tokens sem supervisão. Hoje não há agendamento configurado; a
    retomada é manual, a partir deste arquivo.
 
+## Higiene do repositório (HYG) — proposta, nada removido
+
+Triagem de 12/12 por estado do PR no GitHub. Comparar conteúdo não serve com
+squash-merge, porque a `main` evoluiu os mesmos arquivos depois.
+
+- **55 branches locais com PR `MERGED`**: removíveis com suas worktrees. Os commits
+  originais continuam em `refs/pull/*` no GitHub.
+- **PRs abertos antigos:** #101 (`docs/plano-skills-identify`) e #112
+  (`docs/plano-publicacao-skills-b2`). São planos de entregas já integradas
+  (#102–#104 e #114). Proposta: fechar com um comentário apontando as entregas.
+- **Cópias locais de revisão** (`pr-111`, `pr-112`, `pr-114`, `pr-121`, `pr121`,
+  `pr126`, `pr-147`) e as worktrees em `/tmp` marcadas como `prunable`:
+  removíveis.
+- **Sem PR, a decidir:** `experimento/reversa-forward` (experimento de cerca de 15 mil linhas),
+  `docs/reuso-ledger-por-checagem`, `fix/e03-diagnostico-{dom,transporte}`,
+  `fix/pr131-evidencias`, `fix/build-broker-base-lock`, `fix/cobertura-local-limpa`
+  e `docs/medicao-ledger-pos-b2` (PR fechado).
+- Diretórios não rastreados `.tZPSlS9/` e `.tg6r0Yp/` no checkout principal
+  contêm um backup `kairos-backup-*.tar.gz` e uma coleta de testes. Proposta:
+  revisar antes de remover, porque o backup pode ser dado sensível.
+
 ## Histórico de decisões da orquestração
 
 - **D-ORQ.1 (12/12):** diagnóstico refeito sobre `origin/main`. A estimativa
