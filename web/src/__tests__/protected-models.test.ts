@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
-import { el, expectRequest, http, json } from "./view-fixture";
+import { el, expectRequest, http, json, pendingRequest } from "./view-fixture";
 // @ts-expect-error Módulo JS da SPA.
 import { protectedModelsView } from "../../../kairos_web/ui/js/views/modelos-protegidos.js";
 
@@ -15,6 +15,47 @@ const catalog = {
 };
 const current = () => el("[data-protected-model-selected]").textContent;
 const status = () => el('[role="status"]').textContent;
+
+it.each([200, 503])("ignora resposta %i do catálogo após sair da rota", async code => {
+  const controller = new AbortController();
+  const finish = pendingRequest();
+  const ready = protectedModelsView(el("main"), {}, { signal: controller.signal });
+  expect(http.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+  const loading = current();
+  controller.abort();
+  await finish(json(catalog, code));
+  await ready;
+  expect(current()).toBe(loading);
+  expect(el("form").hidden).toBe(true);
+  expect(el("[data-protected-catalog-state]").hidden).toBe(true);
+});
+
+it.each([
+  ["troca", 200], ["troca", 503], ["reconsulta", 200], ["reconsulta", 503],
+] as const)("ignora a %s tardia com HTTP %i e não reativa controles após sair", async (stage, code) => {
+  const controller = new AbortController();
+  http.mockResolvedValueOnce(json(catalog));
+  await protectedModelsView(el("main"), {}, { signal: controller.signal });
+  const retry = stage === "reconsulta";
+  if (retry) http.mockResolvedValueOnce(json({}, 422));
+  const finish = pendingRequest();
+  const select = el<HTMLSelectElement>("select");
+  select.selectedIndex = 0;
+  const button = el<HTMLButtonElement>("button");
+  button.click();
+  if (retry) await vi.waitFor(() => expectRequest(2, "GET", `${path}?refresh=false`));
+  expect(http.mock.calls.at(-1)?.[1]?.signal).toBe(controller.signal);
+  const previous = current();
+  const message = status();
+  expect(message).toContain(retry ? "indisponível" : "Salvando");
+  controller.abort();
+  const selected = { provider: "local", model: "alpha", available: true };
+  await finish(json(retry ? { ...catalog, selected } : selected, code));
+  expect(current()).toBe(previous);
+  expect(status()).toBe(message);
+  expect(http).toHaveBeenCalledTimes(retry ? 3 : 2);
+  expect(select.disabled && button.disabled).toBe(true);
+});
 
 it("distingue provedores do mesmo modelo e salva uma vez usando só a sessão por cookie", async () => {
   vi.stubGlobal("__KAIROS_SESSION_TOKEN__", "legado");

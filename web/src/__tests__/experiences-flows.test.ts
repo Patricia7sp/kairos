@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
-import { el, expectRequest, http, json } from "./view-fixture";
+import { el, expectRequest, http, json, pendingRequest } from "./view-fixture";
 // @ts-expect-error Módulo JS da SPA.
 import { experienciasView } from "../../../kairos_web/ui/js/views/experiencias.js";
 
@@ -20,6 +20,44 @@ async function mount(data = list()) {
   await experienciasView(el("main"));
   await loaded();
 }
+
+it("não inicia uma rota já cancelada", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  el("main").textContent = "Outra tela";
+  await experienciasView(el("main"), {}, { signal: controller.signal });
+  expect(el("main").textContent).toBe("Outra tela");
+  expect(http).not.toHaveBeenCalled();
+});
+
+it.each([200, 503])("ignora carga %i em andamento ao cancelar a rota", async code => {
+  const controller = new AbortController();
+  const finish = pendingRequest();
+  await experienciasView(el("main"), {}, { signal: controller.signal });
+  expect(summary()).toContain("Carregando");
+  controller.abort();
+  await finish(json(list(), code));
+  expect(summary()).toContain("Carregando");
+  expect(refresh().disabled).toBe(true);
+  expect(document.querySelector("table, [role=alert]")).toBeNull();
+});
+
+it("desmontar remove também o listener de envio do formulário", async () => {
+  http.mockResolvedValueOnce(json(empty));
+  const dispose = await experienciasView(el("main"));
+  await loaded();
+  el("summary").click();
+  el<HTMLInputElement>('[name="trigger"]').value = "Gatilho";
+  el<HTMLInputElement>('[name="correction"]').value = "Correção";
+  const submit = el<HTMLButtonElement>('button[type="submit"]');
+  dispose();
+  // O refresh também consulta disposed. O submit depende da remoção do listener.
+  const event = new Event("submit", { cancelable: true });
+  el("form").dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(false);
+  expect(submit.disabled).toBe(false);
+  expect(http).toHaveBeenCalledOnce();
+});
 
 it("permite corrigir criação recusada e só limpa o formulário após confirmação", async () => {
   await mount(empty);
