@@ -19,8 +19,14 @@ from kairos_web import server
 @pytest.fixture
 def observed_api(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(server.app.state, "kairos_home", tmp_path, raising=False)
-    monkeypatch.setattr(server.app.state, "runtime_client", None, raising=False)
-    return TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN}), tmp_path
+    # Mantém a chave no app state: o lifespan pode remover o valor que instalou,
+    # tornando não idempotente o desfazer de um atributo originalmente ausente.
+    server.app.state.runtime_client = None
+    client = TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN})
+    yield client, tmp_path
+    # O lifespan pode remover o runtime_client que instalou ao iniciar. Deixe
+    # o atributo no valor original antes de monkeypatch desfazer a atribuição.
+    server.app.state.runtime_client = None
 
 
 def test_status_without_observation_does_not_claim_running_or_invent_model(observed_api):
