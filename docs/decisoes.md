@@ -759,7 +759,10 @@ Decisões que a integração respeita:
   **não** bloqueia merge, e **não** entra em `deploy.needs`. Ligar um gate
   bloqueante fica documentado, não ativado.
 - **Não rodar a suíte duas vezes.** O job `sonar` **consome** o `coverage.xml`
-  do job `tests` por artefato; não executa `pytest`.
+  do job `tests` e o `web/.coverage.vitest/lcov.info` do job `frontend`
+  pelos artefatos `coverage` e `coverage-js`. O `npm test --prefix web`
+  mede com V8 a SPA em `kairos_web/ui/js/**`. Os caminhos `SF:` são relativos
+  à raiz do repositório, mesmo com o Vitest instalado em `web/`.
 - **Cobertura inclui subprocessos.** 44 dos 210 arquivos de teste spawnam
   processos; sem instrumentar o filho o número sairia artificialmente baixo.
   O `coverage` (>=7.13) instala um `.pth` permanente que chama
@@ -788,10 +791,9 @@ Decisões que a integração respeita:
   revisão; não é alvo de otimização por agente autônomo — perseguir o número
   produz teste de fachada.
 
-Pendência de aprovação: criar o projeto no SonarCloud (confirmar
-`sonar.projectKey`/`sonar.organization`) e cadastrar o segredo `SONAR_TOKEN`.
-Até lá, a calibragem fina dos `multicriteria` e a decoração de PR ficam para o
-primeiro scan real.
+Para confirmar a análise, confira a revisão e o Quality Gate no SonarCloud.
+Em PR da SPA, verifique a importação do LCOV no log do scanner e a cobertura
+de `kairos_web/ui/js` no painel. O sucesso do envio não comprova aprovação.
 
 ---
 
