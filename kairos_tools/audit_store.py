@@ -155,6 +155,20 @@ def _schema(conn, ddl):
         conn.execute(statement)
 
 
+def _flock_within(fd, timeout: float) -> None:
+    """Trava exclusiva com prazo: `BlockingIOError` se não vier até `timeout` segundos."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(0.02, remaining))
+
+
 @dataclass(frozen=True, slots=True)
 class CollectorLease:
     descriptor: int
@@ -221,8 +235,11 @@ class AuthorityStore:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     @contextmanager
-    def connection(self, *, initialize=False, write=False):
-        with self._connection(initialize=initialize, write=write) as (conn, _):
+    def connection(self, *, initialize=False, write=False, lock_timeout=None):
+        with self._connection(initialize=initialize, write=write, lock_timeout=lock_timeout) as (
+            conn,
+            _,
+        ):
             yield conn
 
     @contextmanager
@@ -235,6 +252,7 @@ class AuthorityStore:
         restore=False,
         nowait=False,
         offline=False,
+        lock_timeout=None,
     ):
         with ExitStack() as stack:
             directory, _ = open_directory(stack, self.home)
@@ -244,8 +262,11 @@ class AuthorityStore:
                 flags |= os.O_CREAT | os.O_EXCL
             lock = open_fd(stack, LOCK, flags, parent=directory)
             _private(lock)
-            lock_mode = fcntl.LOCK_EX | fcntl.LOCK_NB if nowait else fcntl.LOCK_EX
-            fcntl.flock(lock, lock_mode)
+            if lock_timeout is not None:
+                _flock_within(lock, lock_timeout)
+            else:
+                lock_mode = fcntl.LOCK_EX | fcntl.LOCK_NB if nowait else fcntl.LOCK_EX
+                fcntl.flock(lock, lock_mode)
             same_entry(directory, LOCK, lock)
             if offline:
                 require_sqlite_without_sidecars(directory, DB)

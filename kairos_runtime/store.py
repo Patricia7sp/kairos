@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import os
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -18,9 +19,42 @@ __all__ = ["RuntimeStore"]
 _T = TypeVar("_T")
 
 
+#: Prazo, em segundos, para obter a trava da autoridade de projeto na admissão
+#: vinculada. Esgotado, a admissão devolve `unavailable` repetível.
+AUTHORITY_LOCK_TIMEOUT = 5.0
+
+
+@contextmanager
+def _authority_guard(project_authority, bound, lock_timeout: float):
+    """Entra na guarda do vínculo traduzindo só as falhas da autoridade."""
+    from kairos_tools.audit_store import AuthorityDenied
+
+    guard = project_authority.runtime_project_guard(
+        bound.principal, bound.project, bound.revision, lock_timeout=lock_timeout
+    )
+    with ExitStack() as stack:
+        try:
+            current = stack.enter_context(guard)
+        except AuthorityDenied:
+            raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
+        except BlockingIOError:
+            raise RuntimeErrorInfo(
+                "unavailable", "autoridade de projeto ocupada; tente novamente", True
+            ) from None
+        yield current
+
+
 class RuntimeStore:
-    def __init__(self, db_path: str | os.PathLike[str]) -> None:
+    def __init__(
+        self, db_path: str | os.PathLike[str], *, authority_lock_timeout: float | None = None
+    ) -> None:
         self._db_path = Path(db_path)
+        self._lock_timeout = authority_lock_timeout
+
+    def _authority_lock_timeout(self) -> float:
+        if self._lock_timeout is not None:
+            return self._lock_timeout
+        return AUTHORITY_LOCK_TIMEOUT
 
     async def owned(self, turn_id, holder, generation, operation, *args, allow_expired=False):
         return await self._call(
@@ -121,17 +155,12 @@ class RuntimeStore:
                 return repo.admit(session_id, key, content)
             if project_authority is None:
                 raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
-            from kairos_tools.audit_store import AuthorityDenied
-
-            try:
-                with project_authority.runtime_project_guard(
-                    bound.principal, bound.project, bound.revision
-                ) as current:
-                    if current != bound:
-                        raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
-                    return repo.admit(session_id, key, content)
-            except AuthorityDenied:
-                raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
+            with _authority_guard(
+                project_authority, bound, self._authority_lock_timeout()
+            ) as current:
+                if current != bound:
+                    raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
+                return repo.admit(session_id, key, content)
 
         return await self._call(admit)
 

@@ -190,7 +190,7 @@ class _StableAuthority:
         self._root = root
 
     @contextmanager
-    def runtime_project_guard(self, principal, project, revision):
+    def runtime_project_guard(self, principal, project, revision, *, lock_timeout=None):
         stat = self._root.stat()
         yield RuntimeProject(
             principal, project, revision, str(self._root), stat.st_dev, stat.st_ino, "identity"

@@ -417,3 +417,49 @@ def test_socket_session_reads_omit_export_path_of_bound_session(
         assert response["project_id"] == first
         assert response["requested_cwd"] is None and response["canonical_cwd"] is None
         assert str(roots[0]) not in repr(response)
+
+
+def test_bound_admission_gives_up_on_busy_authority_lock(
+    projects, assistant_broker, tmp_path, monkeypatch
+):
+    import fcntl
+    import os
+
+    from kairos_runtime import RuntimeErrorInfo
+    from kairos_runtime import store as runtime_store
+    from kairos_tools.audit_store import LOCK
+
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    with closing(connect(tmp_path / "state.db")) as db:
+        repo = RuntimeRepository(db)
+        repo.create_session(
+            RuntimeSession("legacy", "codex", str(roots[1]), "read_only"),
+            "web",
+            allowed_directories=(str(roots[1]),),
+        )
+        repo.bind_thread("legacy", "thread-legacy", capabilities("text"))
+    monkeypatch.setattr(runtime_store, "AUTHORITY_LOCK_TIMEOUT", 0.3)
+    broker, _ = assistant_broker
+
+    async def submit(session, key):
+        async with asyncio.timeout(5):
+            return await broker.submit(session, "conteúdo interno", key)
+
+    holder = os.open(authority.home / LOCK, os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with start_blocking_portal() as portal:
+            started = time.monotonic()
+            with pytest.raises(RuntimeErrorInfo) as busy:
+                portal.call(submit, "bound", "while-locked")
+            assert time.monotonic() - started < 3
+            assert busy.value.code == "unavailable" and busy.value.retryable
+            assert portal.call(submit, "legacy", "legacy-unaffected")
+            fcntl.flock(holder, fcntl.LOCK_UN)
+            assert portal.call(submit, "bound", "after-release")
+    finally:
+        os.close(holder)

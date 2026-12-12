@@ -244,9 +244,9 @@ class AuditAuthority(AuthorityStore):
             return bound
 
     @contextmanager
-    def runtime_project_guard(self, principal, project, revision, *, grant=None):
+    def runtime_project_guard(self, principal, project, revision, *, grant=None, lock_timeout=None):
         require(isinstance(project, str) and bool(project) and isinstance(revision, str))
-        with self.connection() as db:
+        with self.connection(lock_timeout=lock_timeout) as db:
             row = next(
                 current_grants(
                     db,
