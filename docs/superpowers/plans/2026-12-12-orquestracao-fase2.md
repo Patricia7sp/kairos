@@ -380,6 +380,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 
 - **12/12 18:58 UTC (retomada automática):** a `main` está em `547cca7` (#170, devcontainer, integrado pela sessão Codex), com CI em execução. O deploy anterior (`e561c0f`) está verde, o gate da `main` está `OK` e o `/api/health` responde ok. O #171 tem CI verde, mas o código está em correção; o #172 tem CI em curso e está em revisão. Três agentes ativos (Opus E4.2, Fable E1.7, Opus FD-1) mais o orquestrador: no teto, então nada novo foi despachado. Na fila, quando abrir vaga: FD-2 e E1.7-impl.
 
+- **12/12 20:58 UTC (retomada automática):** a `main` está em `547cca7`, com CI e deploy verdes, gate `OK` e `/api/health` ok. Três agentes ativos (Opus em E4.2/#171 no último ajuste, Fable em E1.7/#172 na 3ª rodada, Opus em FD-1/#174 com a retenção híbrida) mais o orquestrador: no teto, nada novo despachado. Fila de merge quando a revisão e o CI estiverem verdes: #171 → #172 → #174, um por lote. Na fila de despacho: FD-2 e E1.7-impl.
+
 ## Como retomar
 
 1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
