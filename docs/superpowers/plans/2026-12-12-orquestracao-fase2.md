@@ -58,7 +58,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
 | E4.1 | TaskRecord tipo `runtime` | Codex | em execução | E4-D, E2-L | `plans/2026-12-10-tarefas-runtime-e41.md` |
 | E1.5 | AuditRun persistido e supervisionado | Codex | em execução | E4-D | testes `test_audit_{service,persistence,recovery,restore,limits}` |
-| E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | em revisão (Fable); `feat/e13-perfis-runtime-dependencias` até `1b6ef36`; 73 testes de segurança verificados pelo orquestrador | — | `tests/test_security_{runtime,dependency}_profile.py`; sem rede |
+| E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | corrigindo as ressalvas do Fable: 2 altas de falso pass em dependências (manifesto não suportado e lock não correlacionado), 13 mutações sobreviventes | — | nenhum `not_applicable` ou pass sem condição verificável; mutações mortas |
 | E1.3-int | Ligar os perfis ao runtime (inspeção do worker vivo), à Web e ao `AuditService` | Opus | aguarda | merge de E1.3 e E1.5 | perfis anunciados como ativos só quando ligados |
 | E1.3-ext | Consulta externa de advisories | — | bloqueado | decisão da usuária sobre o serviço e o egress | — |
 | E1.6 | Eventos de segurança, retenção e investigação | Opus (`claude-agent/opus`) | corrigindo as ressalvas do Fable: 1 alta (tráfego anônimo enche o teto em ~66 min e cega o diário), 5 médias, conflito com #153 | — | evento vinculado continua `written` sob inundação anônima |
@@ -145,6 +145,14 @@ squash-merge, porque a `main` evoluiu os mesmos arquivos depois.
   `uv run python -m pytest --basetemp="$TMPDIR/pt"`.
 - Cerca de 2 GB do `/tmp` são sobras da validação do PR #150 pela sessão Codex
   (`/tmp/kairos-pr150-*`). Não foram removidas: pertencem a outra sessão.
+
+## Pendência de verificação levantada na revisão
+
+- O Fable suspeita que o `docker inspect` real substitua `seccomp=<caminho>` pelo
+  JSON do perfil. Nesse caso, `WorkerPolicy.validate` e o controle de seccomp
+  nunca casariam no modo sandbox. O comportamento é anterior a esta orquestração;
+  confirmar com `KAIROS_RUNTIME_SANDBOX_TEST=1` antes de ligar o E1.3 ao runtime
+  (E1.3-int).
 
 ## Como retomar
 
