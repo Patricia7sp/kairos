@@ -25,7 +25,7 @@ pytest_plugins = ("test_assistant_authority",)
 
 
 @pytest.fixture
-def assistant_broker(projects, tmp_path, monkeypatch):
+def assistant_broker(projects, tmp_path, app_state_patcher):
     authority, roots, _ = projects
     runtime_store = RuntimeStore(tmp_path / "state.db")
     socket_path = tmp_path / "broker.sock"
@@ -50,9 +50,9 @@ def assistant_broker(projects, tmp_path, monkeypatch):
             finally:
                 await service.aclose()
 
-    monkeypatch.setattr(server.app.state, "kairos_home", tmp_path, raising=False)
+    app_state_patcher.set(server.app.state, "kairos_home", tmp_path)
     client = RuntimeClient(socket_path)
-    monkeypatch.setattr(server.app.state, "runtime_client", client, raising=False)
+    app_state_patcher.set(server.app.state, "runtime_client", client)
     with start_blocking_portal() as portal, portal.wrap_async_context_manager(run()) as runtime:
         yield client, runtime
 
@@ -95,7 +95,7 @@ def bound_project_sessions(projects, tmp_path, assistant_broker):
 
 
 def test_overview_reads_only_bound_project_and_revalidates_grant(
-    projects, bound_project_sessions, assistant_broker, monkeypatch
+    projects, bound_project_sessions, assistant_broker, app_state_patcher
 ):
     authority, roots, (first, second) = projects
     view, task = bound_project_sessions
@@ -139,7 +139,7 @@ def test_overview_reads_only_bound_project_and_revalidates_grant(
             yield RuntimeEvent(1, "second", session_id, task.turn_id, 2, "v1:one:2", "text", {})
 
     broker, _ = assistant_broker
-    monkeypatch.setattr(server.app.state, "runtime_client", Runtime(broker.socket_path))
+    app_state_patcher.set(server.app.state, "runtime_client", Runtime(broker.socket_path))
     ticket = client.post("/api/auth/ws-ticket").json()["ticket"]
     with client.websocket_connect(f"/ws/runtime?token={ticket}") as ws:
         ws.send_json({"type": "subscribe", "session_id": "one"})
@@ -189,9 +189,9 @@ def test_bad_export_does_not_hide_other_projects(projects, bound_project_session
 
 
 def test_broker_unavailable_hides_bound_sessions_only(
-    bound_project_sessions, tmp_path, monkeypatch
+    bound_project_sessions, tmp_path, app_state_patcher
 ):
-    monkeypatch.setattr(
+    app_state_patcher.set(
         server.app.state, "runtime_client", RuntimeClient(tmp_path / "missing.sock")
     )
     client = TestClient(server.app)
