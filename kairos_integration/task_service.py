@@ -24,6 +24,8 @@ from kairos_integration.task_contract import (
     AuditTaskRequest,
     ChildContext,
     ChildResult,
+    TaskStatus,
+    audit_task_state,
 )
 from kairos_integration.task_scope import SNAPSHOT_STATIC, DelegationDenied
 from kairos_security.audit_process import AuditProcessFailed, validate_report
@@ -204,16 +206,35 @@ class TaskService:
         timeout = min(task.scope.limits["timeout_seconds"], task.deadline - time.time())
         if timeout <= 0:
             self._block(task, "deadline_exceeded")
-        self._audit.collect_admitted(
-            task.audit_run_id,
-            principal=request.principal,
-            project=request.project,
-            revision=request.revision,
-            grant=delegated,
-            scope=ancestor.scope,
-            collector_fd=collector_fd,
-            timeout=timeout,
+        try:
+            self._audit.collect_admitted(
+                task.audit_run_id,
+                principal=request.principal,
+                project=request.project,
+                revision=request.revision,
+                grant=delegated,
+                scope=ancestor.scope,
+                collector_fd=collector_fd,
+                timeout=timeout,
+            )
+        except AuthorityDenied:
+            # Revogação depois de liberar o snapshot: o coletor já registrou
+            # `authority_denied` na fonte, sem resultado entregue.
+            raise DelegationBlocked(self._denial_code(task), task) from None
+
+    def status(self, task_id: str, *, principal: str, grant: str) -> TaskStatus:
+        """Estado público pela coleta canônica, com leitura sob autorização vigente."""
+        with _storage_errors():
+            row = self._tasks.audit_task(task_id, principal)
+        try:
+            run = self._audit.get(row["audit_run_id"], principal=principal, grant=grant)
+        except AuthorityDenied:
+            raise DelegationDenied("reference_denied") from None
+        coverage = bool(run.result and run.result.get("coverage_complete"))
+        state, cause = audit_task_state(
+            run.execution_state, run.policy_outcome, run.error_code, coverage
         )
+        return TaskStatus(task_id, state, cause, run.execution_state, run.policy_outcome)
 
     def _denial_code(self, task, *, expired: bool = True) -> str:
         if expired and task.deadline <= time.time():

@@ -133,3 +133,33 @@ class ChildResult:
     policy_outcome: str
     data: Mapping[str, Any] = field(repr=False)
     trusted: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TaskStatus:
+    """Estado público calculado na leitura a partir da fonte canônica."""
+
+    task_id: str
+    state: str
+    cause: str | None
+    execution_state: str
+    policy_outcome: str
+
+
+def audit_task_state(execution_state, policy_outcome, error_code, coverage_complete):
+    """Projeção do desenho: cobertura parcial é inconclusiva; prazo exige motivo da fonte."""
+    if execution_state == "running":
+        return "running", None
+    if execution_state == "interrupted":
+        return "interrupted", error_code
+    if execution_state == "cancelled":
+        return "cancelled", None
+    if execution_state == "failed" and error_code in ("deadline_exceeded", "audit_timeout"):
+        return "timed_out", error_code
+    if execution_state == "completed" and coverage_complete and policy_outcome != "unknown":
+        return "succeeded", None
+    if execution_state in ("completed", "partial") or (
+        execution_state == "failed" and error_code is None
+    ):
+        return "failed", "audit_inconclusive"
+    return "failed", error_code
