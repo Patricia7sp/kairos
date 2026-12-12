@@ -549,6 +549,14 @@ Interfaces fechadas no mesmo incremento:
 - Grant da CLI por `--grant-stdin`, `--grant-file` (`0600`) ou `KAIROS_AUDIT_GRANT`; `--grant VALOR` recusado.
 - Evento `audit.findings_changed` no catálogo E1.6.
 
+Ressalvas da revisão independente (PR #172), fechadas:
+
+- Monitor `security_audit` só nasce por `create_security_audit_job` (`JobStore.create(..., authorized=True)`); API `POST /api/cron/jobs`, `PUT .../monitor` (tipo restrito a `script`/`calendar`), blueprints e CLI genérica recebem 422/`AuditActivationRequired`.
+- Resolução exige execução `completed`, cobertura completa, mesma base e nenhum check que deixou de estar `completed` (inclusive para `not_applicable`).
+- `findings` tem uma `ref` por ocorrência e o pai exige `len(findings) == soma das contagens`; `validate_audit_result(..., legacy=True)` lê resultados antigos sem o campo.
+- `times` recusado no monitor de auditoria; processo Web recusa abrir a autoridade (`audit_unavailable_web_process`); vaga do coletor ocupada vira `pending` sem alerta.
+- Testes de mutação em tests/test_cron_security_hardening.py: as 23 mutações listadas na revisão morrem.
+
 Pendências:
 
 - E1.4a: consulta pública `AuditAuthority.current_read_grant(principal, project, revision) -> str | None`; o monitor usa `current_grants` do módulo de autorização, como audit_exceptions.
