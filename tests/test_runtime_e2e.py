@@ -159,7 +159,9 @@ def _approval_event(web: TestClient, session_id: str, cursor: str | None = None)
     return approval
 
 
-def test_fake_web_cli_restart_preserva_journal_sem_duplicar_turn_start(tmp_path, monkeypatch):
+def test_fake_web_cli_restart_preserva_journal_sem_duplicar_turn_start(
+    tmp_path, monkeypatch, app_state_patcher
+):
     home = tmp_path / "home"
     project = tmp_path / "project"
     project.mkdir()
@@ -184,11 +186,11 @@ def test_fake_web_cli_restart_preserva_journal_sem_duplicar_turn_start(tmp_path,
 
     process = _start(home, audit)
     state = server.app.state
-    monkeypatch.setattr(state, "kairos_home", home, raising=False)
+    app_state_patcher.set(state, "kairos_home", home)
     from kairos_runtime import RuntimeClient
 
     runtime_client = RuntimeClient(home / "run" / "runtime.sock")
-    state.runtime_client = runtime_client
+    app_state_patcher.set(state, "runtime_client", runtime_client)
     try:
         with TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN}) as web:
             created = web.post(
@@ -222,7 +224,7 @@ def test_fake_web_cli_restart_preserva_journal_sem_duplicar_turn_start(tmp_path,
         _stop(process)
         process = _start(home, audit)
         runtime_client = RuntimeClient(home / "run" / "runtime.sock")
-        state.runtime_client = runtime_client
+        app_state_patcher.set(state, "runtime_client", runtime_client)
         with TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN}) as web:
             assert _events_until_end(web, session_id) == first_journal
             assert json.loads(audit.read_text(encoding="utf-8"))["turn_start"] == 1
@@ -253,8 +255,10 @@ def test_fake_web_cli_restart_preserva_journal_sem_duplicar_turn_start(tmp_path,
                 "turn_start": 2,
             }
     finally:
-        _stop(process)
-        state.runtime_client = None
+        try:
+            _stop(process)
+        finally:
+            app_state_patcher.restore()
 
 
 def test_host_process_observa_falha_antecipada_do_serve_runtime(tmp_path):

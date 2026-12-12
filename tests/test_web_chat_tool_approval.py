@@ -23,8 +23,8 @@ class StubService:
             )
 
 
-def post(service, *, approval_id="a1", decision="allow", session_id="s1"):
-    server.app.state.interaction_service = service
+def post(service, app_state_patcher, *, approval_id="a1", decision="allow", session_id="s1"):
+    app_state_patcher.set(server.app.state, "interaction_service", service)
     with TestClient(app, headers={TOKEN_HEADER: SESSION_TOKEN}) as client:
         return client.post(
             f"/api/chat/sessions/{session_id}/tool-approvals/{approval_id}",
@@ -32,31 +32,31 @@ def post(service, *, approval_id="a1", decision="allow", session_id="s1"):
         )
 
 
-def test_allow_decision_resolves_pending_approval():
+def test_allow_decision_resolves_pending_approval(app_state_patcher):
     service = StubService()
-    response = post(service)
+    response = post(service, app_state_patcher)
     assert response.status_code == 200
     assert response.json() == {"status": "decided"}
     assert service.decisions == [("a1", "s1", "allow")]
 
 
-def test_deny_decision_is_forwarded_verbatim():
+def test_deny_decision_is_forwarded_verbatim(app_state_patcher):
     service = StubService()
-    response = post(service, decision="deny")
+    response = post(service, app_state_patcher, decision="deny")
     assert response.status_code == 200
     assert service.decisions == [("a1", "s1", "deny")]
 
 
-def test_unknown_decision_is_rejected_before_the_service():
+def test_unknown_decision_is_rejected_before_the_service(app_state_patcher):
     service = StubService()
-    response = post(service, decision="maybe")
+    response = post(service, app_state_patcher, decision="maybe")
     assert response.status_code == 400
     assert response.json() == {"error": "approval_invalid_decision"}
     assert service.decisions == []
 
 
-def test_missing_body_decision_is_rejected():
-    server.app.state.interaction_service = StubService()
+def test_missing_body_decision_is_rejected(app_state_patcher):
+    app_state_patcher.set(server.app.state, "interaction_service", StubService())
     with TestClient(app, headers={TOKEN_HEADER: SESSION_TOKEN}) as client:
         response = client.post("/api/chat/sessions/s1/tool-approvals/a1", json={})
     assert response.status_code == 400
@@ -72,14 +72,14 @@ def test_missing_body_decision_is_rejected():
         ("approval_invalid_decision", 400),
     ],
 )
-def test_service_error_kinds_map_to_http_statuses(error_kind, status):
-    response = post(StubService(error_kind=error_kind))
+def test_service_error_kinds_map_to_http_statuses(error_kind, status, app_state_patcher):
+    response = post(StubService(error_kind=error_kind), app_state_patcher)
     assert response.status_code == status
     assert response.json() == {"error": error_kind}
 
 
-def test_missing_service_reports_unavailable():
-    server.app.state.interaction_service = object()
+def test_missing_service_reports_unavailable(app_state_patcher):
+    app_state_patcher.set(server.app.state, "interaction_service", object())
     with TestClient(app, headers={TOKEN_HEADER: SESSION_TOKEN}) as client:
         response = client.post(
             "/api/chat/sessions/s1/tool-approvals/a1", json={"decision": "allow"}

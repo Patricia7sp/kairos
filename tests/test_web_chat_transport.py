@@ -221,22 +221,13 @@ def fake_service(protocol_events: tuple[InteractionEvent, ...]) -> FakeInteracti
 
 
 @pytest.fixture
-def auth_client(fake_service: FakeInteractionService):
-    state = server.app.state
-    previous = getattr(state, "interaction_service", None)
-    had_previous = hasattr(state, "interaction_service")
-    state.interaction_service = fake_service
-    try:
-        with TestClient(
-            server.app,
-            headers={server.TOKEN_HEADER: server.SESSION_TOKEN},
-        ) as client:
-            yield client
-    finally:
-        if had_previous:
-            state.interaction_service = previous
-        elif hasattr(state, "interaction_service"):
-            del state.interaction_service
+def auth_client(fake_service: FakeInteractionService, app_state_patcher):
+    app_state_patcher.set(server.app.state, "interaction_service", fake_service)
+    with TestClient(
+        server.app,
+        headers={server.TOKEN_HEADER: server.SESSION_TOKEN},
+    ) as client:
+        yield client
 
 
 def test_websocket_emite_todo_protocolo_v1_e_preserva_campos_compativeis(
@@ -458,30 +449,23 @@ def test_websocket_chat_serializes_runtime_events_with_canonical_wire(
         assert ws.receive_json() == runtime_event_to_json(event)
 
 
-def test_websocket_chat_redacts_runtime_errors() -> None:
+def test_websocket_chat_redacts_runtime_errors(app_state_patcher) -> None:
     from starlette.websockets import WebSocketDisconnect
 
-    state = server.app.state
-    previous = getattr(state, "interaction_service", None)
-    had_previous = hasattr(state, "interaction_service")
-    state.interaction_service = RuntimeUnavailableInteractionService()
-    try:
-        with (
-            TestClient(
-                server.app,
-                headers={server.TOKEN_HEADER: server.SESSION_TOKEN},
-            ) as client,
-            client.websocket_connect("/ws/chat") as ws,
-        ):
-            ws.send_json({"type": "message", "protocol": 1, "content": "execute"})
-            payload = ws.receive_json()
-            with pytest.raises(WebSocketDisconnect) as closed:
-                ws.receive_json()
-    finally:
-        if had_previous:
-            state.interaction_service = previous
-        elif hasattr(state, "interaction_service"):
-            del state.interaction_service
+    app_state_patcher.set(
+        server.app.state, "interaction_service", RuntimeUnavailableInteractionService()
+    )
+    with (
+        TestClient(
+            server.app,
+            headers={server.TOKEN_HEADER: server.SESSION_TOKEN},
+        ) as client,
+        client.websocket_connect("/ws/chat") as ws,
+    ):
+        ws.send_json({"type": "message", "protocol": 1, "content": "execute"})
+        payload = ws.receive_json()
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
 
     assert payload == {"error": public_error("unavailable")}
     assert closed.value.code == 1012
@@ -489,45 +473,37 @@ def test_websocket_chat_redacts_runtime_errors() -> None:
     assert "private-runtime-sentinel" not in str(closed.value)
 
 
-def test_websocket_fecha_1011_sem_expor_excecao_inesperada() -> None:
+def test_websocket_fecha_1011_sem_expor_excecao_inesperada(app_state_patcher) -> None:
     from starlette.websockets import WebSocketDisconnect
 
-    state = server.app.state
-    state.interaction_service = FailingInteractionService()
-    try:
-        with (
-            TestClient(
-                server.app,
-                headers={server.TOKEN_HEADER: server.SESSION_TOKEN},
-            ) as client,
-            client.websocket_connect("/ws/chat") as ws,
-        ):
-            ws.send_json({"type": "message", "protocol": 1, "content": "oi"})
-            with pytest.raises(WebSocketDisconnect) as caught:
-                ws.receive_json()
-    finally:
-        del state.interaction_service
+    app_state_patcher.set(server.app.state, "interaction_service", FailingInteractionService())
+    with (
+        TestClient(
+            server.app,
+            headers={server.TOKEN_HEADER: server.SESSION_TOKEN},
+        ) as client,
+        client.websocket_connect("/ws/chat") as ws,
+    ):
+        ws.send_json({"type": "message", "protocol": 1, "content": "oi"})
+        with pytest.raises(WebSocketDisconnect) as caught:
+            ws.receive_json()
 
     assert caught.value.code == 1011
     assert "segredo-interno" not in str(caught.value)
 
 
-def test_websocket_fecha_stream_quando_cliente_desconecta() -> None:
-    state = server.app.state
+def test_websocket_fecha_stream_quando_cliente_desconecta(app_state_patcher) -> None:
     fake = CleanupInteractionService()
-    state.interaction_service = fake
-    try:
-        with (
-            TestClient(
-                server.app,
-                headers={server.TOKEN_HEADER: server.SESSION_TOKEN},
-            ) as client,
-            client.websocket_connect("/ws/chat") as ws,
-        ):
-            ws.send_json({"type": "message", "protocol": 1, "content": "oi"})
-            assert ws.receive_json()["finish_reason"] == "first"
-    finally:
-        del state.interaction_service
+    app_state_patcher.set(server.app.state, "interaction_service", fake)
+    with (
+        TestClient(
+            server.app,
+            headers={server.TOKEN_HEADER: server.SESSION_TOKEN},
+        ) as client,
+        client.websocket_connect("/ws/chat") as ws,
+    ):
+        ws.send_json({"type": "message", "protocol": 1, "content": "oi"})
+        assert ws.receive_json()["finish_reason"] == "first"
 
     assert fake.stream_closed.wait(timeout=1)
 
@@ -575,7 +551,7 @@ def test_tradutor_exige_protocol_inteiro_real(protocol: object) -> None:
 
 
 def test_lifecycle_constroi_uma_vez_com_home_fornecido_e_fecha_servico_owned(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_state_patcher
 ) -> None:
     fake = FakeInteractionService()
     built_homes: list[Path] = []
@@ -586,9 +562,8 @@ def test_lifecycle_constroi_uma_vez_com_home_fornecido_e_fecha_servico_owned(
 
     state = server.app.state
     monkeypatch.setattr(server, "build_interaction_service", build)
-    monkeypatch.setattr(state, "kairos_home", tmp_path, raising=False)
-    if hasattr(state, "interaction_service"):
-        del state.interaction_service
+    app_state_patcher.set(state, "kairos_home", tmp_path)
+    app_state_patcher.delete(state, "interaction_service")
 
     with TestClient(server.app):
         assert server.app.state.interaction_service is fake
@@ -599,7 +574,7 @@ def test_lifecycle_constroi_uma_vez_com_home_fornecido_e_fecha_servico_owned(
 
 
 def test_websocket_persiste_no_mesmo_home_que_rest_le(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_state_patcher
 ) -> None:
     from kairos_integration import composition
 
@@ -615,9 +590,8 @@ def test_websocket_persiste_no_mesmo_home_que_rest_le(
     state = server.app.state
     monkeypatch.setenv("KAIROS_HOME", str(environment_home))
     monkeypatch.setattr(composition, "build_provider_gateway", lambda _home: gateway)
-    monkeypatch.setattr(state, "kairos_home", app_home, raising=False)
-    if hasattr(state, "interaction_service"):
-        del state.interaction_service
+    app_state_patcher.set(state, "kairos_home", app_home)
+    app_state_patcher.delete(state, "interaction_service")
 
     with TestClient(
         server.app,
@@ -645,7 +619,7 @@ def test_websocket_persiste_no_mesmo_home_que_rest_le(
 
 
 def test_sessao_agent_runtime_sem_host_recusa_nomeada_e_NAO_degrada_para_model(
-    tmp_path: Path,
+    tmp_path: Path, app_state_patcher
 ) -> None:
     """Fronteira fail-closed do turno de agent runtime na web.
 
@@ -696,10 +670,7 @@ def test_sessao_agent_runtime_sem_host_recusa_nomeada_e_NAO_degrada_para_model(
     finally:
         db.close()
 
-    state = server.app.state
-    previous = getattr(state, "interaction_service", None)
-    had_previous = hasattr(state, "interaction_service")
-    state.interaction_service = router
+    app_state_patcher.set(server.app.state, "interaction_service", router)
     erro = None
     codigo = None
     try:
@@ -721,10 +692,6 @@ def test_sessao_agent_runtime_sem_host_recusa_nomeada_e_NAO_degrada_para_model(
                 ws.receive_json()
             codigo = raised.value.code
     finally:
-        if had_previous:
-            state.interaction_service = previous
-        elif hasattr(state, "interaction_service"):
-            del state.interaction_service
         asyncio.run(router.aclose())
 
     assert erro == {"error": public_error("unavailable")}

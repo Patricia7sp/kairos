@@ -7,11 +7,11 @@ from fastapi.testclient import TestClient
 
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, app_state_patcher):
     from kairos_web.settings_api import router
 
     app = FastAPI()
-    app.state.kairos_home = tmp_path
+    app_state_patcher.set(app.state, "kairos_home", tmp_path)
     app.include_router(router)
     with TestClient(app) as instance:
         yield instance
@@ -52,10 +52,10 @@ def test_invalid_generation_does_not_overwrite_config_or_echo_input(client, tmp_
     assert "secret-value" not in result.text
 
 
-def test_settings_are_mounted_in_authenticated_application(tmp_path, monkeypatch):
+def test_settings_are_mounted_in_authenticated_application(tmp_path, app_state_patcher):
     from kairos_web.server import SESSION_TOKEN, TOKEN_HEADER, app
 
-    monkeypatch.setattr(app.state, "kairos_home", tmp_path, raising=False)
+    app_state_patcher.set(app.state, "kairos_home", tmp_path)
     application = TestClient(app, headers={TOKEN_HEADER: SESSION_TOKEN})
     assert TestClient(app).put("/api/settings", json={"generation": {}}).status_code == 401
     saved = application.put("/api/settings", json={"generation": {"max_tokens": 128}})

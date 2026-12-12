@@ -48,14 +48,16 @@ def test_seeder_refuses_provider_credentials_before_patching(tmp_path, monkeypat
         pytest.fail("credencial herdada aceita")
 
 
-def test_gateway_seam_drives_real_chat_deny_http_and_persisted_record(tmp_path, monkeypatch):
+def test_gateway_seam_drives_real_chat_deny_http_and_persisted_record(
+    tmp_path, monkeypatch, app_state_patcher
+):
     monkeypatch.setenv("KAIROS_E03_TEMPORARY", "1")
     execute = AsyncMock(side_effect=AssertionError("ferramenta negada não pode executar"))
     monkeypatch.setattr("kairos_integration.interaction_service.execute_chat_tool", execute)
     with install_gateway_seam(profile(tmp_path)):
-        monkeypatch.delattr(server.app.state, "interaction_service", raising=False)
-        monkeypatch.delattr(server.app.state, "runtime_client", raising=False)
-        monkeypatch.setattr(server.app.state, "kairos_home", tmp_path, raising=False)
+        app_state_patcher.delete(server.app.state, "interaction_service")
+        app_state_patcher.delete(server.app.state, "runtime_client")
+        app_state_patcher.set(server.app.state, "kairos_home", tmp_path)
         with TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN}) as client:
             sid = "e03-synthetic-" + "c" * 32
             with client.websocket_connect(

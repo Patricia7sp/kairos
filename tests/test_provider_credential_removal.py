@@ -180,10 +180,10 @@ def test_invalid_auth_document_does_not_delete_vault_secret(credentials):
     assert (home / "auth.json").read_text() == "[invalid"
 
 
-def test_save_and_remove_honor_the_same_application_profile(credentials, monkeypatch):
+def test_save_and_remove_honor_the_same_application_profile(credentials, app_state_patcher):
     client, home, before = credentials
     profile = home / "another-profile"
-    monkeypatch.setattr(app.state, "kairos_home", profile, raising=False)
+    app_state_patcher.set(app.state, "kairos_home", profile)
     assert (
         client.post(
             "/api/providers/openai/credentials", json={"secret": "profile-private"}

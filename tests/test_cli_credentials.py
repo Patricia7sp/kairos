@@ -20,14 +20,14 @@ from kairos_web.server import SESSION_TOKEN, TOKEN_HEADER, app
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def home(tmp_path, monkeypatch, app_state_patcher):
     passphrase = tmp_path / "passphrase"
     passphrase.write_text("credential-test-passphrase")
     passphrase.chmod(0o600)
     monkeypatch.setenv("KAIROS_HOME", str(tmp_path))
     monkeypatch.setenv("KAIROS_DISABLE_KEYRING", "1")
     monkeypatch.setenv("KAIROS_VAULT_PASSPHRASE_FILE", str(passphrase))
-    monkeypatch.setattr(app.state, "kairos_home", tmp_path, raising=False)
+    app_state_patcher.set(app.state, "kairos_home", tmp_path)
     return tmp_path
 
 
