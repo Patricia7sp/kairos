@@ -4,8 +4,10 @@ Cada teste trava um comportamento que a revisão independente mostrou que
 podia mudar sem quebrar a suíte anterior.
 """
 
+import asyncio
 import hashlib
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import test_cron_security_monitor as base
@@ -13,18 +15,23 @@ from fastapi.testclient import TestClient
 from test_audit_service import PRINCIPAL
 from test_cron_security_monitor import (
     CHECKS,
+    NOW,
+    Service,
     create_job,
     finding,
+    make_due,
     report,
     run_with,
 )
 
 from kairos_cron.jobs import JobStore
+from kairos_cron.scheduler import Scheduler
 from kairos_cron.security_monitor import (
     AuditActivationRequired,
     activate_security_audit_job,
     create_security_audit_job,
     evaluate_audit_change,
+    security_status,
 )
 from kairos_security import audit_process
 from kairos_security import snapshot as scanner
@@ -289,3 +296,51 @@ def test_limite_de_ocorrencias_e_recusado(audit):
             **audit.selectors,
         )
     assert store.list() == []
+
+
+# -- 6. processo Web recusa abrir a autoridade -------------------------------
+
+
+def test_scheduler_do_processo_web_recusa_com_codigo_proprio(audit, monkeypatch, tmp_path):
+    anchor = tmp_path / "ancora-web"
+    anchor.mkdir(mode=0o700)
+    monkeypatch.setenv("KAIROS_PROJECT_AUTHORITY_HOME", str(audit.authority.home))
+    monkeypatch.setenv("KAIROS_AUDIT_ANCHOR", str(anchor))
+    store, job = create_job(audit)
+    activate_security_audit_job(store, audit.authority, job["id"], grant=audit.selectors["grant"])
+    make_due(store, job["id"], NOW)
+    asyncio.run(Scheduler(audit.home, Service(), audit_process="web").tick(now=NOW))
+    status = security_status(store.get(job["id"]))
+    assert status["summary"]["failure"] == "audit_unavailable_web_process"
+    assert audit.service.submits == []
+
+
+def test_lifespan_web_compoe_o_scheduler_como_processo_web(audit, monkeypatch, tmp_path):
+    from fastapi import FastAPI
+
+    from kairos_web import server
+
+    anchor = tmp_path / "ancora-web"
+    anchor.mkdir(mode=0o700)
+    monkeypatch.setenv("KAIROS_PROJECT_AUTHORITY_HOME", str(audit.authority.home))
+    monkeypatch.setenv("KAIROS_AUDIT_ANCHOR", str(anchor))
+    store, job = create_job(audit)
+    activate_security_audit_job(store, audit.authority, job["id"], grant=audit.selectors["grant"])
+    make_due(store, job["id"], datetime.now(UTC) - timedelta(minutes=1))
+    llm = Service()
+    monkeypatch.setattr(server, "build_interaction_service", lambda _home: llm)
+    llm.aclose = lambda: asyncio.sleep(0)
+
+    async def run():
+        application = FastAPI()
+        application.state.kairos_home = audit.home
+        async with server._lifespan(application):
+            for _ in range(200):
+                state = store.get(job["id"]).get("monitor_state") or {}
+                if state.get("summary"):
+                    break
+                await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    status = security_status(store.get(job["id"]))
+    assert status["summary"]["failure"] == "audit_unavailable_web_process"

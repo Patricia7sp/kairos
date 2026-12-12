@@ -205,7 +205,7 @@ Limite de ocorrências (`times`) é **recusado** no monitor de auditoria:
 esgotá-lo encerraria a agenda e também a coleta, deixando o projeto sem
 vigilância em silêncio. Para parar, pause ou remova o job.
 
-O tick (serviço Web e `kairos cron tick`) compõe o `AuditService` a cada tick
+O tick do `kairos cron tick` compõe o `AuditService` a cada tick
 com `configured_audit_service`, que usa os caminhos do provisionamento do E1.5:
 `KAIROS_PROJECT_AUTHORITY_HOME` (autoridade), o `state.db` do `KAIROS_HOME` e
 `KAIROS_AUDIT_ANCHOR` (diretório `0700` da custódia, fora dos backups), todos
@@ -214,8 +214,13 @@ host) que definam as três variáveis. Sem elas, cada tick devido é a falha
 visível `audit_unavailable`. Base ou âncora não provisionadas falham no próprio
 serviço (`audit_restore_unverified`).
 
+O serviço Web declara-se processo Web (`Scheduler(..., audit_process="web")`)
+e **nunca** monta o `AuditService`, mesmo com as três variáveis presentes: cada
+tick devido registra `audit_unavailable_web_process`. Só o `kairos cron tick` de
+uma instalação de processo único compõe o serviço.
+
 **Em produção, com o `compose.yaml` atual, o monitor fica em
-`audit_unavailable`.** Pelo desenho da E2 (`docs/superpowers/plans/2026-12-10-painel-e2.md`),
+`audit_unavailable` (no processo Web, `audit_unavailable_web_process`).** Pelo desenho da E2 (`docs/superpowers/plans/2026-12-10-painel-e2.md`),
 a autoridade de projetos fica só no `runtime-broker`, e a Web a consulta pelo
 socket Unix de runtime. A autoridade **não** deve ser montada no contêiner
 `kairos`. A ligação planejada é uma fatia separada (E1.7-impl), em que a

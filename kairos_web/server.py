@@ -98,7 +98,8 @@ async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
     from kairos_cron.scheduler import Scheduler
 
     home = _application_home(application)
-    scheduler = Scheduler(home, service)
+    # Processo Web: monitores de auditoria nunca abrem a autoridade aqui.
+    scheduler = Scheduler(home, service, audit_process="web")
     cron_task = asyncio.create_task(scheduler.run(), name="kairos-cron-ticker")
     application.state.cron_scheduler = scheduler
     application.state.cron_task = cron_task

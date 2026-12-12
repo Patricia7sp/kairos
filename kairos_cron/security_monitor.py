@@ -708,18 +708,24 @@ class AuditBackend:
     service: Any
 
 
-def configured_audit_backend(home) -> AuditBackend | None:
+def configured_audit_backend(
+    home, *, process: str = "single"
+) -> AuditBackend | AuditFailure | None:
     """Montagem de produção: autoridade e ``AuditService`` da instalação.
 
     A base é o ``state.db`` do mesmo ``KAIROS_HOME`` do cron. ``None`` sem
-    configuração válida — o tick registra ``audit_unavailable``.
+    configuração válida (``audit_unavailable``); ``AuditFailure`` com o código
+    da recusa quando o processo declarado não pode abrir a autoridade.
     """
     from pathlib import Path
 
-    from kairos_security.audit_composition import configured_audit_service
+    from kairos_security.audit_composition import AuditCompositionRefused, configured_audit_service
     from kairos_tools.authorization import configured_project_authority
 
-    service = configured_audit_service(Path(home).absolute() / "state.db")
+    try:
+        service = configured_audit_service(Path(home).absolute() / "state.db", process=process)
+    except AuditCompositionRefused as exc:
+        return AuditFailure(str(exc))
     authority = configured_project_authority()
     if service is None or authority is None:
         return None
@@ -748,6 +754,8 @@ def collect_audit(backend: AuditBackend | None, monitor: dict, key: str):
     from kairos_security.service import AuditRunFailed
     from kairos_tools.authorization import AuthorityDenied
 
+    if isinstance(backend, AuditFailure):
+        return None, backend
     if backend is None:
         return None, AuditFailure("audit_unavailable")
     principal, project, revision = monitor["principal"], monitor["project"], monitor["revision"]

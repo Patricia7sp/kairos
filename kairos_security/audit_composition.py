@@ -14,6 +14,11 @@ caminhos para os consumidores internos (o tick do cron):
 Configuração ausente ou inválida devolve ``None``: o consumidor recusa de forma
 visível (``audit_unavailable``) em vez de adivinhar caminhos. Base ou âncora
 não provisionadas falham no próprio serviço (``audit_restore_unverified``).
+
+Vale só para instalações de **processo único** (CLI e host). O processo Web
+declara ``process="web"`` e recebe ``AuditCompositionRefused`` mesmo com as
+variáveis presentes: pelo desenho da E2, a autoridade de projetos fica no
+broker, consultado pelo socket de runtime, e nunca é aberta pela Web.
 """
 
 from __future__ import annotations
@@ -24,15 +29,26 @@ from pathlib import Path
 
 from kairos_security.service import AuditService
 
-__all__ = ["ANCHOR_ENV", "configured_audit_service"]
+__all__ = ["ANCHOR_ENV", "PROCESSES", "AuditCompositionRefused", "configured_audit_service"]
 
 ANCHOR_ENV = "KAIROS_AUDIT_ANCHOR"
 _LOG = logging.getLogger(__name__)
+#: Contexto declarado pelo processo que compõe o serviço.
+PROCESSES = ("single", "web")
 
 
-def configured_audit_service(state_db: Path) -> AuditService | None:
+class AuditCompositionRefused(RuntimeError):
+    """O processo não pode abrir a autoridade; ``args[0]`` é o código seguro."""
+
+
+def configured_audit_service(state_db: Path, *, process: str = "single") -> AuditService | None:
     """``AuditService`` da instalação, ou ``None`` sem configuração válida."""
     from kairos_tools.authorization import configured_project_authority
+
+    if process not in PROCESSES:
+        raise ValueError("contexto de processo inválido")
+    if process == "web":
+        raise AuditCompositionRefused("audit_unavailable_web_process")
 
     authority = configured_project_authority()
     anchor = os.environ.get(ANCHOR_ENV)

@@ -47,7 +47,15 @@ _CONFIGURED = object()
 
 
 class Scheduler:
-    def __init__(self, home: Path, service, *, timeout: float = 300, audit_backend=_CONFIGURED):
+    def __init__(
+        self,
+        home: Path,
+        service,
+        *,
+        timeout: float = 300,
+        audit_backend=_CONFIGURED,
+        audit_process: str = "single",
+    ):
         self.home = Path(home)
         self.store = JobStore(home)
         self.service = service
@@ -57,6 +65,11 @@ class Scheduler:
         #: (``configured_audit_backend``); sem configuração válida a coleta
         #: falha explicitamente (``audit_unavailable``).
         self.audit_backend = audit_backend
+        #: Contexto declarado do processo: ``web`` nunca abre a autoridade
+        #: (``audit_unavailable_web_process``); ver ``audit_composition``.
+        if audit_process not in ("single", "web"):
+            raise ValueError("contexto de processo inválido")
+        self.audit_process = audit_process
         self.last_tick = None
         self.last_error = None
 
@@ -345,7 +358,7 @@ class Scheduler:
         key = occurrence_key(job["id"], due.isoformat())
         backend = self.audit_backend
         if backend is _CONFIGURED:
-            backend = configured_audit_backend(self.home)
+            backend = configured_audit_backend(self.home, process=self.audit_process)
         run_id, observed = await asyncio.to_thread(collect_audit, backend, job["monitor"], key)
         state = validate_monitor_state(
             job.get("monitor_state") or default_security_state(), kind="security_audit"
@@ -410,7 +423,8 @@ class Scheduler:
         if change.failure is not None:
             reason = (
                 "target_unavailable"
-                if change.failure in ("authority_denied", "audit_unavailable")
+                if change.failure == "authority_denied"
+                or change.failure.startswith("audit_unavailable")
                 else "detector_failed"
             )
             events.append(("audit.collection_failed", "failed", reason, 1))
