@@ -28,6 +28,18 @@ class WorkspaceDenied(PermissionError):
         super().__init__("Acesso recusado pelo workspace: use um caminho interno sem links.")
 
 
+def _denied(reason: str) -> WorkspaceDenied:
+    """Registra a negação (correlação do turno ativo) e devolve o erro público.
+
+    A emissão nunca levanta; sem contexto de segurança ela resulta ``unbound``
+    e conta como degradação — a negação acontece de qualquer forma.
+    """
+    from kairos_security.events import emit_security_event
+
+    emit_security_event("workspace.denied", result="denied", reason=reason, target_ref="workspace")
+    return WorkspaceDenied()
+
+
 _active: ContextVar[Workspace | None] = ContextVar("kairos_tool_workspace", default=None)
 _DIRECTORY = (
     os.O_RDONLY
@@ -52,14 +64,14 @@ class Workspace:
         self, root: str | Path, *, inventory: ProtectedWorkspaceInventory | None = None
     ) -> None:
         if not all(hasattr(os, name) for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_CLOEXEC")):
-            raise WorkspaceDenied()
+            raise _denied("root_refused")
         if os.open not in os.supports_dir_fd or os.listdir not in os.supports_fd:
-            raise WorkspaceDenied()
+            raise _denied("root_refused")
         self._lock = threading.Lock()
         self._inventory = inventory if inventory is not None else load_protected_inventory()
         self.root = Path(os.path.normpath(Path(root).expanduser()))
         if not self.root.is_absolute():
-            raise WorkspaceDenied()
+            raise _denied("root_refused")
         self._check_path(self.root)
         descriptor = self._open_directory("/")
         try:
@@ -74,13 +86,13 @@ class Workspace:
 
     def _check_path(self, path: Path) -> None:
         if self._inventory is not None and self._inventory.blocks_path(path):
-            raise WorkspaceDenied()
+            raise _denied("protected_location")
 
     def _open_directory(self, name: str, *, parent: int | None = None) -> int:
         fd = os.open(name, _DIRECTORY, dir_fd=parent)
         try:
             if self._inventory is not None and self._inventory.blocks_directory(fd):
-                raise WorkspaceDenied()
+                raise _denied("protected_location")
         except BaseException:
             os.close(fd)
             raise
@@ -98,7 +110,7 @@ class Workspace:
             requested = self.root / requested
         normalized = Path(os.path.normpath(requested))
         if not normalized.is_relative_to(self.root):
-            raise WorkspaceDenied()
+            raise _denied("outside_root")
         self._check_path(normalized)
         return normalized
 
@@ -107,7 +119,7 @@ class Workspace:
         parts = self.path(value).relative_to(self.root).parts
         with self._lock:
             if self.fd < 0:
-                raise WorkspaceDenied()
+                raise _denied("workspace_closed")
             descriptor = os.dup(self.fd)
         try:
             for component in parts[:-1]:
@@ -118,8 +130,12 @@ class Workspace:
                         pass
                 try:
                     child = self._open_directory(component, parent=descriptor)
-                except (NotADirectoryError, PermissionError):
-                    raise WorkspaceDenied() from None
+                except WorkspaceDenied:
+                    raise
+                except NotADirectoryError:
+                    raise _denied("link_or_special_file") from None
+                except PermissionError:
+                    raise _denied("not_traversable") from None
                 os.close(descriptor)
                 descriptor = child
             yield descriptor, parts[-1] if parts else "."
@@ -143,7 +159,7 @@ class Workspace:
                 descriptor = os.open(name, flags, 0o666, dir_fd=parent)
             except OSError as exc:
                 if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
-                    raise WorkspaceDenied() from None
+                    raise _denied("link_or_special_file") from None
                 raise
             try:
                 observed = os.fstat(descriptor)
@@ -152,11 +168,11 @@ class Workspace:
                     and self._inventory is not None
                     and self._inventory.blocks_stat(observed)
                 ):
-                    raise WorkspaceDenied()
+                    raise _denied("protected_location")
                 if not directory and (
                     not stat_module.S_ISREG(observed.st_mode) or observed.st_nlink != 1
                 ):
-                    raise WorkspaceDenied()
+                    raise _denied("link_or_special_file")
                 yield descriptor
             finally:
                 os.close(descriptor)
@@ -167,13 +183,13 @@ class Workspace:
             if stat_module.S_ISLNK(observed.st_mode) or (
                 stat_module.S_ISREG(observed.st_mode) and observed.st_nlink != 1
             ):
-                raise WorkspaceDenied()
+                raise _denied("link_or_special_file")
             if (
                 self._inventory is not None
                 and stat_module.S_ISDIR(observed.st_mode)
                 and self._inventory.blocks_stat(observed)
             ):
-                raise WorkspaceDenied()
+                raise _denied("protected_location")
             return observed
 
 

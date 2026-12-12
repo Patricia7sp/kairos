@@ -295,6 +295,27 @@ class SecurityEventContractTests(unittest.TestCase):
         self.assertNotIn("failed", statuses)
         self.assertLessEqual(len(journal_bytes(self.home)), policy.max_bytes)
 
+    def test_unauthenticated_global_denials_are_rate_limited_visibly(self):
+        limit = security_events.GLOBAL_DENIALS_PER_MINUTE
+        statuses = [
+            emit_security_event(
+                "inbound.signature_denied",
+                result="denied",
+                reason="token_invalid",
+                target_ref="channel:flood_probe",
+                home=self.home,
+            ).status
+            for _ in range(limit + 5)
+        ]
+        self.assertEqual(statuses.count("written"), limit)
+        self.assertEqual(statuses.count("suppressed"), 5)
+        # Negação vinculada não disputa a cota de tráfego não autenticado.
+        with security_context(context(self.home)):
+            outcome = emit_security_event(
+                "workspace.denied", result="denied", reason="outside_root", target_ref="workspace"
+            )
+        self.assertEqual(outcome.status, "written")
+
     def test_journal_is_private(self):
         with security_context(context(self.home)):
             emit_security_event(

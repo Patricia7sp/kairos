@@ -262,6 +262,7 @@ class WhatsAppInbound:
         if not self._app_secret:
             raise WhatsAppConfigError("app_secret do webhook não configurado no cofre")
         if not self.has_valid_signature(raw_body, signature_header):
+            _record_inbound_denial(self.home, "inbound.signature_denied", "signature_invalid")
             raise WhatsAppSignatureError("assinatura X-Hub-Signature-256 inválida")
         try:
             payload = json.loads(raw_body or b"")
@@ -270,6 +271,7 @@ class WhatsAppInbound:
         aceitos = 0
         for mensagem in parse_messages(payload):
             if mensagem.phone not in self._allowed:
+                _record_inbound_denial(self.home, "inbound.sender_denied", "sender_not_allowed")
                 continue  # fail-closed: remetente fora da lista não fala
             if self._is_seen(mensagem.message_id):
                 continue
@@ -430,4 +432,16 @@ def build_whatsapp_inbound(
         app_secret=app_secret,
         verify_token=verify_token,
         adapter=adapter,
+    )
+
+
+def _record_inbound_denial(home: Path, code: str, reason: str) -> None:
+    """Recusa de entrega/remetente no diário de segurança; nunca levanta.
+
+    O remetente não é registrado — só o canal e o motivo do catálogo.
+    """
+    from kairos_security.events import emit_security_event
+
+    emit_security_event(
+        code, result="denied", reason=reason, target_ref="channel:whatsapp", home=home
     )

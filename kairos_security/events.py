@@ -27,6 +27,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -107,6 +108,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
                     "outside_root",
                     "protected_location",
                     "link_or_special_file",
+                    "not_traversable",
                     "root_refused",
                     "workspace_closed",
                 }
@@ -377,7 +379,7 @@ def config_revision(home: Path) -> str:
 
 # -- degradação ---------------------------------------------------------------
 
-Status = Literal["written", "rejected", "unbound", "failed", "storage_full"]
+Status = Literal["written", "rejected", "unbound", "failed", "storage_full", "suppressed"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,7 +398,7 @@ class _Degradation:
     lock: threading.Lock = field(default_factory=threading.Lock)
     counts: dict[str, int] = field(
         default_factory=lambda: dict.fromkeys(
-            ("written", "rejected", "unbound", "failed", "storage_full"), 0
+            ("written", "rejected", "unbound", "failed", "storage_full", "suppressed"), 0
         )
     )
     last_failure: str | None = None
@@ -423,6 +425,32 @@ def degradation_snapshot() -> dict[str, Any]:
         snapshot["last_failure_at"] = _degradation.last_failure_at
         snapshot["degraded"] = _degradation.last_failure is not None
     return snapshot
+
+
+# -- limite de eventos globais -------------------------------------------------
+
+#: Negações globais vêm de tráfego não autenticado (cookie inválido, assinatura
+#: de webhook). Sem limite, um cliente qualquer encheria o teto do diário e as
+#: negações vinculadas legítimas passariam a ser recusadas. O excedente vira
+#: ``suppressed`` (contado em ``degradation_snapshot``), não perda silenciosa.
+GLOBAL_DENIALS_PER_MINUTE = 60
+_admission_lock = threading.Lock()
+_admission: dict[tuple[str, str, str], list[float]] = {}
+
+
+def _admit_global(code: str, reason: object, target: object) -> bool:
+    key = (code, str(reason)[:64], str(target)[:96])
+    now = time.monotonic()
+    with _admission_lock:
+        if len(_admission) > 1024:
+            _admission.clear()
+        recent = [moment for moment in _admission.get(key, ()) if now - moment < 60]
+        if len(recent) >= GLOBAL_DENIALS_PER_MINUTE:
+            _admission[key] = recent
+            return False
+        recent.append(now)
+        _admission[key] = recent
+        return True
 
 
 # -- emissão -------------------------------------------------------------------
@@ -508,6 +536,12 @@ def emit_security_event(
         bound = context if context is not None else _current.get()
         if spec.correlation != "global" and bound is None:
             return _settle(EmitOutcome("unbound", detail="missing_correlation"))
+        if (
+            spec.correlation == "global"
+            and spec.denial
+            and not _admit_global(code, reason, target_ref)
+        ):
+            return _settle(EmitOutcome("suppressed", detail="rate_limited"))
         target_home = bound.home if bound is not None else Path(home or default_home())
         try:
             record = _build(
