@@ -94,15 +94,16 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 
 "Verde" significa todos os jobs aprovados **e** o Quality Gate do Sonar `OK`, conferido pela API (`qualitygates/project_status`). Contar jobs sem ler a lista inteira já produziu um registro errado aqui (D-ORQ.6).
 
-Estado em 12/12, ~13:40 UTC:
+Estado em 12/12, ~14:30 UTC:
 
 | PR | Conteúdo | Estado |
 | --- | --- | --- |
-| #153, #152, #159, #155 | Lote 1 | **na `main`** (`9a9341d`); CI e deploy verdes; `/api/health` ok |
-| #158, #154, #156 | Lote 2a | **na `main`** (`4debdfd`); CI da `main` em execução |
-| #157 | E1.6 (inclui o #153) | conflito em `inbound.py` resolvido no merge `ab7f4f0` (mantida a checagem do #153 mais a emissão); 255 testes; aguarda o CI do novo SHA |
-| #160 | Testes das views da SPA | base trocada para a `main` e atualizada (`204a1b9`); aguarda CI |
-| #151 | Harness Playwright e UI | atualizado com a `main` (`f9bea53`) para uma análise nova com cobertura JS; aguarda CI e gate |
+| #153, #152, #159, #155 | Lote 1 | **na `main`**, CI e deploy verdes |
+| #158, #154, #156 | Lote 2a | **na `main`** (`4debdfd`), CI e deploy verdes |
+| #157 | E1.6 | **na `main`** (`61ac0c7`), CI e deploy verdes, `/api/health` ok |
+| #160 | Testes das views da SPA | **na `main`** (`f11370b`) |
+| #151 | Harness Playwright e UI | gate `ERROR` `new_coverage` 14,3% antes do #160; atualizado com a `main` para nova análise com os testes do #160 |
+| #161 | Triagem dos alertas de taint | rascunho; CI em execução |
 
 **Quality Gate da `main`:** `ERROR` por `new_security_rating` = 3 desde `a41a166`
 (9/12), **antes** desta orquestração (estava `OK` em `c81da3c`, 30/11). Causa:
@@ -111,7 +112,7 @@ alertas de taint do PR #145 em `worker_admin.py`/`worker_stream.py`. Triagem
 revisão (Fable). Marcar os falsos positivos como seguros exige a UI do Sonar
 (operadora).
 
-Próximos: #157 → #160 → #151 (depois do CI e do gate), em seguida a frente E2/E4.1/E1.5 e o Telegram por usuário.
+Próximos: #151 (depois do gate) → #161 → frente E2/E4.1/E1.5 → `fix/ui-runtime-menu` (rebaseada) → Telegram por usuário.
 
 ## Bloqueios que dependem da usuária
 
