@@ -43,11 +43,14 @@ def tick_lock(home: Path):
 
 
 class Scheduler:
-    def __init__(self, home: Path, service, *, timeout: float = 300):
+    def __init__(self, home: Path, service, *, timeout: float = 300, audit_backend=None):
         self.home = Path(home)
         self.store = JobStore(home)
         self.service = service
         self.timeout = timeout
+        #: ``AuditBackend`` (autoridade + AuditService) para monitores de
+        #: auditoria. Ausente ⇒ a coleta falha explicitamente (``audit_unavailable``).
+        self.audit_backend = audit_backend
         self.last_tick = None
         self.last_error = None
 
@@ -63,6 +66,7 @@ class Scheduler:
             "monitored": 0,
             "suppressed": 0,
             "source_errors": 0,
+            "security_alerts": 0,
         }
         with tick_lock(self.home) as acquired:
             if not acquired:
@@ -80,6 +84,8 @@ class Scheduler:
                     monitor = candidate["monitor"]
                     if monitor.get("type") == "calendar":
                         claimed = await self.run_calendar_monitor(candidate, now, report)
+                    elif monitor.get("type") == "security_audit":
+                        claimed = await self.run_security_monitor(candidate, now, report)
                     else:
                         claimed = await self.run_monitor(candidate, now, report)
                 else:
@@ -304,6 +310,128 @@ class Scheduler:
         report["monitored"] += 1
         block = render_calendar_reminder(decision.window_events)
         return claimed[0], claimed[1], block
+
+    async def run_security_monitor(
+        self, job: dict, now: datetime, report: dict
+    ) -> tuple[dict, str, str] | None:
+        """Monitor de auditoria: coleta supervisionada, decisão sem LLM.
+
+        A coleta roda pelo ``AuditService`` com chave por ocorrência (a última
+        devida — sem replay depois de uma suspensão). A decisão e o próximo
+        estado são gravados na mesma reescrita que avança a agenda; só alerta
+        reserva ocorrência e chama o modelo.
+        """
+        from kairos_cron.monitor import validate_monitor_state
+        from kairos_cron.security_monitor import (
+            AuditSummary,
+            collect_audit,
+            default_security_state,
+            evaluate_audit_change,
+            latest_due,
+            occurrence_key,
+            render_alert_block,
+        )
+
+        if not self._monitor_due(job, now):
+            return None
+        due, missed = latest_due(job["schedule"], job["next_run_at"], now)
+        key = occurrence_key(job["id"], due.isoformat())
+        run_id, observed = await asyncio.to_thread(
+            collect_audit, self.audit_backend, job["monitor"], key
+        )
+        state = validate_monitor_state(
+            job.get("monitor_state") or default_security_state(), kind="security_audit"
+        )
+        state.update(
+            last_checked_at=now.isoformat(),
+            last_run_id=run_id,
+            last_due_at=due.isoformat(),
+            delay_seconds=max(0, int((now - due).total_seconds())),
+            missed_occurrences=missed,
+        )
+        if observed is None:
+            # Coleta ainda em curso noutro detentor: a mesma ocorrência é
+            # consultada no próximo tick, pela mesma chave.
+            state.update(last_outcome="pending", last_reasons=[])
+            self.store.record_suppressed_tick(
+                job["id"], now=now, monitor_state=state, advance=False
+            )
+            return None
+        previous = AuditSummary.from_dict(state["summary"]) if state["summary"] else None
+        change = evaluate_audit_change(previous, observed)
+        state.update(summary=change.summary.to_dict(), last_reasons=list(change.reasons))
+        if change.failure is not None:
+            state["last_outcome"] = "collection_failed" if change.alert else "no_change"
+        else:
+            state["last_outcome"] = "alert" if change.alert else "no_change"
+        if change.alert:
+            state["last_changed_at"] = now.isoformat()
+            report["security_alerts"] += 1
+            self._emit_audit_event(job, change)
+        if not change.alert:
+            self.store.record_suppressed_tick(job["id"], now=now, monitor_state=state)
+            failed = change.failure is not None
+            report["source_errors" if failed else "suppressed"] += 1
+            await record_service_event_async(
+                self.home,
+                "cron.monitor_error" if failed else "cron.no_change",
+                **({"results": 1} if failed else {}),
+                meta={
+                    "origin": "cron",
+                    "call_type": "monitor",
+                    "status": "monitor_error" if failed else "no_change",
+                    "conversation_id": "cron-monitor-" + job["id"],
+                },
+            )
+            return None
+        claimed = self.store.claim(job["id"], now, monitor_state=state)
+        if claimed is None:
+            # Sem ocorrência (orçamento esgotado ou job mudou): o alerta já
+            # está no estado e nos eventos; a decisão não se perde.
+            self.store.record_suppressed_tick(job["id"], now=now, monitor_state=state)
+            return None
+        report["monitored"] += 1
+        block = render_alert_block(
+            change, delay_seconds=state["delay_seconds"], missed=state["missed_occurrences"]
+        )
+        return claimed[0], claimed[1], block
+
+    def _emit_audit_event(self, job: dict, change) -> None:
+        """Catálogo E1.6: falha de coleta e perda de cobertura."""
+        if change.failure is not None:
+            reason = (
+                "target_unavailable"
+                if change.failure in ("authority_denied", "audit_unavailable")
+                else "detector_failed"
+            )
+        elif "coverage_lost" in change.reasons:
+            reason = "coverage_lost"
+        else:
+            return
+        from kairos_security.events import SecurityContext, config_revision, emit_security_event
+
+        policy = change.summary.policy_version
+        try:
+            context = SecurityContext(
+                home=self.home,
+                session_id="cron-monitor-" + job["id"],
+                project_id=job["monitor"]["project"],
+                policy_revision=f"audit-policy-{policy}" if policy is not None else "unknown",
+                config_revision=config_revision(self.home),
+                task_id="cron-" + job["id"],
+            )
+        except ValueError:
+            logger.warning("evento de auditoria sem correlação válida para o job %s", job["id"])
+            return
+        outcome = emit_security_event(
+            "audit.collection_failed",
+            result="failed",
+            reason=reason,
+            target_ref="cron_job:" + job["id"],
+            context=context,
+        )
+        if not outcome.ok:
+            logger.warning("evento de auditoria não gravado: %s", outcome.status)
 
     async def run(self, *, interval: float = 60) -> None:
         while True:

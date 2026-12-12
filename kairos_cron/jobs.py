@@ -150,8 +150,11 @@ class JobStore:
         times: int | None = None,
         monitor: dict | None = None,
         delivery: dict | None = None,
+        paused: bool = False,
     ) -> dict:
         now = now or datetime.now(UTC)
+        if type(paused) is not bool:
+            raise ValueError("pausa deve ser booleana")
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
             raise ValueError("nome deve conter de 1 a 120 caracteres")
         if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 32000:
@@ -175,8 +178,9 @@ class JobStore:
             "name": name.strip(),
             "prompt": prompt.strip(),
             "schedule": schedule,
-            "enabled": True,
-            "paused": False,
+            # Criar já pausado é uma escrita só: nenhum tick vê o job ativo.
+            "enabled": not paused,
+            "paused": paused,
             "repeat": {"times": times, "completed": 0},
             "next_run_at": next_run,
             "created_at": now.isoformat(),
@@ -233,12 +237,25 @@ class JobStore:
             self._write(document)
             return job
 
-    def set_paused(self, job_id: str, paused: bool) -> dict:
+    def set_paused(self, job_id: str, paused: bool, *, authorized: bool = False) -> dict:
+        """Pausa/retoma. Monitor de auditoria só retoma com ``authorized``.
+
+        ``authorized`` é passado por ``activate_security_audit_job``, depois de
+        revalidar o grant de leitura vigente; retomar pela CLI/API genérica é
+        recusado (``AuditActivationRequired``).
+        """
         if type(paused) is not bool:
             raise ValueError("pausa deve ser booleana")
         with credential_file_lock(self.path):
             document = self._read()
             job = self._find(document, job_id)
+            if not paused and not authorized and monitor_type(job) == "security_audit":
+                from kairos_cron.security_monitor import AuditActivationRequired
+
+                raise AuditActivationRequired(
+                    "monitor de auditoria exige autorização para ativar: "
+                    "use `kairos cron audit-activate` com o grant de leitura vigente"
+                )
             with closing(self._db()) as db:
                 self._reconcile_repeat(job, db)
             job.update(paused=paused, enabled=not paused)
@@ -315,13 +332,24 @@ class JobStore:
             job["next_run_at"] = None
         return before != (repeat["completed"], job["next_run_at"])
 
-    def record_suppressed_tick(self, job_id: str, *, now: datetime) -> dict:
+    def record_suppressed_tick(
+        self,
+        job_id: str,
+        *,
+        now: datetime,
+        monitor_state: dict | None = None,
+        advance: bool = True,
+    ) -> dict:
         """Tick de monitor que **não** executou o agente.
 
         A agenda avança pelo próximo horário da cadência sem consumir o
         orçamento e sem criar linha no ledger: o tick vira ``no_change`` ou
         erro de fonte, nunca uma ocorrência reivindicada. A última verificação
         fica registrada para a UI e o CLI.
+
+        ``monitor_state`` (opcional) grava a decisão na **mesma** reescrita
+        atômica que avança a agenda; ``advance=False`` mantém a ocorrência
+        devida (consulta de uma coleta ainda em curso).
         """
         with credential_file_lock(self.path):
             document = self._read()
@@ -330,10 +358,13 @@ class JobStore:
                 raise KeyError("agendamento não monitorado")
             if job.get("monitor_state") is None:
                 job["monitor_state"] = default_monitor_state(monitor_type(job))
-            state = validate_monitor_state(job["monitor_state"], kind=monitor_type(job))
+            if monitor_state is not None:
+                state = validate_monitor_state(monitor_state, kind=monitor_type(job))
+            else:
+                state = validate_monitor_state(job["monitor_state"], kind=monitor_type(job))
             state["last_checked_at"] = now.isoformat()
             job["monitor_state"] = state
-            if job["enabled"] and not job["paused"] and job["next_run_at"] is not None:
+            if advance and job["enabled"] and not job["paused"] and job["next_run_at"] is not None:
                 job["next_run_at"] = compute_next_run(job["schedule"], now.isoformat())
             self._write(document)
             return job

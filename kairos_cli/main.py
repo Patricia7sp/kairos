@@ -88,9 +88,48 @@ def build_parser():
     return parser
 
 
+def _cron_audit_args(subcommand: str, parser) -> bool:
+    """Argumentos do monitor de auditoria (E1.7); ``True`` quando tratou."""
+    if subcommand == "audit-create":
+        from kairos_cron.security_monitor import PROPOSALS
+
+        parser.add_argument("--name", required=True)
+        parser.add_argument("--prompt", help="Instrução do alerta (padrão: resumo da mudança)")
+        parser.add_argument("--project", required=True, help="Projeto cadastrado na autoridade")
+        parser.add_argument("--revision", required=True, help="Revisão exportada do projeto")
+        parser.add_argument(
+            "--grant", required=True, help="Grant de leitura vigente (não é gravado)"
+        )
+        parser.add_argument(
+            "--principal",
+            help="Principal do grant (padrão: o operador local da autoridade)",
+        )
+        timing = parser.add_mutually_exclusive_group(required=True)
+        timing.add_argument("--proposal", choices=sorted(PROPOSALS), help="Agenda proposta")
+        timing.add_argument("--every", type=int, help="Intervalo em minutos")
+        timing.add_argument("--expr", help="Expressão cron de cinco campos, em UTC")
+        parser.add_argument(
+            "--times",
+            type=int,
+            help="Limite de alertas pagos (execuções do agente); coletas sem mudança não contam",
+        )
+    elif subcommand == "audit-activate":
+        parser.add_argument("job_id")
+        parser.add_argument(
+            "--grant", required=True, help="Grant de leitura vigente (não é gravado)"
+        )
+    elif subcommand == "audit-status":
+        parser.add_argument("job_id")
+    else:
+        return False
+    return True
+
+
 def _cron_args(subcommand: str, parser) -> None:
     import argparse
 
+    if _cron_audit_args(subcommand, parser):
+        return
     if subcommand == "create":
         parser.add_argument("--name", required=True)
         parser.add_argument("--prompt", required=True)

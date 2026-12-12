@@ -193,6 +193,12 @@ COMMANDS: tuple[Command, ...] = (
         _sub("monitor-clear", "Remove o monitor de um job"),
         _sub("monitor-show", "Mostra o monitor e o estado de verificação"),
         _sub("monitor-run", "Executa a fonte do monitor uma vez"),
+        _sub(
+            "audit-create",
+            "Cria um monitor de auditoria do projeto (desativado; exige grant de leitura)",
+        ),
+        _sub("audit-activate", "Ativa um monitor de auditoria com o grant de leitura vigente"),
+        _sub("audit-status", "Último estado do monitor de auditoria"),
         _sub("notepad", "Memória KV durável de um job, persistente entre execuções"),
         _sub(
             "blueprint",

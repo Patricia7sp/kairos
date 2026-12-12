@@ -78,8 +78,10 @@ def monitor_type(job: dict) -> str:
 def validate_monitor(monitor: object) -> dict:
     """Valida a configuração de fonte de um job antes da persistência.
 
-    Tipos aceitos: ``script`` (executado sem shell — ver ``kairos_cron.source``)
-    e ``calendar`` (lido em processo — ver ``kairos_cron.calendar_monitor``).
+    Tipos aceitos: ``script`` (executado sem shell — ver ``kairos_cron.source``),
+    ``calendar`` (lido em processo — ver ``kairos_cron.calendar_monitor``) e
+    ``security_audit`` (resultado do AuditService — ver
+    ``kairos_cron.security_monitor``).
     A forma é estrita para que um campo novo nunca seja aceito em silêncio.
     """
     if not isinstance(monitor, dict):
@@ -89,6 +91,10 @@ def validate_monitor(monitor: object) -> dict:
         from kairos_cron.calendar_monitor import validate_calendar_monitor
 
         return validate_calendar_monitor(monitor)
+    if monitor_type_value == "security_audit":
+        from kairos_cron.security_monitor import validate_security_monitor
+
+        return validate_security_monitor(monitor)
     if monitor_type_value != "script":
         raise ValueError("tipo de monitor não suportado")
     if set(monitor) != {"type", "script"}:
@@ -109,6 +115,10 @@ def validate_monitor_state(state: object, kind: str = "script") -> dict:
         if not isinstance(state, dict):
             raise ValueError("estado de monitor inválido")
         return validate_calendar_state(state)
+    if kind == "security_audit":
+        from kairos_cron.security_monitor import validate_security_state
+
+        return validate_security_state(state)
     if not isinstance(state, dict) or set(state) != {
         "last_output_hash",
         "last_changed_at",
@@ -130,6 +140,10 @@ def default_monitor_state(kind: str = "script") -> dict:
         from kairos_cron.calendar_monitor import default_calendar_state
 
         return default_calendar_state()
+    if kind == "security_audit":
+        from kairos_cron.security_monitor import default_security_state
+
+        return default_security_state()
     return {"last_output_hash": None, "last_changed_at": None, "last_checked_at": None}
 
 

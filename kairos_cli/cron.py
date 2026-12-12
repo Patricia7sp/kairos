@@ -59,6 +59,8 @@ def command(  # noqa: PLR0912, PLR0915 - subcomandos de cron são cascata de dis
         result = store.set_calendar_monitor(args.job_id, getattr(args, "window_minutes", None))
     elif sub == "monitor-clear":
         result = store.clear_monitor(args.job_id)
+    elif sub in ("audit-create", "audit-activate", "audit-status"):
+        result = cmd_audit(sub, args, store)
     elif sub == "monitor-show":
         result = show_monitor(store, args.job_id)
     elif sub == "monitor-run":
@@ -160,6 +162,54 @@ def cmd_blueprint(args, home, store) -> dict:
     return store.create(**fill_blueprint(bp, values))
 
 
+def _audit_authority():
+    from kairos_tools.authorization import configured_project_authority
+
+    authority = configured_project_authority()
+    if authority is None:
+        raise ValueError(
+            "autoridade de projetos não configurada (KAIROS_PROJECT_AUTHORITY_HOME absoluto)"
+        )
+    return authority
+
+
+def cmd_audit(sub: str, args, store) -> dict:
+    """Monitor de auditoria (E1.7): criação desativada, ativação autorizada, estado."""
+    from kairos_cron.security_monitor import (
+        DEFAULT_PROMPT,
+        activate_security_audit_job,
+        create_security_audit_job,
+        security_status,
+    )
+
+    if sub == "audit-status":
+        return security_status(store.get(args.job_id))
+    authority = _audit_authority()
+    if sub == "audit-activate":
+        return activate_security_audit_job(store, authority, args.job_id, grant=args.grant)
+    from kairos_tools.authorization import WEB_PROJECT_OPERATOR
+
+    if args.every:
+        schedule = {"kind": "interval", "minutes": args.every}
+    elif args.expr:
+        schedule = {"kind": "cron", "expr": args.expr}
+    else:
+        schedule = None
+    return create_security_audit_job(
+        store,
+        authority,
+        principal=args.principal or WEB_PROJECT_OPERATOR,
+        project=args.project,
+        revision=args.revision,
+        grant=args.grant,
+        name=args.name,
+        prompt=args.prompt or DEFAULT_PROMPT,
+        schedule=schedule,
+        proposal=args.proposal,
+        times=args.times,
+    )
+
+
 def show_monitor(store, job_id: str) -> dict:
     job = store.get(job_id)
     if "monitor" not in job:
@@ -189,6 +239,10 @@ def run_monitor_now(store, job_id: str, home):
     job = store.get(job_id)
     if "monitor" not in job:
         raise KeyError("agendamento não monitorado")
+    if job["monitor"].get("type") == "security_audit":
+        raise ValueError(
+            "monitor de auditoria não tem execução avulsa: a coleta só roda no tick devido"
+        )
 
     if job["monitor"].get("type") == "calendar":
         from kairos_cron.calendar_monitor import check_calendar_monitor

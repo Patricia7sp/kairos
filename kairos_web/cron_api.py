@@ -21,6 +21,7 @@ from kairos_cron.delivery import (
 )
 from kairos_cron.jobs import JobStore
 from kairos_cron.lifecycle_guard import LifecycleGuardError
+from kairos_cron.security_monitor import AuditActivationRequired, security_status
 
 router = APIRouter(prefix="/api/cron")
 
@@ -80,6 +81,8 @@ def operate(operation):
     except BlueprintFillError as exc:
         raise HTTPException(422, str(exc)) from exc
     except DeliveryTargetError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except AuditActivationRequired as exc:
         raise HTTPException(422, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, "agendamento ou arquivo de jobs inválido") from exc
@@ -185,6 +188,12 @@ def get_monitor(job_id: str, request: Request):
     return {"monitor": job["monitor"], "monitor_state": job.get("monitor_state")}
 
 
+@router.get("/jobs/{job_id}/audit")
+def get_audit_monitor(job_id: str, request: Request):
+    """Último estado do monitor de auditoria (E1.7): resumo, motivos e atraso."""
+    return operate(lambda: security_status(store(request).get(job_id)))
+
+
 @router.put("/jobs/{job_id}/monitor")
 def set_monitor(job_id: str, payload: MonitorSet, request: Request):
     def _set():
@@ -206,6 +215,10 @@ def clear_monitor(job_id: str, request: Request):
 @router.post("/jobs/{job_id}/monitor/run")
 async def run_monitor_source(job_id: str, request: Request):
     """Executa a fonte uma vez, sem tocar em agenda nem estado — teste do operador."""
+    configured = operate(lambda: store(request).get(job_id))
+    if (configured.get("monitor") or {}).get("type") == "security_audit":
+        # Sem execução avulsa: a coleta é supervisionada e só roda no tick devido.
+        raise HTTPException(422, "monitor de auditoria não tem execução avulsa")
 
     async def execute():
         import asyncio
