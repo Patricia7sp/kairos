@@ -219,3 +219,21 @@ def test_projection_matches_the_design_table(source, projected):
     from kairos_integration.task_contract import audit_task_state
 
     assert audit_task_state(*source) == projected
+
+
+def test_runtime_deadline_sweep_ignores_expired_audit_children(delegation):
+    """O prazo do filho de coleta é imposto pelo TaskService, não pelo runtime."""
+    from kairos_state.repositories.runtime import RuntimeRepository
+
+    child = delegation.delegate()
+    with delegation.db() as db:
+        with db:
+            db.execute("UPDATE runtime_tasks SET deadline=1 WHERE id=?", (child.id,))
+        repo = RuntimeRepository(db)
+        assert repo.expired_undispatched_task("parent", time.time()) is None
+        assert (
+            repo.settle_undispatched_task(delegation.parent.turn_id, time.time, cancel=False)
+            is None
+        )
+        assert repo.get_turn(delegation.parent.turn_id)["state"] == "queued"
+    assert _run(delegation, child.audit_run_id)["execution_state"] in {"completed", "partial"}
