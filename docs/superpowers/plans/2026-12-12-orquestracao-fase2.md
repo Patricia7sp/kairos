@@ -101,7 +101,8 @@ Estado em 12/12, ~14:30 UTC:
 | #158, #154, #156 | Lote 2a | **na `main`** (`4debdfd`), CI e deploy verdes |
 | #157 | E1.6 | **na `main`** (`61ac0c7`), CI e deploy verdes, `/api/health` ok |
 | #160 | Testes das views da SPA | **na `main`** (`f11370b`) |
-| #151 | Harness Playwright e UI | gate `ERROR` `new_coverage` 14,3% antes do #160; atualizado com a `main` para nova análise com os testes do #160 |
+| #151 | Harness Playwright e UI | depois de integrar a `main`, o vitest quebrou por conflito semântico com o #160 (teste esperava o estado vazio antigo de Experiências); corrigido em `accf463`; o Sonar foi pulado nessa execução, então o gate exibido ainda é de `f9bea53`; aguarda CI e gate novos |
+| #162 | Telegram por usuário (SEC-2) | rascunho; Fable aprovou com ressalvas, já tratadas; 141 testes |
 | #161 | Triagem dos alertas de taint | rascunho; CI em execução |
 
 **Quality Gate da `main`:** `ERROR` por `new_security_rating` = 3 desde `a41a166`
@@ -111,7 +112,7 @@ alertas de taint do PR #145 em `worker_admin.py`/`worker_stream.py`. Triagem
 revisão (Fable). Marcar os falsos positivos como seguros exige a UI do Sonar
 (operadora).
 
-Próximos: #151 (depois do gate) → #161 → frente E2/E4.1/E1.5 → `fix/ui-runtime-menu` (rebaseada) → Telegram por usuário.
+Próximos: #151 (depois do gate) → #161 → #162 → frente E2/E4.1/E1.5 → `fix/ui-runtime-menu` (rebaseada) → SEC-3.
 
 ## Bloqueios que dependem da usuária
 
@@ -276,6 +277,11 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 `fix/cobertura-local-limpa`, `recovery/autoria-skills-20261010`).
 
 ## Histórico de decisões da orquestração
+
+- **D-ORQ.9 (12/12):** PRs verdes isoladamente podem quebrar juntos (#160 × #151:
+  texto do estado vazio). Depois de cada lote, atualizar com a `main` os PRs
+  pendentes que tocam os mesmos módulos e esperar o CI deles, em vez de confiar
+  no CI anterior.
 
 - **D-ORQ.8 (12/12):** a operação passou a 4 subagentes simultâneos mais o
   orquestrador (5 no total), acima do teto de 4 da preferência permanente
