@@ -61,7 +61,7 @@ export function providerCardMarkup(provider) {
     ${provider.requires_credential ? `<form class="k-provider__credential" data-credential-form>
       <label for="credential-${id}">Chave de API</label>
       <div class="k-provider__actions">
-        <input id="credential-${id}" name="secret" type="password" autocomplete="off"
+        <input class="k-input" id="credential-${id}" name="secret" type="password" autocomplete="off"
                required aria-describedby="credential-help-${id}">
         <button class="k-btn k-btn--primary" type="submit">${configured ? "Substituir" : "Salvar"}</button>
       </div>

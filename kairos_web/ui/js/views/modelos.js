@@ -124,16 +124,16 @@ export async function modelosView(root, _route, { signal } = {}) {
   const providerOptions = [...new Set(models.map((model) => model.provider))].sort();
   content.innerHTML = `<section class="k-card k-modelo-padrao"><div><span class="k-stat__label">Padrão</span>
       <strong data-default-selection>${esc(payload.default_provider)}/${esc(payload.default_model)}</strong></div>
-      <span class="k-badge">${providers.filter((provider) => provider.configured).length} configurados</span></section>
+      <span class="k-badge">Provedores configurados: ${providers.filter((provider) => provider.configured).length}</span></section>
     <form class="k-model-filters" data-model-filters>
-      <label>Buscar <input type="search" name="query" placeholder="Nome ou ID"></label>
-      <label>Provider <select name="provider"><option value="">Todos</option>
+      <label>Buscar <input class="k-input" type="search" name="query" placeholder="Nome ou ID"></label>
+      <label>Provedor <select class="k-select" name="provider"><option value="">Todos</option>
         ${providerOptions.map((provider) => `<option>${esc(provider)}</option>`).join("")}</select></label>
       <label><input type="checkbox" name="freeOnly"> Somente gratuitos</label>
       <label><input type="checkbox" name="tools"> Ferramentas</label>
       <label><input type="checkbox" name="vision"> Visão</label>
       <label><input type="checkbox" name="reasoning"> Raciocínio</label>
-      <label>Contexto mínimo <input type="number" name="minContext" min="0" step="1"></label>
+      <label>Contexto mínimo <input class="k-input" type="number" name="minContext" min="0" step="1"></label>
       <label><input type="checkbox" name="includePreview"> Incluir previews</label>
     </form>
     <p class="k-model-filter-status" aria-live="polite" data-model-filter-status></p>

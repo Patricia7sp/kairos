@@ -19,18 +19,18 @@
   /* --- cor: texto -------------------------------------------------------- */
   --k-text:          #0F172A;
   --k-text-2:        #4A5A6E;
-  --k-text-3:        #7C8DA6;
+  --k-text-3:        #596B82;
 
   /* --- cor: marca -------------------------------------------------------- */
-  --k-accent:        #0891B2;
-  --k-accent-hover:  #0E7490;
+  --k-accent:        #0E7490;
+  --k-accent-hover:  #155E75;
   --k-accent-soft:   #E0F5FA;
   --k-accent-text:   #FFFFFF;
 
   /* --- cor: estado ------------------------------------------------------- */
   --k-ok:            #047857;
   --k-ok-soft:       #DEF5EA;
-  --k-warn:          #B45309;
+  --k-warn:          #AC4D08;
   --k-warn-soft:     #FDF0DC;
   --k-danger:        #BE123C;
   --k-danger-soft:   #FDE7ED;
