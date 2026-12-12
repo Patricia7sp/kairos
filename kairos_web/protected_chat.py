@@ -12,7 +12,12 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketDisconnect
 
-from kairos_integration.protected_chat import ProtectedChatFlow, protected_io, valid_session
+from kairos_integration.protected_chat import (
+    ProtectedChatFlow,
+    protected_io,
+    record_protected_denial,
+    valid_session,
+)
 from kairos_providers._async_cleanup import run_persistent_cleanup
 from kairos_state.repositories.chat_approvals import ChatApprovalDecided, ChatApprovalDenied
 from kairos_web.chat_transport import interaction_envelope_from_json, interaction_event_to_json
@@ -49,19 +54,23 @@ class ProtectedChatWeb:
 def _ingress(request, *, scheme: str, require_origin: bool = True):
     from kairos_web.server import SESSION_COOKIE, TOKEN_HEADER, _token_ok
 
+    control = getattr(request.app.state, "protected_chat", None)
+    home = control.flow.security_home if isinstance(control, ProtectedChatWeb) else None
     credential = request.cookies.get(SESSION_COOKIE)
     if not (credential and credential.isascii() and _token_ok(credential)):
+        record_protected_denial(home, "session_cookie_invalid")
         return 401, "invalid_session_token"
-    control = getattr(request.app.state, "protected_chat", None)
     if (
         protected_scheme(request.scope) != scheme
         or request.headers.getlist(TOKEN_HEADER)
         or "token" in request.query_params
     ):
+        record_protected_denial(home, "transport_mismatch")
         return 403, "approval_forbidden"
     if not isinstance(control, ProtectedChatWeb):
         return 503, "unavailable"
     if require_origin and request.headers.getlist("origin") != [control.origin]:
+        record_protected_denial(home, "origin_mismatch")
         return 403, "approval_forbidden"
     return 200, control
 

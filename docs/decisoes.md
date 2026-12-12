@@ -2915,3 +2915,83 @@ Conversa ativa e pedido cobrem RF-02 parcialmente. Diretórios/URLs, edição,
 curadoria, workflows e hub permanecem pendentes. Snapshots antigos não são
 ampliados pela criação. Não se afirma proteção contra outro processo do mesmo
 UID nem aceite externo com credenciais reais.
+
+## D-E1.6.EVENTS — eventos de segurança em diário próprio, ao lado do operacional
+
+Referência: plano-mestre da Fase 2, "Eventos e evidências" e E1.6.
+
+O plano pede estender o diário operacional com campos versionados. O diário
+existente (`logs/service-events.jsonl`) guarda só códigos e contadores fixos e
+gira por tamanho, descartando sem aviso — incompatível com retenção por idade,
+teto, aviso antes do descarte e hold de incidente. Os eventos de segurança
+ficam por isso em `logs/security/`, com um segmento por dia UTC, reutilizando
+as mesmas primitivas (diretório privado sem links, `flock`, `fsync`). O diário
+operacional, seu formato e seus leitores (`kairos logs`, `/api/logs`)
+permanecem inalterados; nenhum campo histórico é fabricado para registros
+antigos.
+
+`kairos_security/events.py` é o catálogo: cada tipo declara componente, ação,
+correlação (`global`, `session`, `task`), decisão (`deny` ou
+`not_applicable`), resultados, códigos de justificativa e revisões aplicáveis.
+Não há campo de texto livre: justificativa é código do catálogo, alvo é
+referência estrutural sem barras e ferramenta guarda `tool_call_id` e um digest
+HMAC com chave local dos argumentos. Revisão não coletada é `unknown`
+explícito; `not_applicable` só vem do tipo do evento. Evento vinculado sem
+contexto de correlação não é gravado (`unbound`), e toda emissão devolve um
+resultado explícito contado em `degradation_snapshot()`; nada levanta para o
+chamador.
+
+Complementos da mesma entrega:
+
+- **Identificadores sem prosa.** `project_id`, sessão e tarefa aceitam só
+  `[A-Za-z0-9_.:-]`; rótulos exibíveis com espaço viram `label-<digest>` por
+  `project_ref`. Um rótulo livre cabia uma frase de raciocínio inteira.
+- **Orçamento anônimo e agregação** (revisão independente). Negações
+  disparáveis sem credencial (cookie, assinatura/token de canal, remetente,
+  ingresso do Chat protegido) vão para arquivos `.anon` e não passam de 20% do
+  teto; os resumos de supressão usam o restante da fatia anônima (até 25%).
+  Os demais eventos usam o teto inteiro, então ao menos 75% fica reservado a
+  eventos vinculados. Além disso há cota de 60 por minuto por
+  tipo/motivo/alvo, medida pelo relógio do evento. O excedente vira
+  `suppressed` e é agregado em `security_journal.suppressed` com `count`: o
+  primeiro resumo sai logo, e sob supressão contínua no máximo um por hora
+  por tipo/causa. Resumo que não cabe fica pendente em memória.
+- **Folga só para retenção.** Apenas `retention.discard_scheduled`,
+  `retention.discarded` e os eventos de hold podem usar a folga fixa de
+  64 KiB acima do teto. Com o diário cheio sob inundação contínua, a retenção
+  ainda grava o aviso, descarta no prazo e os eventos vinculados voltam a ser
+  gravados (testado com relógio controlado).
+- **Limites conhecidos.** A contagem pendente de supressão vive na memória do
+  processo: há uma tentativa de gravá-la ao encerrar (`atexit`), mas um crash
+  ou um diário sem espaço na saída perdem essa contagem. A degradação gravada
+  em `degradation.json` acumula sem reset automático; `kairos security-events
+  status --reset-degradation` zera e registra `security_journal.degradation_reset`.
+  Linhas v1 gravadas antes da introdução de `count` (só em homes de
+  desenvolvimento desta branch) não são lidas: apague `logs/security` nesses
+  homes.
+- **Agregação por operação.** Recusas do workspace dentro de uma chamada de
+  ferramenta (`registry.dispatch` abre `denial_batch`) viram um evento por
+  motivo com `count`; uma busca que encontra 300 links não é rajada.
+- **Campos opcionais explícitos.** `tool_call_id` ausente é gravado como nulo
+  (o chamador não correlacionou a chamada), não recusado. `arg_keys` só lista
+  nomes declarados no schema da ferramenta; os demais entram em `arg_count`.
+  Identificadores são validados pelo formato (e prefixo de credencial no
+  início), não pela heurística de entropia, que recusava ids legítimos.
+- **Falhas de armazenamento.** `config.yaml` inválido não silencia a emissão:
+  grava com os padrões e registra `retention.config_invalid` uma vez por
+  processo (a retenção continua recusando descartar). Linha final sem `\n`
+  (gravação interrompida) vai para `quarantine-AAAAMMDD.partial` antes do
+  próximo append; leitura estrita continua recusando diário inválido e a
+  leitura tolerante isola linhas com limitação explícita. Exceção inesperada
+  na emissão vira `failed`. Degradação não-`written` é acumulada em
+  `degradation.json` e exposta por `kairos security-events status`.
+- **Retenção.** Padrão de 30 dias, teto de 8 MiB, aviso mínimo de 24 h,
+  configuráveis em `security_events`. Configuração inválida não descarta.
+  Sem o evento de aviso gravado não há agendamento; o descarte apaga todos os
+  arquivos do dia (eventos, `.anon` e quarentena).
+  Pressão começa em 80% do teto e nunca toca o segmento do dia. No teto, a
+  gravação é recusada (`storage_full`) em vez de sobrescrever. Hold de
+  incidente bloqueia o descarte e zera o aviso anterior.
+- **Investigação.** Só leitura, regras fixas, confiança máxima 0,8 e status
+  sempre `hypothesis`. Diário ausente ou inválido é `unavailable`/`error` com
+  limitação explícita, nunca resultado limpo.

@@ -159,6 +159,7 @@ class WebhookInbound:
         if not self._ingest_token:
             raise WebhookConfigError("token de ingestão do webhook não configurado no cofre")
         if not self.has_valid_token(token_header):
+            _record_inbound_denial(self.home, "inbound.signature_denied", "token_invalid")
             raise WebhookUnauthorizedError("token de ingestão ausente ou divergente")
         try:
             payload = json.loads(raw_body or b"")
@@ -170,6 +171,7 @@ class WebhookInbound:
         fonte = mensagem.source or (source_header or "").strip()
         fonte = fonte.strip()
         if not fonte or fonte not in self._allowed:
+            _record_inbound_denial(self.home, "inbound.sender_denied", "sender_not_allowed")
             return 0  # fail-closed: fonte fora da lista não fala
         mensagem = WebhookMessage(
             message_id=mensagem.message_id,
@@ -336,4 +338,16 @@ def build_webhook_inbound(
         router,
         ingest_token=ingest_token,
         adapter=adapter,
+    )
+
+
+def _record_inbound_denial(home: Path, code: str, reason: str) -> None:
+    """Recusa de entrega/remetente no diário de segurança; nunca levanta.
+
+    O remetente não é registrado — só o canal e o motivo do catálogo.
+    """
+    from kairos_security.events import emit_security_event
+
+    emit_security_event(
+        code, result="denied", reason=reason, target_ref="channel:webhook", home=home
     )
