@@ -54,10 +54,10 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E1.1/E1.2/E1.4a | Política, snapshot e autoridade de leitura | — | feito | — | #137–#139 |
 | E1.4b-1 | Exceções de auditoria | — | feito (aceite de eficácia pendente) | — | #140–#141 |
 | E1.4b-2 | Aprovações do Chat vinculadas ao efeito, composição isolada, HTTPS, seleção de modelo | — | feito no código; **habilitação depende do aceite no destino** | operadora | #142–#150; matriz de escritores no deployment |
-| E2-L | Painel E2 de leitura (vínculo sessão↔projeto, projeção, rota Assistente) | Codex | sem commits desde 03:55 UTC; branch não publicada; **revisão independente da implementação em curso (Fable, somente leitura, snapshot `5eb036f`)** | — | `plans/2026-12-10-painel-e2.md` |
+| E2-L | Painel E2 de leitura (vínculo sessão↔projeto, projeção, rota Assistente) | Codex | parado desde 03:55 UTC, branch não publicada. Revisão independente: **aprovar com ressalvas** (`reports/2026-12-12-revisao-frente-e2-e41-e15.md`) | — | `plans/2026-12-10-painel-e2.md` |
 | E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
-| E4.1 | TaskRecord tipo `runtime` | Codex | em execução | E4-D, E2-L | `plans/2026-12-10-tarefas-runtime-e41.md` |
-| E1.5 | AuditRun persistido e supervisionado | Codex | em execução | E4-D | testes `test_audit_{service,persistence,recovery,restore,limits}` |
+| E4.1 | TaskRecord tipo `runtime` | Codex | revisão: **aprovar com ressalvas**; o turno de tarefa admitido não tem saída (média, latente) | E4-D, E2-L | `plans/2026-12-10-tarefas-runtime-e41.md` |
+| E1.5 | AuditRun persistido e supervisionado | Codex | revisão: **reprovar até corrigir**; a migração 15 abre o schema `temp` e desliga o memo de skills (9 testes vermelhos só na branch) | E4-D | testes `test_audit_*` e `test_skill_record_memo*` |
 | E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | PR #156 em rascunho (`bcfc9ea`); Fable aprovou (2 rodadas) e a rodada final foi conferida pelo orquestrador | — | 104 testes de segurança; 48 mutações mortas |
 | E1.3-int | Ligar os perfis ao runtime (inspeção do worker vivo), à Web e ao `AuditService` | Opus | aguarda | merge de E1.3 e E1.5 | perfis anunciados como ativos só quando ligados |
 | E1.3-ext | Consulta externa de advisories | — | bloqueado | decisão da usuária sobre o serviço e o egress | — |
