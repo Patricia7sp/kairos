@@ -158,8 +158,15 @@ _RETAINED: dict[tuple[int, int], list[int]] = {}
 
 
 def _retain(fd: int) -> tuple[int, int]:
-    """Assume `fd`: guarda-o no conjunto retido ou o fecha se o inode já está preso."""
-    value = os.fstat(fd)
+    """Assume `fd`: guarda-o no conjunto retido ou o fecha se o inode já está preso.
+
+    Assumir é incondicional: se não der para identificar o fd, ele é fechado.
+    """
+    try:
+        value = os.fstat(fd)
+    except BaseException:
+        os.close(fd)
+        raise
     key = value.st_dev, value.st_ino
     with _RETAINED_LOCK:
         entry = _RETAINED.get(key)
