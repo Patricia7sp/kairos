@@ -65,6 +65,26 @@ Kairos não troca o ID escolhido por outro modelo pago.
 Trocar a seleção afeta o próximo turno e não reinicia a conversa. A interface
 também permite começar uma conversa nova com a escolha.
 
+## Consumo por conversa
+
+No chat comum, abra **Consumo** ao lado do seletor de modelos. O painel
+mostra as chamadas registradas e os tokens de entrada e saída da conversa,
+inclusive após trocar de modelo. Ele consulta os dados persistidos quando
+você reabre a conversa e ao terminar um turno. O número de chamadas pode
+superar o de mensagens se houver novas tentativas.
+
+O **custo informado** e o **custo estimado** aparecem separadamente em dólares.
+Não some os dois valores. Quando faltam preços, o painel identifica os valores
+parciais ou mostra que o custo é desconhecido. O preço do catálogo e a
+cobrança registrada para o turno são informações distintas.
+
+O detalhe autenticado de uma sessão de modelo em
+`GET /api/sessions/{id}` inclui `conversation_usage`. A consulta agrega apenas
+as linhas daquela conversa em `session_model_usage` e usa o mesmo cálculo de
+`kairos insights`. Sem registros ou com dados inválidos, o campo vale
+`null`. Os totais acumulados não medem o saldo da assinatura, a janela de
+contexto disponível nem os gastos de um período específico.
+
 ## Terminal
 
 ```bash

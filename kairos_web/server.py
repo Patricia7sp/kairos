@@ -47,6 +47,7 @@ from kairos_security.credentials import build_credential_service
 from kairos_security.credentials.profile import ProfileCredentialService, ReadOnlyCredentialError
 from kairos_state.repositories import shares as shares_repo
 from kairos_state.repositories.sessions import SessionRepository
+from kairos_state.usage_summary import read_conversation_usage
 from kairos_web.assistant_api import project_session_access, visible_session_projects
 from kairos_web.assistant_api import router as assistant_router
 from kairos_web.chat_transport import (
@@ -913,6 +914,8 @@ async def get_session(session_id: str, request: Request):
         linha["selection"] = _public_session_selection(
             SessionRepository(conn).selection(session_id)
         )
+        if linha["execution_kind"] == "model":
+            linha["conversation_usage"] = read_conversation_usage(conn, session_id)
         return linha
     finally:
         conn.close()

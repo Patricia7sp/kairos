@@ -196,6 +196,114 @@ describe("fluxos reais do Chat", () => {
   const press = (input: HTMLTextAreaElement, key: string, options: KeyboardEventInit = {}) =>
     input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...options }));
 
+  describe("consumo da conversa", () => {
+    const totals = {
+      input_tokens: 1234, output_tokens: 19, tokens: 1253, requests: 3,
+      cost_status: "mixed", actual_cost_usd: 0.03, estimated_cost_usd: 0.000007,
+      unknown_cost_routes: 0, cost_totals_complete: true,
+    };
+    const detail = { ...saved, conversation_usage: totals };
+    const event = (socket: FakeSocket, type: string, fields = {}) => socket.emit("message", {
+      data: JSON.stringify({ protocol: 1, session_id: saved.id, type, ...fields }),
+    });
+
+    it("restaura o acumulado persistido sem somar mensagens nem misturar custos", async () => {
+      const { requests } = installBackend({ sessions: [saved], details: { [saved.id]: detail },
+        messages: { [saved.id]: [{ role: "assistant", usage: { input_tokens: 8, output_tokens: 2 } }] } });
+      const { root, cleanup } = await mount();
+      const toggle = root.querySelector<HTMLButtonElement>("[data-context-toggle]")!;
+      expect(toggle.textContent).toContain("Consumo");
+      toggle.click();
+      const panel = root.querySelector<HTMLElement>("#chat-context")!;
+      expect(panel.hidden).toBe(false);
+      const usage = panel.querySelector("[data-conversation-usage]")!;
+      expect(usage.querySelector("[data-usage-input]")?.textContent).toBe("1.234");
+      expect(usage.querySelector("[data-usage-output]")?.textContent).toBe("19");
+      expect(usage.textContent).toContain("1.253");
+      expect(usage.textContent).toMatch(/Chamadas\s*3/);
+      expect(usage.textContent).toMatch(/informado\s*US\$ 0,03/);
+      expect(usage.textContent).toMatch(/estimado\s*US\$ 0,000007/);
+      expect(usage.textContent).not.toMatch(/0,030007|parcial/i);
+      expect(requests.filter(({ path }) => path === "/api/sessions/" + saved.id)).toHaveLength(1);
+      expect(document.activeElement).toBe(panel);
+      panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(panel.hidden).toBe(true);
+      expect(document.activeElement).toBe(toggle);
+      root.querySelector<HTMLButtonElement>("[data-new-chat]")!.click();
+      expect(usage.querySelector("[data-usage-input]")).toBeNull();
+      expect(usage.textContent).not.toContain("US$");
+      cleanup();
+    });
+
+    it("distingue custo desconhecido de custo parcial, mesmo com valor informado zero", async () => {
+      const unknown = { ...totals, cost_status: "unknown", cost_totals_complete: false,
+        unknown_cost_routes: 1, actual_cost_usd: null, estimated_cost_usd: null };
+      const details: Record<string, JsonRecord> = { [saved.id]: { ...saved, conversation_usage: unknown } };
+      installBackend({ sessions: [saved], details });
+      const { root, socket, cleanup } = await mount();
+      const usage = root.querySelector("[data-conversation-usage]")!;
+      expect(usage.textContent).toContain("Custo desconhecido");
+      expect(usage.textContent).not.toMatch(/US\$|gratuito/i);
+      submit(root, "teste");
+      event(socket, "turn_start");
+      details[saved.id]!.conversation_usage = { ...unknown, actual_cost_usd: 0 };
+      event(socket, "turn_error", { error: "interrompido" });
+      await vi.waitFor(() => expect(usage.textContent).toContain("Custo parcial"));
+      expect(usage.textContent).toContain("US$ 0,00");
+      cleanup();
+    });
+
+    it("descarta o consumo da conversa anterior quando o histórico muda durante a consulta", async () => {
+      const other = { ...saved, id: "outra", conversation_usage: { ...totals, input_tokens: 4, tokens: 23 } };
+      const slow = deferred<Response>();
+      const results = [jsonResponse(detail), slow.promise];
+      installBackend({ sessions: [saved, other], details: { outra: other }, overrides: (path) =>
+        path === "/api/sessions/" + saved.id ? results.shift() : undefined });
+      const { root, socket, cleanup } = await mount();
+      submit(root, "teste");
+      event(socket, "turn_start");
+      event(socket, "turn_end");
+      expect(results).toHaveLength(0);
+      root.querySelector<HTMLButtonElement>('[data-session-id="outra"]')!.click();
+      const inputCount = () => root.querySelector("[data-usage-input]")?.textContent;
+      await vi.waitFor(() => expect(inputCount()).toBe("4"));
+      slow.resolve(jsonResponse(detail));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(inputCount()).toBe("4");
+      cleanup();
+    });
+
+    it("consulta uma vez por turno, ignora retorno tardio e isola a falha do resumo", async () => {
+      const slow = deferred<Response>();
+      const results = [jsonResponse({ ...saved, conversation_usage: null }), slow.promise,
+        jsonResponse(detail), jsonResponse({ error: "detalhe interno" }, 503)];
+      const { requests } = installBackend({ sessions: [saved], overrides: (path) =>
+        path === "/api/sessions/" + saved.id ? results.shift() : undefined });
+      const { root, input, socket, cleanup } = await mount();
+      const usage = root.querySelector("[data-conversation-usage]")!;
+      expect(usage.textContent).toContain("indisponível");
+      const turn = () => {
+        submit(root, "teste");
+        event(socket, "turn_start");
+        event(socket, "delta", { text: "resposta" });
+        event(socket, "usage", { usage: { input_tokens: 99, output_tokens: 7 } });
+        event(socket, "turn_end");
+      };
+      turn();
+      turn();
+      await vi.waitFor(() => expect(usage.textContent).toContain("1.234"));
+      slow.resolve(jsonResponse({ ...saved, conversation_usage: null }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(usage.textContent).toContain("1.234");
+      turn();
+      await vi.waitFor(() => expect(usage.textContent).toContain("indisponível"));
+      expect(usage.textContent).not.toMatch(/detalhe interno|1\.234/);
+      expect(input.disabled).toBe(false);
+      expect(requests.filter(({ path }) => path === "/api/sessions/" + saved.id)).toHaveLength(4);
+      cleanup();
+    });
+  });
+
   it("restaura a sessão escolhida mesmo fora do topo e guarda texto apenas na aba", async () => {
     const other = { ...saved, id: "outra", title: "Mais recente" };
     installBackend({

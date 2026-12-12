@@ -9,7 +9,13 @@ from typing import Any
 
 from kairos_state.connection import read_connection
 
-__all__ = ["read_usage_summary"]
+__all__ = ["read_conversation_usage", "read_usage_summary"]
+
+_USAGE_QUERY = (
+    "SELECT api_call_count, input_tokens, output_tokens, cache_read_tokens, "
+    "cache_write_tokens, reasoning_tokens, actual_cost_usd, estimated_cost_usd, "
+    "cost_status FROM session_model_usage"
+)
 
 
 def _usage_totals(rows: list[sqlite3.Row]) -> dict[str, Any]:
@@ -60,17 +66,24 @@ def _usage_totals(rows: list[sqlite3.Row]) -> dict[str, Any]:
     }
 
 
+def read_conversation_usage(
+    connection: sqlite3.Connection, session_id: str
+) -> dict[str, Any] | None:
+    """Soma só as rotas desta sessão. Ausência de medição não equivale a custo zero."""
+    try:
+        rows = connection.execute(_USAGE_QUERY + " WHERE session_id = ?", (session_id,)).fetchall()
+        return _usage_totals(rows) if rows else None
+    except (sqlite3.Error, ValueError, OverflowError):
+        return None
+
+
 def read_usage_summary(home: Path, *, requested_days: int | None = None) -> dict[str, Any]:
     """Read persisted all-time usage without initializing or migrating the database."""
     rows = []
     availability = "available"
     try:
         with read_connection(home / "state.db") as connection:
-            rows = connection.execute(
-                "SELECT api_call_count, input_tokens, output_tokens, cache_read_tokens, "
-                "cache_write_tokens, reasoning_tokens, actual_cost_usd, estimated_cost_usd, "
-                "cost_status FROM session_model_usage"
-            ).fetchall()
+            rows = connection.execute(_USAGE_QUERY).fetchall()
         totals = _usage_totals(rows)
     except (sqlite3.Error, ValueError, OverflowError):
         availability = "unavailable"

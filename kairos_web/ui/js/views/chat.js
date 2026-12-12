@@ -20,13 +20,13 @@ export function initialTurnState() {
 }
 
 const validCost = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const dollars = (amount) => amount > 0 && amount < 0.00000001 ? "< US$ 0,00000001"
+  : `US$ ${amount.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
 const costLabel = (cost) => {
   const actual = validCost(cost?.actual_usd);
   const amount = actual ? cost.actual_usd : cost?.estimated_usd;
   if (!validCost(amount)) return "Custo desconhecido";
-  const value = amount > 0 && amount < 0.00000001 ? "< US$ 0,00000001"
-    : `US$ ${amount.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
-  return `Custo ${actual ? "informado" : "estimado"}: ${value}`;
+  return `Custo ${actual ? "informado" : "estimado"}: ${dollars(amount)}`;
 };
 
 const routingLabel = (selection) => {
@@ -156,8 +156,9 @@ export function chatShellMarkup({
           <span class="k-sr">Trocar modelo</span>
           ${icons.models}<span data-model-label></span><span aria-hidden="true">▾</span>
         </a>
-        <button type="button" class="k-btn k-btn--ghost" data-context-toggle aria-label="Contexto do modelo"
-          aria-expanded="false" aria-controls="chat-context">${icons.config}</button>
+        <button type="button" class="k-btn k-btn--ghost" data-context-toggle
+          aria-label="Consumo da conversa e contexto do modelo" aria-expanded="false"
+          aria-controls="chat-context">${icons.activity}Consumo</button>
       </header>`}
       <div class="k-chat__messages" data-chat-messages aria-live="polite"></div>
       <div class="k-chat__blocked" role="status" data-chat-readiness>${protectedMode
@@ -186,7 +187,11 @@ export function chatShellMarkup({
       </form>
       <p class="k-chat__live" aria-live="polite" data-chat-status></p>
     </section>
-    <aside class="k-chat__context" id="chat-context" aria-label="Contexto do modelo" hidden>
+    <aside class="k-chat__context" id="chat-context" aria-label="Contexto do modelo" tabindex="-1" hidden>
+      ${protectedMode ? "" : `<section class="k-chat__usage" data-conversation-usage>
+        <h2>Consumo da conversa</h2>
+        <div data-usage-values aria-live="polite" aria-atomic="true"></div>
+      </section>`}
       <h2>Contexto</h2>
       <dl><dt>Provedor</dt><dd data-context-provider>${esc(selection.provider || "—")}</dd>
         <dt>Modelo</dt><dd data-context-model>${esc(selected?.name || selection.model || "—")}</dd>
@@ -276,9 +281,28 @@ const responseModel = (selection) => {
   return `<small data-turn-model>${esc([selection.provider, selection.model].filter(Boolean).join(" · "))}</small>`;
 };
 
+const count = (value) => Number.isSafeInteger(value) && value >= 0;
+const number = (value) => value.toLocaleString("pt-BR");
+
+function conversationUsageMarkup(usage) {
+  if (!usage || ![usage.tokens, usage.input_tokens, usage.output_tokens, usage.requests].every(count)) {
+    return "Consumo indisponível.";
+  }
+  const actual = validCost(usage.actual_cost_usd);
+  const estimated = validCost(usage.estimated_cost_usd);
+  const complete = usage.cost_totals_complete === true && usage.unknown_cost_routes === 0;
+  return `<dl>
+    <dt>Tokens registrados</dt><dd>${number(usage.tokens)}</dd>
+    <dt>Entrada</dt><dd data-usage-input>${number(usage.input_tokens)}</dd>
+    <dt>Saída</dt><dd data-usage-output>${number(usage.output_tokens)}</dd>
+    <dt>Chamadas</dt><dd>${number(usage.requests)}</dd>
+    ${actual ? `<dt>Custo informado</dt><dd>${esc(dollars(usage.actual_cost_usd))}</dd>` : ""}
+    ${estimated ? `<dt>Custo estimado</dt><dd>${esc(dollars(usage.estimated_cost_usd))}</dd>` : ""}
+  </dl>${!actual && !estimated ? "<p>Custo desconhecido.</p>"
+    : complete ? "" : "<p>Custo parcial. Apenas os valores conhecidos estão incluídos.</p>"}`;
+}
+
 const usageMarkup = (usage) => {
-  const count = (value) => Number.isSafeInteger(value) && value >= 0;
-  const number = (value) => value.toLocaleString("pt-BR");
   const parts = [];
   if (count(usage?.input_tokens)) parts.push(`${number(usage.input_tokens)} de entrada`);
   if (count(usage?.output_tokens)) parts.push(`${number(usage.output_tokens)} de saída`);
@@ -422,6 +446,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   }, { once: true });
   const input = form.elements.content;
   const title = chat.querySelector("[data-chat-title]");
+  const usageValues = chat.querySelector("[data-usage-values]");
   const delivery = form.querySelector("[data-delivery-warning]");
   const newline = form.querySelector("[data-newline]");
   const stopButton = form.querySelector("[data-chat-stop]");
@@ -455,6 +480,23 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   let activeStream = null;
   let hasActiveSelection = !persisted;
   let blockingLoadError = false;
+  let usageRequest = 0;
+
+  const refreshUsage = async () => {
+    if (protectedMode || !activeStream || pendingAdmission) return;
+    const { sessionId: id, generation: currentGeneration } = activeStream;
+    const request = ++usageRequest;
+    usageValues.textContent = "Atualizando consumo…";
+    let detail;
+    try {
+      detail = await api.sessao(id);
+    } catch {
+      detail = null;
+    }
+    if (disposed || generation !== currentGeneration || request !== usageRequest) return;
+    usageValues.innerHTML = conversationUsageMarkup(normalSession(detail) && detail.id === id
+      ? detail.conversation_usage : null);
+  };
 
   const updateNavigation = () => {
     if (!protectedMode) {
@@ -585,6 +627,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     onClose: ({ reconnectable }) => {
       if (disposed) return;
       socketConnected = false;
+      void refreshUsage();
       restorePendingDraft(true);
       activeStream = null;
       busy = false;
@@ -622,6 +665,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
         : turn.status === "error" ? "A resposta parcial foi preservada." : "";
       if (turn.status === "done" || turn.status === "error") {
         flushTurn();
+        void refreshUsage();
         if (turn.status === "error") restorePendingDraft();
         busy = false;
         activeStream = null;
@@ -716,6 +760,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     activeStream = null;
     probeGeneration += 1;
     sessionLoading = true;
+    usageValues.textContent = "Carregando consumo…";
     ready = false;
     updateComposer();
     try {
@@ -726,6 +771,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
         throw unavailable;
       }
       sessionId = id;
+      usageValues.innerHTML = conversationUsageMarkup(detail.conversation_usage);
       title.textContent = sessionTitle(detail);
       rememberSession(id);
       historyPanel.markCurrent();
@@ -767,6 +813,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
         return;
       }
       status.textContent = error.message || "Falha ao carregar a conversa.";
+      usageValues.textContent = "Consumo indisponível.";
       if (canRestoreActiveSelection) {
         blockingLoadError = false;
         await probeSelectedProvider();
@@ -786,6 +833,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     lastMessage = "";
     setInput(loadText(sessionId));
     messages.replaceChildren();
+    usageValues.textContent = "Nenhum consumo registrado.";
     chat.querySelector("[data-context-cost]").textContent = "Nenhum turno nesta conversa.";
     historyPanel.markCurrent();
     syncSelection();
@@ -905,6 +953,10 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     const toggleContext = (open) => {
       context.setAttribute("aria-expanded", String(open));
       panel.hidden = !open;
+      if (open) {
+        panel.scrollTop = 0;
+        panel.focus({ preventScroll: true });
+      }
     };
     context.addEventListener("click", () => toggleContext(panel.hidden));
     chat.addEventListener("click", (event) => {
@@ -984,6 +1036,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     const interrupt = () => {
       if (!busy || disposed) return;
       client.close();
+      void refreshUsage();
       socketScope = null;
       socketConnected = false;
       if (pendingAdmission) {
@@ -1004,8 +1057,10 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || event.repeat) return;
       if (disposed || document.querySelector('[data-sidebar][data-open="true"], dialog[open]')) return;
       if (chat.dataset.historyOpen === "true") toggleHistory(false);
-      else if (!panel.hidden) toggleContext(false);
-      else interrupt();
+      else if (!panel.hidden) {
+        toggleContext(false);
+        context.focus({ preventScroll: true });
+      } else interrupt();
     };
     document.addEventListener("keydown", handleEscape);
     input.addEventListener("input", () => {
