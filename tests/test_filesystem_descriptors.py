@@ -48,6 +48,35 @@ class DirectoryChainTests(unittest.TestCase):
             with self.assertRaises((FilesystemError, FileNotFoundError)):
                 check_chain(chain)
 
+    def test_recreated_ancestor_reusing_the_inode_is_refused(self):
+        # Mover o final para fora, apagar o pai, recriá-lo e devolver o final: em ext4
+        # o pai novo costuma herdar o inode liberado; (dev, ino) sozinho não distingue.
+        parent, leaf = self.deep.parent, self.deep
+        refused = reused = 0
+        for _attempt in range(10):
+            with ExitStack() as stack:
+                _fd, chain = open_directory(stack, leaf)
+                before = parent.stat().st_ino
+                outside = self.root / "fora"
+                leaf.rename(outside)
+                parent.rmdir()
+                parent.mkdir()
+                outside.rename(leaf)
+                if parent.stat().st_ino != before:
+                    continue
+                reused += 1
+                try:
+                    check_chain(chain)
+                except FilesystemError as error:
+                    self.assertEqual(error.kind, "conflict")
+                    refused += 1
+        if not reused:
+            self.skipTest(
+                "o sistema de arquivos do TMPDIR não reusou o inode (ex.: tmpfs); "
+                "cenário de reuso não reproduzido"
+            )
+        self.assertEqual(refused, reused)
+
     def test_ancestor_swapped_for_symlink_to_same_tree_is_refused(self):
         ancestor = self.deep.parents[5]
         with ExitStack() as stack:

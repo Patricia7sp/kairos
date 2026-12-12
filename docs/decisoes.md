@@ -3045,3 +3045,25 @@ Complementos da mesma entrega:
 - **Investigação.** Só leitura, regras fixas, confiança máxima 0,8 e status
   sempre `hypothesis`. Diário ausente ou inválido é `unavailable`/`error` com
   limitação explícita, nunca resultado limpo.
+
+## D-FS.FD1 — cadeia de diretórios com um descritor e identidade com geração do inode
+
+`open_directory` retinha um descritor por componente do caminho, e o orçamento
+de descritores dependia da profundidade do home. Agora só o descritor final fica
+aberto (`PathLink`); cada componente guarda a identidade observada e a
+verificação refaz a caminhada da raiz com `O_PATH|O_NOFOLLOW`.
+
+Sem o descritor retido, um ancestral apagado e recriado pode herdar o mesmo
+número de inode (ext4 reusou o inode em 40 de 40 tentativas na revisão), e
+`(dev, ino, montagem)` deixa de distingui-los. A identidade inclui, por isso, o
+handle de `name_to_handle_at`, que embute a geração do inode: inode +
+`i_generation` em ext4/xfs/btrfs, geração aleatória em tmpfs, e no overlay o
+handle do inode real via `AT_HANDLE_FID` (kernel 6.5+; em kernel anterior o
+pedido cai para o handle simples). O handle do overlay se manteve estável
+depois de copy-up de `/opt` e `/usr/lib` na imagem.
+
+Recurso quando o handle não existe (sistema de arquivos sem exportação, como
+alguns FUSE, ou overlay em kernel sem `AT_HANDLE_FID`): a identidade recai em
+`(dev, ino, montagem)` e a janela de reuso volta a existir só ali. Em tmpfs o
+número de inode vem de um contador crescente e não há reuso imediato. Erros
+diferentes de "não suportado" recusam (`inode_identity`).

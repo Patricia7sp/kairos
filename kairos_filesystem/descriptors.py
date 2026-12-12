@@ -54,11 +54,71 @@ def _identity(fd: int) -> tuple[int, int, int]:
     return value.st_dev, value.st_ino, observed_mount_id(fd)
 
 
+_AT_EMPTY_PATH = 0x1000
+_AT_HANDLE_FID = 0x200
+_MAX_HANDLE_SZ = 128
+_HANDLE_UNSUPPORTED = frozenset({errno.EOPNOTSUPP, errno.ENOSYS, errno.EOVERFLOW})
+
+
+def _name_to_handle_at():
+    try:
+        function = ctypes.CDLL(None, use_errno=True).name_to_handle_at
+    except (AttributeError, OSError):
+        return None
+    function.argtypes = (
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_int,
+    )
+    function.restype = ctypes.c_int
+    return function
+
+
+_HANDLE_FUNCTION = _name_to_handle_at()
+
+
+def file_handle(fd: int) -> bytes | None:
+    """Handle do kernel para o inode de `fd`, que embute a geração do inode.
+
+    Em ext4/xfs/btrfs o handle é inode + `i_generation`, que muda quando o inode
+    é reusado; tmpfs usa geração aleatória; no overlay, `AT_HANDLE_FID` devolve
+    o handle do inode real. Sem suporte do sistema de arquivos (ou kernel sem a
+    syscall), devolve None e a identidade recai em (dev, ino, montagem).
+    """
+    if _HANDLE_FUNCTION is None:
+        return None
+    for flags in (_AT_EMPTY_PATH | _AT_HANDLE_FID, _AT_EMPTY_PATH):
+        buffer = ctypes.create_string_buffer(8 + _MAX_HANDLE_SZ)
+        ctypes.c_uint.from_buffer(buffer).value = _MAX_HANDLE_SZ
+        mount = ctypes.c_int()
+        if _HANDLE_FUNCTION(fd, b"", buffer, ctypes.byref(mount), flags) == 0:
+            size = ctypes.c_uint.from_buffer(buffer).value
+            return buffer.raw[: 8 + size]
+        number = ctypes.get_errno()
+        if number == errno.EINVAL and flags & _AT_HANDLE_FID:
+            continue  # kernel anterior a AT_HANDLE_FID
+        if number in _HANDLE_UNSUPPORTED:
+            return None
+        raise FilesystemError(
+            "unavailable", "Identidade de inode indisponível.", reason="inode_identity"
+        )
+    return None
+
+
+def _path_identity(fd: int) -> tuple:
+    """Identidade de um componente sem descritor retido: inclui a geração do inode."""
+    return (*_identity(fd), file_handle(fd))
+
+
 class PathLink:
     """Elo compacto de uma cadeia: caminho absoluto até um diretório retido.
 
     Só o descritor final fica aberto. Cada componente guarda a identidade
-    observada na abertura (dispositivo, inode e montagem); a verificação refaz a
+    observada na abertura (dispositivo, inode, montagem e o handle do kernel,
+    que carrega a geração do inode: sem o descritor retido, um ancestral
+    apagado e recriado pode herdar o mesmo número de inode); a verificação refaz a
     caminhada a partir da âncora, sem seguir symlinks, com no máximo dois
     descritores transitórios. O orçamento de descritores não depende da
     profundidade do caminho, e a prova é a mesma dos elos retidos: o caminho
@@ -93,13 +153,13 @@ def _changed():
 def _walk_identities(anchor: str, parts, identities) -> None:
     fd = os.open(anchor, os.O_PATH | os.O_CLOEXEC)
     try:
-        if _identity(fd) != identities[0]:
+        if _path_identity(fd) != identities[0]:
             _changed()
         for part, expected in zip(parts, identities[1:], strict=True):
             child = os.open(part, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
             fd, previous = child, fd
             os.close(previous)
-            if _identity(fd) != expected:
+            if _path_identity(fd) != expected:
                 _changed()
     finally:
         os.close(fd)
@@ -113,7 +173,7 @@ def _walk_open(path: Path, *, create: bool, existing: bool) -> PathLink:
     parts = path.parts[1:]
     fd = os.open(path.anchor, flags)
     try:
-        identities = [_identity(fd)]
+        identities = [_path_identity(fd)]
         for index, part in enumerate(parts):
             try:
                 child = os.open(part, flags, dir_fd=fd)
@@ -132,7 +192,7 @@ def _walk_open(path: Path, *, create: bool, existing: bool) -> PathLink:
                 child = os.open(part, flags, dir_fd=fd)
             fd, previous = child, fd
             os.close(previous)
-            identities.append(_identity(fd))
+            identities.append(_path_identity(fd))
         link = PathLink(path.anchor, tuple(parts), tuple(identities), fd)
         link.check()
     except BaseException:
