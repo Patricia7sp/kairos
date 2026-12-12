@@ -1,6 +1,6 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from threading import Barrier
 
 import pytest
@@ -189,9 +189,10 @@ class _StableAuthority:
     def __init__(self, root):
         self._root = root
 
-    def runtime_project(self, principal, project, revision):
+    @contextmanager
+    def runtime_project_guard(self, principal, project, revision):
         stat = self._root.stat()
-        return RuntimeProject(
+        yield RuntimeProject(
             principal, project, revision, str(self._root), stat.st_dev, stat.st_ino, "identity"
         )
 
@@ -293,3 +294,4 @@ async def test_expired_task_fails_before_dispatch_on_submit_and_recovery(task_db
         assert not started & {expired.turn_id, stale.turn_id}
     finally:
         await service.aclose()
+

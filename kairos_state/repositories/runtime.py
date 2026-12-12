@@ -319,7 +319,8 @@ class RuntimeRepository:
         with self._transaction():
             return self._admit_turn(session_id, key, content)
 
-    def _admit_turn(self, session_id: str, key: str, content: str) -> str:
+    def existing_turn(self, session_id: str, key: str, content: str) -> str | None:
+        """Turno já aceito para a chave; conteúdo diferente é conflito."""
         if not isinstance(key, str) or not key or not isinstance(content, str):
             raise _error("invalid_event", "admissão inválida")
         digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -327,10 +328,17 @@ class RuntimeRepository:
             "SELECT id,content_hash FROM runtime_turns WHERE session_id=? AND idempotency_key=?",
             (session_id, key),
         ).fetchone()
+        if existing is None:
+            return None
+        if existing["content_hash"] != digest:
+            raise _error("idempotency_conflict", "conflito de idempotência")
+        return str(existing["id"])
+
+    def _admit_turn(self, session_id: str, key: str, content: str) -> str:
+        existing = self.existing_turn(session_id, key, content)
         if existing is not None:
-            if existing["content_hash"] != digest:
-                raise _error("idempotency_conflict", "conflito de idempotência")
-            return str(existing["id"])
+            return existing
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
 
         session = self._conn.execute(
             "SELECT s.ended_at,r.state,r.external_thread_id,r.protocol_version "

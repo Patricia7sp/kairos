@@ -202,32 +202,6 @@ class AgentRuntimeService:
         )
         return await self.store.get_session(session_id)
 
-    async def _authorize_project(self, session_id):
-        """Nova admissão em sessão vinculada exige vínculo vigente para a mesma exportação.
-
-        A Web já filtra pela leitura do Assistente; esta checagem cobre o socket do
-        broker, cuja fronteira até aqui era só o UID. Cancelar e encerrar não passam
-        por ela: o dono sempre pode parar trabalho em curso.
-        """
-        bound = await self.store.session_project(session_id)
-        if bound is None:
-            return
-        from kairos_tools.audit_store import AuthorityDenied
-
-        if self._project_authority is None:
-            raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
-        try:
-            current = await asyncio.to_thread(
-                self._project_authority.runtime_project,
-                bound.principal,
-                bound.project,
-                bound.revision,
-            )
-        except AuthorityDenied:
-            current = None
-        if current != bound:
-            raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
-
     async def changes(self, session_id: str) -> dict:
         async with self._lock(session_id):
             session = await self._authorize(session_id)
@@ -254,9 +228,10 @@ class AgentRuntimeService:
         async with self._lock(session_id):
             # Admission checks an existing key before lifecycle state, including interrupted.
             await self._authorize(session_id)
-            await self._authorize_project(session_id)
             await self._expire_tasks(session_id)
-            turn_id = await self.store.admit(session_id, idempotency_key, content)
+            turn_id = await self.store.admit(
+                session_id, idempotency_key, content, project_authority=self._project_authority
+            )
             turn = await self.store.get_turn(turn_id)
             if turn["state"] == "queued" and turn_id not in self._tasks:
                 await self.leases.enqueue(turn_id)

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from kairos_runtime.contracts import RuntimeCapabilities, RuntimeEvent, RuntimeSession
+from kairos_runtime.errors import RuntimeErrorInfo
 from kairos_runtime.redaction import sanitize_payload
 
 __all__ = ["RuntimeStore"]
@@ -100,8 +101,39 @@ class RuntimeStore:
     async def get_session(self, session_id: str) -> RuntimeSession:
         return await self._call(lambda repo: repo.get_session(session_id))
 
-    async def admit(self, session_id: str, key: str, content: str) -> str:
-        return await self._call(lambda repo: repo.admit(session_id, key, content))
+    async def admit(
+        self, session_id: str, key: str, content: str, *, project_authority=None
+    ) -> str:
+        """Admite um turno; sessão vinculada revalida o vínculo sob a trava da autoridade.
+
+        Uma chave já aceita devolve o turno original sem nova autorização. Chave
+        nova em sessão vinculada exige `bind_runtime_project` vigente para a
+        mesma exportação, conferido e gravado sob `runtime_project_guard`: uma
+        revogação concorrente espera a admissão ou a impede, nunca a atravessa.
+        """
+
+        def admit(repo):
+            existing = repo.existing_turn(session_id, key, content)
+            if existing is not None:
+                return existing
+            bound = repo.session_project(session_id)
+            if bound is None:
+                return repo.admit(session_id, key, content)
+            if project_authority is None:
+                raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
+            from kairos_tools.audit_store import AuthorityDenied
+
+            try:
+                with project_authority.runtime_project_guard(
+                    bound.principal, bound.project, bound.revision
+                ) as current:
+                    if current != bound:
+                        raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
+                    return repo.admit(session_id, key, content)
+            except AuthorityDenied:
+                raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
+
+        return await self._call(admit)
 
     async def append(
         self, turn_id: str, event_id: str, kind: str, payload: Mapping[str, Any]

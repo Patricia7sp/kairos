@@ -325,3 +325,72 @@ def test_direct_socket_submit_revalidates_bound_project(projects, assistant_brok
         assert portal.call(store.nonterminal_turns) == ()
         authority.grant(OPERATOR, first, REV, expires=expires, action="bind_runtime_project")
         assert portal.call(submit, "renewed")
+
+
+def _bound_session(authority, roots, project, tmp_path, name="bound"):
+    with closing(connect(tmp_path / "state.db")) as db:
+        migrate(db)
+        repo = RuntimeRepository(db)
+        repo.create_session(
+            RuntimeSession(name, "codex", str(roots[0]), "read_only"),
+            "web",
+            allowed_directories=(str(roots[0]),),
+            project=authority.runtime_project(OPERATOR, project, REV),
+        )
+        repo.bind_thread(name, f"thread-{name}", capabilities("text"))
+
+
+def test_repeated_key_after_revocation_returns_original_turn(projects, assistant_broker, tmp_path):
+    from kairos_runtime import RuntimeErrorInfo
+
+    authority, roots, (first, _) = projects
+    bind = authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    broker, _ = assistant_broker
+
+    async def submit(key):
+        async with asyncio.timeout(5):
+            return await broker.submit("bound", "conteúdo interno", key)
+
+    with start_blocking_portal() as portal:
+        original = portal.call(submit, "accepted")
+        authority.revoke(bind)
+        assert portal.call(submit, "accepted") == original
+        with pytest.raises(RuntimeErrorInfo) as denied:
+            portal.call(submit, "new-key")
+        assert denied.value.code == "project_not_found"
+
+
+def test_concurrent_revocation_cannot_slip_between_check_and_admission(
+    projects, assistant_broker, tmp_path, monkeypatch
+):
+    import threading
+
+    authority, roots, (first, _) = projects
+    bind = authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    broker, _ = assistant_broker
+    observed = []
+    admit_turn = RuntimeRepository._admit_turn
+
+    def revoke_during_admission(repo, session_id, key, content):
+        revoker = threading.Thread(target=authority.revoke, args=(bind,), daemon=True)
+        revoker.start()
+        revoker.join(0.5)
+        observed.append(revoker.is_alive())
+        return admit_turn(repo, session_id, key, content)
+
+    monkeypatch.setattr(RuntimeRepository, "_admit_turn", revoke_during_admission)
+
+    async def submit():
+        async with asyncio.timeout(10):
+            return await broker.submit("bound", "conteúdo interno", "racing")
+
+    with start_blocking_portal() as portal:
+        portal.call(submit)
+    # A revogação concorrente espera a admissão terminar: nunca a precede.
+    assert observed == [True]
