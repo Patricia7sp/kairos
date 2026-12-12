@@ -25,6 +25,7 @@ from kairos_cron.security_monitor import (
     AuditActivationRequired,
     AuditBackend,
     activate_security_audit_job,
+    activation_record,
     collect_audit,
     evaluate_audit_change,
     occurrence_key,
@@ -242,4 +243,6 @@ def test_armazenamento_ocupado_e_espera_e_nao_falha(audit):
 
     backend = AuditBackend(authority=audit.authority, service=Busy())
     monitor = {"principal": PRINCIPAL, **{k: audit.selectors[k] for k in ("project", "revision")}}
-    assert collect_audit(backend, monitor, occurrence_key("j", NOW.isoformat())) == (None, None)
+    digest = activation_record(audit.selectors["grant"], NOW)["grant_digest"]
+    key = occurrence_key("j", NOW.isoformat())
+    assert collect_audit(backend, monitor, key, activation_digest=digest) == (None, None)

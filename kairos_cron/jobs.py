@@ -67,6 +67,21 @@ def _repeat_limit(kind: str, times: int | None) -> int | None:
     return times
 
 
+def _validate_job_monitor(job: dict) -> None:
+    """Monitor e estado persistidos de um job, na leitura do documento."""
+    if job.get("monitor") is not None:
+        validate_monitor(job["monitor"])
+    if job.get("monitor_state") is None:
+        return
+    try:
+        validate_monitor_state(job["monitor_state"], kind=monitor_type(job))
+    except ValueError:
+        # Estado de monitor de auditoria corrompido é erro **do job**: o tick
+        # o isola (`audit_state_invalid`) e os demais jobs seguem.
+        if monitor_type(job) != "security_audit":
+            raise
+
+
 def _refuse_audit_monitor_change(job: dict) -> None:
     """Monitor de auditoria não é trocado nem removido pela via genérica.
 
@@ -134,10 +149,7 @@ class JobStore:
             or _repeat_limit(job["schedule"]["kind"], repeat["times"]) != repeat["times"]
         ):
             raise ValueError("invalid repeat budget")
-        if job.get("monitor") is not None:
-            validate_monitor(job["monitor"])
-        if job.get("monitor_state") is not None:
-            validate_monitor_state(job["monitor_state"], kind=monitor_type(job))
+        _validate_job_monitor(job)
         if job.get("delivery") is not None:
             # Só a forma é revalidada na leitura: a adequação do adapter é
             # decisão dinâmica do dispatcher no momento da entrega.
@@ -303,12 +315,20 @@ class JobStore:
             if monitor_type(job) == "security_audit":
                 if not paused and activation is None:
                     raise ValueError("ativação do monitor de auditoria sem registro")
-                state = validate_monitor_state(
-                    job.get("monitor_state") or default_monitor_state("security_audit"),
-                    kind="security_audit",
-                )
-                state["activation"] = None if paused else activation
-                job["monitor_state"] = validate_monitor_state(state, kind="security_audit")
+                try:
+                    state = validate_monitor_state(
+                        job.get("monitor_state") or default_monitor_state("security_audit"),
+                        kind="security_audit",
+                    )
+                except ValueError:
+                    if not paused:
+                        raise ValueError(
+                            "estado do monitor de auditoria inválido: remova e recrie o job"
+                        ) from None
+                    state = None  # pausar sempre funciona; o estado bruto fica como está
+                if state is not None:
+                    state["activation"] = None if paused else activation
+                    job["monitor_state"] = validate_monitor_state(state, kind="security_audit")
             self._write(document)
         if paused and was_active and monitor_type(job) == "security_audit":
             from kairos_cron.security_monitor import emit_monitor_change
@@ -389,6 +409,16 @@ class JobStore:
         if repeat["times"] is not None and repeat["completed"] >= repeat["times"]:
             job["next_run_at"] = None
         return before != (repeat["completed"], job["next_run_at"])
+
+    def advance_schedule(self, job_id: str, *, now: datetime) -> dict:
+        """Avança a agenda sem tocar no estado do monitor (estado ilegível)."""
+        with credential_file_lock(self.path):
+            document = self._read()
+            job = self._find(document, job_id)
+            if job["enabled"] and not job["paused"] and job["next_run_at"] is not None:
+                job["next_run_at"] = compute_next_run(job["schedule"], now.isoformat())
+            self._write(document)
+            return job
 
     def record_suppressed_tick(
         self,

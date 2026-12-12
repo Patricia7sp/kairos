@@ -297,7 +297,13 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             "not_applicable",
             frozenset({"failed"}),
             frozenset(
-                {"detector_failed", "coverage_lost", "target_unavailable", "collection_stalled"}
+                {
+                    "detector_failed",
+                    "coverage_lost",
+                    "target_unavailable",
+                    "collection_stalled",
+                    "state_invalid",
+                }
             ),
             _BOTH,
         ),

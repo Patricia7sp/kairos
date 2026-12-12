@@ -153,11 +153,24 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
   o digest do grant revalidado e o horário, na mesma escrita que libera a
   agenda; pausar apaga o registro. Um job ativo sem esse registro (por exemplo,
   `enabled`/`paused` editados à mão em `cron/jobs.json`) não coleta: o tick
-  registra a falha `audit_activation_missing`. **Limite do modelo de ameaça:**
+  registra a falha `audit_activation_missing`. A ativação fica presa ao grant
+  autorizado: cada coleta usa o grant vigente cujo digest bate com o registro.
+  Se esse grant foi trocado (revogado, expirado ou outro boot) e há outro grant
+  vigente, o tick não coleta com ele e registra `audit_activation_stale`, com
+  um alerta, até uma nova `audit-activate`; sem grant vigente nenhum, a falha
+  continua `authority_denied`. **Limite do modelo de ameaça:**
   quem escreve em `KAIROS_HOME` também pode forjar esse registro e já tem
   acesso ao `state.db`; a barreira efetiva contra esse acesso é o grant de
   leitura vigente na autoridade, exigido em cada coleta. O registro pega o
   desvio comum (edição manual, ferramenta genérica), não um adversário local.
+- **Estado corrompido isolado.** Os horários do `monitor_state`
+  (`pending_since`, `last_*`, `activation.activated_at`) são ISO 8601 com fuso.
+  Um estado ilegível de um job `security_audit` não invalida o `jobs.json`: o
+  job carrega com o estado bruto preservado, o tick não coleta nem chama o
+  modelo, avança a agenda e registra `cron.monitor_error` e
+  `audit.collection_failed` (`state_invalid`); os demais jobs seguem. O
+  `audit-status`/`GET .../audit` mostra `state_error: "audit_state_invalid"`.
+  Pausar sempre funciona; reativar é recusado: remova e recrie o job.
 - **Monitor fixo.** Trocar ou remover o monitor de um job de auditoria pela
   via genérica (`PUT`/`DELETE /api/cron/jobs/{id}/monitor`, `monitor-set`,
   `monitor-clear`) é recusado. Desligar a vigilância é pausar ou remover o
@@ -173,10 +186,13 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
   `audit_storage_busy`, como numa coleta mais longa que o intervalo), fica
   `pending`, sem alerta e sem avançar a agenda; o próximo tick tenta de novo.
   A espera tem teto: `pending_since` guarda a primeira ocorrência não coletada
-  e `delay_seconds` conta desde ela. Acima de `max(2 cadências, 1 h)`, a espera
+  e `delay_seconds` conta desde ela. Acima de `min(max(2 cadências, 1 h), 24 h)`, a espera
   vira a falha `audit_collection_stalled`, com alerta uma vez por episódio e
   `audit.collection_failed` (motivo `collection_stalled`); quando a coleta
-  volta, o alerta `collection_recovered` fecha o episódio.
+  volta, o alerta `collection_recovered` fecha o episódio. O máximo de 24 h é
+  deliberado: numa agenda semanal ou mensal, duas cadências deixariam a
+  vigilância parada por semanas sem aviso; um dia sem coleta já merece alerta
+  num monitor de segurança.
 - **Sem replay após suspensão.** Só a **última** ocorrência devida é coletada;
   `last_due_at`, `delay_seconds` e `missed_occurrences` mostram o atraso e as
   ocorrências puladas. A agenda segue do presente.

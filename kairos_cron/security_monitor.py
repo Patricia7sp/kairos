@@ -26,6 +26,7 @@ achado assim que nenhum achado aberto ficar sem identificação.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import re
 from collections.abc import Mapping
@@ -34,9 +35,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 __all__ = [
+    "MAX_STALL_SECONDS",
     "MONITOR_TYPE",
     "PROPOSALS",
     "STALLED",
+    "STATE_INVALID",
     "AuditActivationRequired",
     "AuditBackend",
     "AuditChange",
@@ -78,10 +81,15 @@ _PROJECT = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[
 _REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 #: Fingerprint do SecurityReport (64) ou ``ref`` do AuditRun (32, E1.5).
 _FINGERPRINT = re.compile(r"[a-f0-9]{64}|[a-f0-9]{32}")
+#: Estado persistido do monitor ilegível: erro do job, isolado dos demais.
+STATE_INVALID = "audit_state_invalid"
 #: Espera por vaga/execução em curso acima do teto vira falha com este código.
 STALLED = "audit_collection_stalled"
-#: Teto mínimo da espera; o efetivo é ``max(2 cadências, MIN_STALL_SECONDS)``.
+#: Teto da espera: ``min(max(2 cadências, MIN_STALL_SECONDS), MAX_STALL_SECONDS)``.
+#: O mínimo evita alarme em agendas curtas; o máximo de 24 h impede que uma
+#: agenda semanal ou mensal deixe a vigilância parada por semanas sem aviso.
 MIN_STALL_SECONDS = 3600
+MAX_STALL_SECONDS = 86400
 #: Sobre a coleta de recuperação: contar além disto não informa mais nada.
 _MAX_MISSED = 100_000
 
@@ -643,10 +651,30 @@ def default_security_state() -> dict:
     }
 
 
+def _grant_digest(grant: str) -> str:
+    return hashlib.sha256(f"kairos-cron-audit-activation\0{grant}".encode()).hexdigest()
+
+
 def activation_record(grant: str, now: datetime) -> dict:
-    """Registro da ativação autorizada: digest do grant revalidado, nunca o grant."""
-    digest = hashlib.sha256(f"kairos-cron-audit-activation\0{grant}".encode()).hexdigest()
-    return {"grant_digest": digest, "activated_at": now.isoformat()}
+    """Registro da ativação autorizada: digest do grant revalidado, nunca o grant.
+
+    O tick só coleta com o grant vigente cujo digest bate com este registro.
+    """
+    return {"grant_digest": _grant_digest(grant), "activated_at": now.isoformat()}
+
+
+def _iso_or_none(value: object, what: str) -> None:
+    """Horário persistido: ``None`` ou ISO 8601 **com fuso** (o tick faz contas)."""
+    if value is None:
+        return
+    if not isinstance(value, str) or len(value) > 40:
+        raise ValueError(f"{what} inválido")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{what} inválido") from None
+    if parsed.tzinfo is None:
+        raise ValueError(f"{what} sem fuso")
 
 
 def _validate_activation(activation: object) -> None:
@@ -655,10 +683,10 @@ def _validate_activation(activation: object) -> None:
         or set(activation) != {"grant_digest", "activated_at"}
         or not isinstance(activation["grant_digest"], str)
         or not re.fullmatch(r"[a-f0-9]{64}", activation["grant_digest"])
-        or not isinstance(activation["activated_at"], str)
-        or len(activation["activated_at"]) > 40
     ):
         raise ValueError("ativação inválida")
+    if activation is not None:
+        _iso_or_none(activation["activated_at"], "activated_at")
 
 
 def validate_security_state(state: object) -> dict:
@@ -668,15 +696,11 @@ def validate_security_state(state: object) -> dict:
     if set(state) != _STATE_KEYS:
         raise ValueError("estado de monitor de auditoria inválido")
     _validate_activation(state["activation"])
-    pending = state["pending_since"]
-    if pending is not None and (not isinstance(pending, str) or len(pending) > 40):
-        raise ValueError("pending_since inválido")
+    _iso_or_none(state["pending_since"], "pending_since")
     if state["summary"] is not None:
         AuditSummary.from_dict(state["summary"])
     for key in ("last_checked_at", "last_changed_at", "last_due_at"):
-        value = state[key]
-        if value is not None and (not isinstance(value, str) or len(value) > 40):
-            raise ValueError(f"{key} inválido")
+        _iso_or_none(state[key], key)
     run_id = state["last_run_id"]
     if run_id is not None and (
         not isinstance(run_id, str) or not re.fullmatch(r"run_[a-f0-9]{64}", run_id)
@@ -702,7 +726,12 @@ def security_status(job: dict) -> dict:
     """Projeção de leitura para CLI/API: último estado e próxima execução."""
     if (job.get("monitor") or {}).get("type") != MONITOR_TYPE:
         raise KeyError("agendamento sem monitor de auditoria")
-    state = job.get("monitor_state") or default_security_state()
+    try:
+        state = validate_security_state(job.get("monitor_state") or default_security_state())
+        state["state_error"] = None
+    except ValueError:
+        # Estado corrompido: visível, sem expor o conteúdo bruto do arquivo.
+        state = {**default_security_state(), "state_error": STATE_INVALID}
     return {
         "id": job["id"],
         "name": job["name"],
@@ -753,7 +782,7 @@ def latest_due(schedule: dict, next_run_at: str, now: datetime) -> tuple[datetim
 
 
 def stall_after_seconds(schedule: dict, now: datetime) -> float:
-    """Teto da espera: duas cadências da agenda, nunca menos que o mínimo fixo."""
+    """Teto da espera: duas cadências, entre o mínimo (1 h) e o máximo (24 h)."""
     cadence = 0.0
     if schedule["kind"] == "interval":
         cadence = schedule["minutes"] * 60.0
@@ -763,7 +792,7 @@ def stall_after_seconds(schedule: dict, now: datetime) -> float:
         cursor = croniter.croniter(schedule["expr"], now)
         first = cursor.get_next(datetime)
         cadence = (cursor.get_next(datetime) - first).total_seconds()
-    return max(2 * cadence, float(MIN_STALL_SECONDS))
+    return min(max(2 * cadence, float(MIN_STALL_SECONDS)), float(MAX_STALL_SECONDS))
 
 
 # -- coleta pelo AuditService ---------------------------------------------------
@@ -801,24 +830,39 @@ def configured_audit_backend(
     return AuditBackend(authority=authority, service=service)
 
 
-def _current_read_grant(authority, principal: str, project: str, revision: str) -> str | None:
+def _activated_read_grant(
+    authority, principal: str, project: str, revision: str, activation_digest: str
+) -> tuple[str | None, bool]:
+    """O grant de leitura vigente **que foi ativado**, pelo digest do registro.
+
+    Devolve ``(grant, havia_outro)``: ``grant`` é ``None`` quando o ativado não
+    está mais vigente; ``havia_outro`` diz se existe algum grant vigente — a
+    troca de grant exige nova ativação (``audit_activation_stale``), em vez de
+    coletar com uma permissão que ninguém revalidou para este job.
+    """
     from kairos_tools.audit_store import Clock
     from kairos_tools.authorization import READ_SNAPSHOT, current_grants
 
+    other = False
     with authority.connection() as db:
-        row = next(
-            current_grants(db, Clock.read(), principal, project, revision, action=READ_SNAPSHOT),
-            None,
-        )
-        return None if row is None else row["id"]
+        for row in current_grants(
+            db, Clock.read(), principal, project, revision, action=READ_SNAPSHOT
+        ):
+            if hmac.compare_digest(_grant_digest(row["id"]), activation_digest):
+                return row["id"], True
+            other = True
+    return None, other
 
 
 #: Contenção da vaga única do coletor: não é evidência de falha.
 _WAIT_CODES = frozenset({"audit_capacity_unavailable", "audit_storage_busy"})
 
 
-def collect_audit(backend: AuditBackend | None, monitor: dict, key: str):
+def collect_audit(backend: AuditBackend | None, monitor: dict, key: str, *, activation_digest: str):
     """Submete pela chave da ocorrência e consulta o resultado.
+
+    Só coleta com o grant ativado (``activation_digest``): grant trocado ⇒
+    ``audit_activation_stale``; nenhum grant vigente ⇒ ``authority_denied``.
 
     Devolve ``(run_id | None, observação)``; a observação é um ``AuditRun``
     terminal, ``AuditFailure`` ou ``None`` (ainda em execução noutro detentor).
@@ -834,9 +878,13 @@ def collect_audit(backend: AuditBackend | None, monitor: dict, key: str):
     principal, project, revision = monitor["principal"], monitor["project"], monitor["revision"]
     run_id = None
     try:
-        grant = _current_read_grant(backend.authority, principal, project, revision)
+        grant, any_current = _activated_read_grant(
+            backend.authority, principal, project, revision, activation_digest
+        )
         if grant is None:
-            return None, AuditFailure("authority_denied")
+            return None, AuditFailure(
+                "audit_activation_stale" if any_current else "authority_denied"
+            )
         selectors = {"principal": principal, "project": project, "revision": revision}
         # Falha na coleta (``AuditRunFailed``) já traz o código seguro; não há
         # nova tentativa no mesmo tick — reenviar poderia coletar duas vezes
