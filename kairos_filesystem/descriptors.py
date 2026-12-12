@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import os
+import threading
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -57,35 +58,37 @@ def _identity(fd: int) -> tuple[int, int, int]:
 _AT_EMPTY_PATH = 0x1000
 _AT_HANDLE_FID = 0x200
 _MAX_HANDLE_SZ = 128
+# Sem suporte do sistema de arquivos ou do kernel: recai na identidade sem geração.
 _HANDLE_UNSUPPORTED = frozenset({errno.EOPNOTSUPP, errno.ENOSYS, errno.EOVERFLOW})
+# Sistemas de arquivos cujo handle traz uma geração renovada a cada inode novo:
+# ext2/3/4, xfs, btrfs e tmpfs. Overlay devolve handle com geração zero (o mesmo
+# handle depois de apagar e recriar), e o que não está aqui não é presumido.
+_GENERATION_FILESYSTEMS = frozenset({0xEF53, 0x58465342, 0x9123683E, 0x01021994})
 
 
-def _name_to_handle_at():
+def _libc_function(name, argtypes):
     try:
-        function = ctypes.CDLL(None, use_errno=True).name_to_handle_at
+        function = getattr(ctypes.CDLL(None, use_errno=True), name)
     except (AttributeError, OSError):
         return None
-    function.argtypes = (
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.c_int,
-    )
+    function.argtypes = argtypes
     function.restype = ctypes.c_int
     return function
 
 
-_HANDLE_FUNCTION = _name_to_handle_at()
+_HANDLE_FUNCTION = _libc_function(
+    "name_to_handle_at",
+    (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.c_int),
+)
+_FSTATFS_FUNCTION = _libc_function("fstatfs", (ctypes.c_int, ctypes.c_void_p))
 
 
-def file_handle(fd: int) -> bytes | None:
-    """Handle do kernel para o inode de `fd`, que embute a geração do inode.
+def file_handle(fd: int) -> tuple[bytes, int] | None:
+    """Handle do kernel para o inode de `fd` (tipo, tamanho e bytes) e a montagem.
 
-    Em ext4/xfs/btrfs o handle é inode + `i_generation`, que muda quando o inode
-    é reusado; tmpfs usa geração aleatória; no overlay, `AT_HANDLE_FID` devolve
-    o handle do inode real. Sem suporte do sistema de arquivos (ou kernel sem a
-    syscall), devolve None e a identidade recai em (dev, ino, montagem).
+    A montagem é o mesmo `mnt_id` do fdinfo, sem abrir /proc. Sem suporte do
+    sistema de arquivos (ou kernel sem a syscall), devolve None; outros erros
+    recusam.
     """
     if _HANDLE_FUNCTION is None:
         return None
@@ -95,49 +98,108 @@ def file_handle(fd: int) -> bytes | None:
         mount = ctypes.c_int()
         if _HANDLE_FUNCTION(fd, b"", buffer, ctypes.byref(mount), flags) == 0:
             size = ctypes.c_uint.from_buffer(buffer).value
-            return buffer.raw[: 8 + size]
+            if not 0 < size <= _MAX_HANDLE_SZ or mount.value <= 0:
+                break
+            return buffer.raw[: 8 + size], mount.value
         number = ctypes.get_errno()
         if number == errno.EINVAL and flags & _AT_HANDLE_FID:
             continue  # kernel anterior a AT_HANDLE_FID
         if number in _HANDLE_UNSUPPORTED:
             return None
-        raise FilesystemError(
-            "unavailable", "Identidade de inode indisponível.", reason="inode_identity"
-        )
-    return None
+        break
+    raise FilesystemError(
+        "unavailable", "Identidade de inode indisponível.", reason="inode_identity"
+    )
 
 
-def _path_identity(fd: int) -> tuple:
-    """Identidade de um componente sem descritor retido: inclui a geração do inode."""
-    return (*_identity(fd), file_handle(fd))
+def _filesystem_type(fd: int) -> int | None:
+    if _FSTATFS_FUNCTION is None:
+        return None
+    buffer = ctypes.create_string_buffer(256)
+    if _FSTATFS_FUNCTION(fd, buffer) != 0:
+        return None
+    return ctypes.c_long.from_buffer(buffer).value
+
+
+def _component(fd: int) -> tuple[tuple, bool]:
+    """Identidade de um componente e se ele precisa ficar retido.
+
+    Com geração confiável, (dev, ino, montagem, handle) distingue um inode
+    reusado e o componente não precisa de descritor. Sem ela (overlay, sem
+    handle, sistema de arquivos desconhecido), o descritor fica retido: o inode
+    preso não pode ser reusado, e (dev, ino, montagem) volta a bastar.
+    """
+    value = os.fstat(fd)
+    handle = file_handle(fd)
+    if handle is not None and _filesystem_type(fd) in _GENERATION_FILESYSTEMS:
+        data, mount = handle
+        return (value.st_dev, value.st_ino, mount, data), False
+    return (value.st_dev, value.st_ino, observed_mount_id(fd), None), True
+
+
+# Um descritor basta para manter um inode alocado. Cadeias que atravessam os
+# mesmos ancestrais sem geração confiável dividem a retenção, e o custo fica em
+# um descritor por inode distinto, não por cadeia.
+_RETAINED_LOCK = threading.Lock()
+_RETAINED: dict[tuple[int, int], list[int]] = {}
+
+
+def _retain(fd: int) -> tuple[int, int]:
+    """Assume `fd`: guarda-o no conjunto retido ou o fecha se o inode já está preso."""
+    value = os.fstat(fd)
+    key = value.st_dev, value.st_ino
+    with _RETAINED_LOCK:
+        entry = _RETAINED.get(key)
+        if entry is None:
+            _RETAINED[key] = [fd, 1]
+            return key
+        entry[1] += 1
+    os.close(fd)
+    return key
+
+
+def _release(key: tuple[int, int]) -> None:
+    with _RETAINED_LOCK:
+        entry = _RETAINED[key]
+        entry[1] -= 1
+        if entry[1]:
+            return
+        del _RETAINED[key]
+    os.close(entry[0])
 
 
 class PathLink:
     """Elo compacto de uma cadeia: caminho absoluto até um diretório retido.
 
-    Só o descritor final fica aberto. Cada componente guarda a identidade
-    observada na abertura (dispositivo, inode, montagem e o handle do kernel,
-    que carrega a geração do inode: sem o descritor retido, um ancestral
-    apagado e recriado pode herdar o mesmo número de inode); a verificação refaz a
-    caminhada a partir da âncora, sem seguir symlinks, com no máximo dois
-    descritores transitórios. O orçamento de descritores não depende da
-    profundidade do caminho, e a prova é a mesma dos elos retidos: o caminho
-    atual ainda nomeia, componente a componente, as mesmas entradas na mesma
-    montagem, até o descritor retido.
+    Cada componente guarda a identidade observada na abertura; a verificação
+    refaz a caminhada a partir da âncora, sem seguir symlinks, com no máximo dois
+    descritores transitórios, e prova que o caminho atual ainda nomeia,
+    componente a componente, as mesmas entradas na mesma montagem, até o
+    descritor final. Ficam abertos o final e os componentes sem geração de inode
+    confiável (`retained`); os demais são reconhecidos pelo handle do kernel.
+    Ver D-FS.FD1.
     """
 
-    __slots__ = ("anchor", "fd", "identities", "parts")
+    __slots__ = ("anchor", "fd", "identities", "parts", "retained")
 
-    def __init__(self, anchor: str, parts: tuple[str, ...], identities: tuple, fd: int):
+    def __init__(
+        self,
+        anchor: str,
+        parts: tuple[str, ...],
+        identities: tuple,
+        fd: int,
+        retained: tuple[tuple[int, int], ...] = (),
+    ):
         if len(identities) != len(parts) + 1:
             raise FilesystemError("input", "Cadeia de identidades inconsistente.")
         self.anchor = anchor
         self.parts = parts
         self.identities = identities
         self.fd = fd
+        self.retained = retained
 
     def check(self) -> None:
-        # identities[-1] veio do próprio fd retido, cuja identidade é imutável:
+        # identities[-1] veio do próprio fd final, cuja identidade é imutável:
         # chegar a ela pelo caminho atual prova que o caminho ainda nomeia o fd.
         _walk_identities(self.anchor, self.parts, self.identities)
 
@@ -153,13 +215,13 @@ def _changed():
 def _walk_identities(anchor: str, parts, identities) -> None:
     fd = os.open(anchor, os.O_PATH | os.O_CLOEXEC)
     try:
-        if _path_identity(fd) != identities[0]:
+        if _component(fd)[0] != identities[0]:
             _changed()
         for part, expected in zip(parts, identities[1:], strict=True):
             child = os.open(part, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
             fd, previous = child, fd
             os.close(previous)
-            if _path_identity(fd) != expected:
+            if _component(fd)[0] != expected:
                 _changed()
     finally:
         os.close(fd)
@@ -171,9 +233,11 @@ def _walk_open(path: Path, *, create: bool, existing: bool) -> PathLink:
         raise FilesystemError("input", "O caminho não pode conter escapes.")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     parts = path.parts[1:]
+    retained: list[tuple[int, int]] = []
     fd = os.open(path.anchor, flags)
     try:
-        identities = [_path_identity(fd)]
+        identity, retain = _component(fd)
+        identities = [identity]
         for index, part in enumerate(parts):
             try:
                 child = os.open(part, flags, dir_fd=fd)
@@ -190,35 +254,45 @@ def _walk_open(path: Path, *, create: bool, existing: bool) -> PathLink:
                 except FileExistsError:
                     pass
                 child = os.open(part, flags, dir_fd=fd)
-            fd, previous = child, fd
-            os.close(previous)
-            identities.append(_path_identity(fd))
-        link = PathLink(path.anchor, tuple(parts), tuple(identities), fd)
+            previous, fd = fd, child
+            if retain:
+                retained.append(_retain(previous))
+            else:
+                os.close(previous)
+            identity, retain = _component(fd)
+            identities.append(identity)
+        link = PathLink(path.anchor, tuple(parts), tuple(identities), fd, tuple(retained))
         link.check()
     except BaseException:
         os.close(fd)
+        for key in retained:
+            _release(key)
         raise
+    return link
+
+
+def _register(stack: ExitStack, link: PathLink) -> PathLink:
+    stack.callback(os.close, link.fd)
+    for key in link.retained:
+        stack.callback(_release, key)
     return link
 
 
 def open_directory(
     stack: ExitStack, path: Path, *, create: bool = False
 ) -> tuple[int, list[PathLink | tuple[int, str, int]]]:
-    """Abre o diretório componente a componente, retendo só o descritor final.
+    """Abre o diretório componente a componente, retendo o final e os sem geração.
 
     A cadeia devolvida começa com um `PathLink`; chamadores podem anexar elos
     retidos `(pai, nome, fd)`. Toda verificação passa por `check_chain`.
     """
-    link = _walk_open(path, create=create, existing=False)
-    stack.callback(os.close, link.fd)
+    link = _register(stack, _walk_open(path, create=create, existing=False))
     return link.fd, [link]
 
 
 def open_existing_directory(stack: ExitStack, path: Path) -> PathLink:
     """Abre o prefixo existente mais profundo de `path`; `link.parts` diz até onde."""
-    link = _walk_open(path, create=False, existing=True)
-    stack.callback(os.close, link.fd)
-    return link
+    return _register(stack, _walk_open(path, create=False, existing=True))
 
 
 def check_chain(chain) -> None:

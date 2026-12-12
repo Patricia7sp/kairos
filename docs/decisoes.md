@@ -3046,24 +3046,37 @@ Complementos da mesma entrega:
   sempre `hypothesis`. Diário ausente ou inválido é `unavailable`/`error` com
   limitação explícita, nunca resultado limpo.
 
-## D-FS.FD1 — cadeia de diretórios com um descritor e identidade com geração do inode
+## D-FS.FD1 — cadeia de diretórios com retenção híbrida e identidade com geração do inode
 
 `open_directory` retinha um descritor por componente do caminho, e o orçamento
-de descritores dependia da profundidade do home. Agora só o descritor final fica
-aberto (`PathLink`); cada componente guarda a identidade observada e a
-verificação refaz a caminhada da raiz com `O_PATH|O_NOFOLLOW`.
+de descritores dependia da profundidade do home. Agora cada componente guarda a
+identidade observada e a verificação refaz a caminhada da raiz com
+`O_PATH|O_NOFOLLOW` (`PathLink`).
 
 Sem o descritor retido, um ancestral apagado e recriado pode herdar o mesmo
 número de inode (ext4 reusou o inode em 40 de 40 tentativas na revisão), e
-`(dev, ino, montagem)` deixa de distingui-los. A identidade inclui, por isso, o
-handle de `name_to_handle_at`, que embute a geração do inode: inode +
-`i_generation` em ext4/xfs/btrfs, geração aleatória em tmpfs, e no overlay o
-handle do inode real via `AT_HANDLE_FID` (kernel 6.5+; em kernel anterior o
-pedido cai para o handle simples). O handle do overlay se manteve estável
-depois de copy-up de `/opt` e `/usr/lib` na imagem.
+`(dev, ino, montagem)` deixa de distingui-los. A regra é híbrida:
 
-Recurso quando o handle não existe (sistema de arquivos sem exportação, como
-alguns FUSE, ou overlay em kernel sem `AT_HANDLE_FID`): a identidade recai em
-`(dev, ino, montagem)` e a janela de reuso volta a existir só ali. Em tmpfs o
-número de inode vem de um contador crescente e não há reuso imediato. Erros
-diferentes de "não suportado" recusam (`inode_identity`).
+- **Componente com geração confiável**: tem handle de `name_to_handle_at`
+  (`AT_HANDLE_FID`, com recuo para o handle simples em kernel sem o flag) e está
+  num sistema de arquivos cujo handle carrega uma geração renovada a cada inode
+  novo, verificado por `fstatfs`: ext2/3/4, xfs, btrfs e tmpfs. A identidade é
+  `(dev, ino, montagem, handle)` e o descritor é fechado. A montagem vem do
+  próprio `name_to_handle_at`, igual ao `mnt_id` do fdinfo (conferido em ext4,
+  tmpfs e overlay), sem abrir /proc.
+- **Componente sem geração confiável**: overlay, sistema de arquivos fora da
+  lista ou sem handle. O descritor fica retido e o inode preso não pode ser
+  reusado; a identidade é `(dev, ino, montagem do fdinfo)`. O overlay não está
+  na lista porque, no kernel 7.0, devolve handle tipo 0x81 (`FILEID_INO64_GEN`)
+  com geração zero: apagar e recriar o pai deu handle idêntico em 40 de 40. A
+  decisão é pelo tipo do sistema de arquivos, não pelo tipo do handle.
+
+Cadeias que atravessam os mesmos ancestrais sem geração dividem a retenção (um
+descritor por inode distinto no processo, com contagem de referências). Custo
+medido no sync bundled de 10 skills: pico de 55 descritores em ext4; 57 com dois
+ancestrais em overlay (o caso do container, `/` e `/opt` acima de `/opt/data`);
+70 com 15 componentes em overlay. Sem o compartilhamento, este último chegava a
+248.
+
+Erros de `name_to_handle_at` diferentes de "sem suporte" (`EOPNOTSUPP`,
+`ENOSYS`) recusam (`inode_identity`).

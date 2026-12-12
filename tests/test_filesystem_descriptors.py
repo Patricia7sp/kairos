@@ -103,3 +103,96 @@ class DirectoryChainTests(unittest.TestCase):
             self.assertEqual(open_descriptors() - before, 1)
             self.assertEqual(link.parts, self.deep.parts[1:])
             check_chain([link])
+
+
+_OVERLAY_ATTACK = r"""
+import json, os, subprocess, sys
+from contextlib import ExitStack
+from pathlib import Path
+from kairos_filesystem.contract import FilesystemError
+from kairos_filesystem.descriptors import check_chain, open_directory
+
+base = Path(sys.argv[1])
+for name in ("lower", "upper", "work", "merged"):
+    (base / name).mkdir()
+options = f"lowerdir={base}/lower,upperdir={base}/upper,workdir={base}/work"
+if subprocess.run(["mount", "-t", "overlay", "overlay", "-o", options, str(base / "merged")]).returncode:
+    print(json.dumps({"mounted": False}))
+    sys.exit(0)
+leaf = base / "merged" / "a" / "pai" / "filho"
+leaf.mkdir(parents=True)
+accepted = reused = 0
+for _ in range(10):
+    with ExitStack() as stack:
+        _fd, chain = open_directory(stack, leaf)
+        before = leaf.parent.stat().st_ino
+        leaf.rename(base / "merged" / "fora")
+        leaf.parent.rmdir()
+        leaf.parent.mkdir()
+        (base / "merged" / "fora").rename(leaf)
+        reused += leaf.parent.stat().st_ino == before
+        try:
+            check_chain(chain)
+        except FilesystemError:
+            continue
+        accepted += 1
+print(json.dumps({"mounted": True, "accepted": accepted, "reused": reused}))
+"""
+
+
+class OverlayAncestorTests(unittest.TestCase):
+    """Overlay devolve handle sem geração: o componente precisa ficar retido."""
+
+    def test_recreated_overlay_ancestor_is_refused(self):
+        import json
+        import shutil
+        import subprocess
+        import sys
+
+        if shutil.which("unshare") is None:
+            self.skipTest("unshare indisponível; o stub de overlay cobre a regra")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        result = subprocess.run(
+            ["unshare", "-Urm", sys.executable, "-c", _OVERLAY_ATTACK, str(root)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            self.skipTest(f"namespace de usuário indisponível: {result.stderr.strip()[:200]}")
+        outcome = json.loads(result.stdout.strip().splitlines()[-1])
+        if not outcome["mounted"]:
+            self.skipTest("overlay sem privilégio indisponível neste kernel")
+        self.assertEqual(outcome["accepted"], 0, outcome)
+
+    def test_components_without_trusted_generation_are_retained(self):
+        from unittest.mock import patch
+
+        from kairos_filesystem import descriptors
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        deep = root.joinpath(*(f"c{depth:02}" for depth in range(6)))
+        deep.mkdir(parents=True)
+        overlay = 0x794C7630
+        with (
+            patch.object(descriptors, "_filesystem_type", return_value=overlay),
+            ExitStack() as stack,
+        ):
+            before = open_descriptors()
+            _fd, chain = open_directory(stack, deep)
+            # Raiz, ancestrais e final: nenhum tem geração confiável, todos retidos.
+            self.assertEqual(open_descriptors() - before, len(deep.parts))
+            # Outra cadeia pelos mesmos ancestrais divide a retenção: só o final é novo.
+            open_directory(stack, deep)
+            self.assertEqual(open_descriptors() - before, len(deep.parts) + 1)
+            check_chain(chain)
+            outside = root / "fora"
+            deep.rename(outside)
+            deep.parent.rmdir()
+            deep.parent.mkdir()
+            outside.rename(deep)
+            with self.assertRaises(FilesystemError) as caught:
+                check_chain(chain)
+            self.assertEqual(caught.exception.kind, "conflict")
+        self.assertEqual(open_descriptors(), before)
