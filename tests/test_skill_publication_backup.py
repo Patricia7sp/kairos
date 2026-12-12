@@ -530,6 +530,26 @@ class PublicationBackupTests(PublicationServiceFixture):
         except SkillMutationError as error:
             self.assertEqual(publication_refusal_diagnosis(error), ("other", None))
 
+    def test_foreign_inner_reason_does_not_hide_a_known_code(self):
+        from kairos_cli.backup import publication_refusal_diagnosis
+        from kairos_filesystem.contract import FilesystemError
+
+        class Foreign(Exception):
+            reason = "token_abc_do_usuario"
+
+        try:
+            try:
+                try:
+                    raise Foreign
+                except Foreign:
+                    raise FilesystemError(
+                        "unavailable", "sem montagem", reason="mount_identity"
+                    ) from None
+            except FilesystemError:
+                raise SkillMutationError("unavailable", "recusa") from None
+        except SkillMutationError as error:
+            self.assertEqual(publication_refusal_diagnosis(error), ("mount_identity", None))
+
     def test_database_refusal_is_attributed_to_its_stage(self):
         from contextlib import contextmanager
 

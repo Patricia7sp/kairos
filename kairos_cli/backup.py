@@ -377,23 +377,29 @@ def publication_refusal_diagnosis(error: BaseException) -> tuple[str, str | None
     """Verificação que falhou e errno, a partir só de códigos fixos da cadeia de causas.
 
     Mensagens e caminhos nunca saem daqui: só `reason` da lista fechada do diário
-    (outro valor vira "other") e o nome simbólico do errno. A causa mais interna
-    é a mais específica.
+    e o nome simbólico do errno. Entre códigos conhecidos, o da causa mais
+    interna é o mais específico; um `reason` fora da lista só vira "other" se
+    nenhum código conhecido aparecer na cadeia.
     """
-    check = number = None
+    known = number = None
+    foreign = False
     seen = set()
     current = error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         reason = getattr(current, "reason", None)
-        if reason is not None:
-            check = reason if isinstance(reason, str) and reason in BACKUP_CHECKS else "other"
+        if isinstance(reason, str) and reason in BACKUP_CHECKS:
+            known = reason
+        elif reason is not None:
+            foreign = True
         if isinstance(current, OSError) and current.errno in errno.errorcode:
             number = errno.errorcode[current.errno]
         current = current.__cause__ or current.__context__
-    if check is None:
-        check = "os_error" if number is not None else "unclassified"
-    return check, number
+    if known is not None:
+        return known, number
+    if foreign:
+        return "other", number
+    return ("os_error" if number is not None else "unclassified"), number
 
 
 def _publication_backup_error(home, error):
