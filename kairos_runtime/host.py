@@ -92,7 +92,8 @@ class MutationFence:
     Operações de sessão e turno entram em modo compartilhado: a ordem entre
     elas é do serviço (`_lock(session_id)`), e uma delas esperando a trava da
     autoridade de projeto não para as demais. Conta e recuperação do processo
-    filho entram em modo exclusivo, com preferência sobre novos leitores.
+    filho entram em modo exclusivo, com preferência sobre novos leitores;
+    `account.status`, que só lê a conta, entra compartilhado.
 
     Ordem de travas: cerca → sessão → autoridade (com prazo) → transação do
     `state.db`. Nenhum caminho pega a autoridade e depois a sessão.
@@ -318,11 +319,15 @@ class _Host:
 
     async def _dispatch_account(self, method: str, params: dict[str, Any]) -> Any:
         self._available_service()
+        if method == "account.status":
+            # Só lê a conta: compartilha a cerca e não espera operações de
+            # sessão em curso. Troca de conta e recuperação seguem exclusivas.
+            async with self.mutations.shared():
+                self._available_service()
+                return await self._available_auth().status(**_exact(params, set()))
         async with self.mutations.exclusive():
             service = self._available_service()
             auth = self._available_auth()
-            if method == "account.status":
-                return await auth.status(**_exact(params, set()))
             if method == "account.login":
                 if self.config is not None and getattr(self.config, "backend", "local") == "docker":
                     await service.ensure_account_idle()

@@ -956,3 +956,39 @@ async def test_docker_monitor_recovers_with_exclusive_fence():
     release.set()
     await asyncio.wait_for(asyncio.gather(operation, monitor), 1)
     assert calls == [("pause", "process-1"), "aclose"]
+
+
+@async_test
+async def test_account_status_does_not_wait_behind_session_operations():
+    calls = []
+
+    class Auth:
+        async def status(self):
+            calls.append("status")
+            return {"state": "logged_in"}
+
+        async def logout(self):
+            calls.append("logout")
+
+    class Service:
+        async def ensure_account_idle(self):
+            return None
+
+    host = _Host(config=_Config(True, "codex", (), False), service=Service(), auth=Auth())
+    release = asyncio.Event()
+
+    async def bound_submit_waiting_authority():
+        async with host.mutations.shared():
+            await release.wait()
+
+    operation = asyncio.create_task(bound_submit_waiting_authority())
+    await _settle()
+    assert await asyncio.wait_for(host._dispatch("account.status", {}), 0.5) == {
+        "state": "logged_in"
+    }
+    logout = asyncio.create_task(host._dispatch("account.logout", {}))
+    await _settle()
+    assert "logout" not in calls  # trocar a conta continua exclusivo
+    release.set()
+    await asyncio.wait_for(asyncio.gather(operation, logout), 1)
+    assert calls == ["status", "logout"]
