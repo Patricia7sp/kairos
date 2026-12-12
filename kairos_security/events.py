@@ -302,6 +302,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
                     "websocket_credential_invalid",
                     "origin_mismatch",
                     "csrf_mismatch",
+                    "share_token_unknown",
                 }
             ),
             frozenset({"config"}),

@@ -1349,7 +1349,14 @@ async def shared_session_view(share_token: str, request: Request) -> Response:
     conn = _get_db(request.app)
     try:
         linha = shares_repo.find_active_share(conn, share_token)
-        if linha is None or linha["session_id"].startswith("protected_"):
+        if linha is None:
+            from kairos_web.auth_events import record_auth_denied
+
+            # Token inexistente, revogado ou expirado: possível adivinhação. O
+            # token nunca entra no evento; a cota por motivo limita a enxurrada.
+            await record_auth_denied(request, "share_token_unknown")
+            return _pagina_share_nao_encontrada()
+        if linha["session_id"].startswith("protected_"):
             return _pagina_share_nao_encontrada()
         if conn.execute(
             "SELECT 1 FROM runtime_session_projects WHERE session_id=?", (linha["session_id"],)

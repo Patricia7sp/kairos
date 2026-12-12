@@ -286,3 +286,25 @@ def test_failure_inside_the_recorder_keeps_the_same_401_and_4401(web, monkeypatc
     assert "auth_denied_record_failed" in caplog.text
     for value in (server.SESSION_TOKEN, WRONG_TOKEN, SESSION_ID):
         assert value not in caplog.text
+
+
+def test_protected_chat_path_without_token_is_recorded_in_the_app_home(web):
+    client, home = web
+    response = client.post(
+        "/api/chat/sessions/protected_x/tool-approvals/a", json={"decision": "allow"}
+    )
+    assert response.status_code == 401
+    events = read_security_events(home, codes=frozenset({"protected_chat.ingress_denied"}))
+    assert [event["reason"] for event in events["events"]] == ["session_cookie_invalid"]
+
+
+def test_unknown_share_token_is_recorded_without_the_token(web):
+    client, home = web
+    guess = "adivinhado-" + "Q" * 20
+    assert client.get(f"/shared/{guess}").status_code == 404
+    (event,) = auth_events(home)
+    assert (event["reason"], event["target_ref"]) == (
+        "share_token_unknown",
+        "route:shared.-share_token",
+    )
+    assert_no_leak(home, guess)

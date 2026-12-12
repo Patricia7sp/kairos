@@ -52,10 +52,13 @@ class ProtectedChatWeb:
 
 
 def _ingress(request, *, scheme: str, require_origin: bool = True):
-    from kairos_web.server import SESSION_COOKIE, TOKEN_HEADER, _token_ok
+    from kairos_web.server import SESSION_COOKIE, TOKEN_HEADER, _application_home, _token_ok
 
     control = getattr(request.app.state, "protected_chat", None)
     home = control.flow.security_home if isinstance(control, ProtectedChatWeb) else None
+    # Sem diário próprio do fluxo, grava no home da aplicação — não no
+    # ``$KAIROS_HOME`` do processo, que pode ser outro.
+    home = home if home is not None else _application_home(request.app)
     credential = request.cookies.get(SESSION_COOKIE)
     if not (credential and credential.isascii() and _token_ok(credential)):
         record_protected_denial(home, "session_cookie_invalid")
