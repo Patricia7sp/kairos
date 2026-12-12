@@ -489,12 +489,22 @@ def _serve(path: Path, broker_uid: int, manager: WorkerAdmin) -> None:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     with _exclusive_socket(path), Server(str(path), Handler) as server:
+        bound = path.lstat()
+        if not stat.S_ISSOCK(bound.st_mode) or bound.st_uid != os.getuid():
+            raise PermissionError("Canal administrativo criado sem autoridade.")
         try:
             path.chmod(0o660)
             server.timeout = 0.5
             while not manager.stopped.is_set():
                 server.handle_request()
         finally:
+            current = path.lstat()
+            if (
+                not stat.S_ISSOCK(current.st_mode)
+                or current.st_uid != os.getuid()
+                or (current.st_dev, current.st_ino) != (bound.st_dev, bound.st_ino)
+            ):
+                raise PermissionError("Canal administrativo alterado durante execução.")
             path.unlink()
 
 

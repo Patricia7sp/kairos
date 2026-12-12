@@ -240,3 +240,36 @@ def test_limite_de_importacao_vale_entre_workers(tmp_path, monkeypatch):
         finally:
             finish.set()
         assert first.result(timeout=2) == {"returncode": 0}
+
+
+def test_encerramento_nao_remove_arquivo_que_substituiu_socket(tmp_path):
+    from types import SimpleNamespace
+
+    from kairos_runtime.docker_backend.worker_admin import _serve
+
+    endpoint = tmp_path / "worker.sock"
+
+    class StopAfterReplacement:
+        def is_set(self):
+            endpoint.unlink()
+            endpoint.write_text("preservar", encoding="utf-8")
+            return True
+
+        def set(self):
+            pass
+
+    with pytest.raises(PermissionError):
+        _serve(endpoint, os.getuid(), SimpleNamespace(stopped=StopAfterReplacement()))
+    assert endpoint.read_text(encoding="utf-8") == "preservar"
+
+
+def test_encerramento_remove_socket_original(tmp_path):
+    from types import SimpleNamespace
+
+    from kairos_runtime.docker_backend.worker_admin import _serve
+
+    stopped = threading.Event()
+    stopped.set()
+    endpoint = tmp_path / "worker.sock"
+    _serve(endpoint, os.getuid(), SimpleNamespace(stopped=stopped))
+    assert not endpoint.exists()
