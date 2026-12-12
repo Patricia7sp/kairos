@@ -565,6 +565,13 @@ Segunda rodada da revisão (PR #172), fechada:
 - `_from_run` valida com `validate_audit_result(..., legacy=True)`, que aceita resultados sem `findings` e versões anteriores; ordinal da ocorrência estável por (fingerprint, severidade); `authorized` exige `True`.
 - Mutações da rodada em tests/test_cron_security_round2.py: 17 mortas.
 
+Terceira rodada da revisão (follow-up do #172):
+
+- Teto da espera `min(max(2 cadências, 1 h), 24 h)`, medido desde a primeira ocorrência devida sem coleta.
+- A coleta usa só o grant vigente cujo digest bate com a ativação; grant trocado ⇒ `audit_activation_stale` (alerta uma vez) até nova ativação.
+- Estado de monitor de auditoria ilegível (inclusive horário sem fuso) é erro do job: `audit_state_invalid` visível, `audit.collection_failed` (`state_invalid`), agenda avançada e demais jobs seguindo.
+- Mutações em tests/test_cron_security_fup.py: 14 mortas.
+
 Pendências:
 
 - E1.4a: consulta pública `AuditAuthority.current_read_grant(principal, project, revision) -> str | None`; o monitor usa `current_grants` do módulo de autorização, como audit_exceptions.
