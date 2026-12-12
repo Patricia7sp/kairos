@@ -102,14 +102,28 @@ registro. Os pontos cobertos:
 - a criação ou parada de sessão de projeto vinda de outra origem:
   `origin_mismatch`.
 
+- o link público `/shared/{token}` com token inexistente, revogado ou
+  expirado: `share_token_unknown` (possível adivinhação; o token não entra).
+
 O alvo é o template da rota (`route:api.sessions.-session_id.messages`),
 nunca o caminho com IDs. Caminho sem rota conhecida vira `route:unmatched`.
 Token, prefixo de token, cabeçalhos, cookies e IP não entram. A gravação roda
-fora do laço de eventos, e a resposta (status e corpo) continua a mesma,
-inclusive quando o diário falha. `/api/health`, `/api/auth/me`, a interface
-estática e os webhooks de canais não geram `auth.denied`: os canais têm
-`inbound.*`, e o Chat protegido, `protected_chat.*`. Rajadas sem token entram
-na cota e no orçamento anônimos descritos abaixo.
+fora do laço de eventos. Se ela falhar, inclusive na resolução da rota, o log
+operacional recebe só `auth_denied_record_failed` com o motivo e o tipo da
+exceção, e a resposta (status e corpo, 401/403/4401) continua a mesma.
+`/api/health`, `/api/auth/me`, a interface estática, os webhooks de canais e
+o preflight `OPTIONS` não geram `auth.denied`: os canais têm `inbound.*`, e o
+Chat protegido, `protected_chat.*`. As recusas do Chat protegido sem
+diário próprio do fluxo vão para o home da aplicação.
+
+`auth.denied` tem cota e orçamento próprios. A cota é de 60 por minuto por
+motivo, somadas todas as rotas: espalhar a rajada pelas rotas não aumenta a
+taxa. O orçamento são os arquivos `.auth`, com até 10% do teto, separados das
+demais negações anônimas (20%) e dos resumos (5%). Esgotar o de
+`auth.denied` não suprime `assistant.project_denied`, `inbound.*` nem eventos
+vinculados, que mantêm pelo menos 65% do teto. O excedente entra no resumo
+`security_journal.suppressed` (`rate_limited` ou `anonymous_budget`), e
+`status` mostra o uso em `web_auth_bytes`.
 
 O Chat comum abre o contexto no produtor do turno antes de entrar no
 workspace quando há ferramentas, catálogo, busca, aprendizado ou workspace
