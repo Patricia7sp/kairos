@@ -711,3 +711,39 @@ def test_admitted_collection_refuses_grant_of_another_task(delegation):
             timeout=5,
             task=first.id,
         )
+
+
+# -- revisão do PR #171: a entrega revalida o grant delegado e o prazo --------
+
+
+def test_delivery_refuses_individually_revoked_delegated_grant(delegation, tmp_path):
+    from kairos_integration.task_scope import DelegationDenied
+
+    home = _with_events(delegation, tmp_path)
+    child = delegation.delegate()
+    delegation.authority.revoke(_delegated_ref(delegation, child))
+    with pytest.raises(DelegationDenied) as refused:
+        delegation.service.deliver_result(child.id, principal=PRINCIPAL)
+    assert refused.value.code == "grant_unavailable"
+    (event,) = _events(home, "task.delegation_blocked")
+    assert (event["reason"], event["task_id"]) == ("grant_unavailable", child.id)
+
+
+def test_delivery_after_task_deadline_is_refused(delegation, tmp_path):
+    from kairos_integration.task_scope import DelegationDenied
+
+    home = _with_events(delegation, tmp_path)
+    short = delegation.authority.grant(
+        PRINCIPAL,
+        delegation.project,
+        delegation.revision,
+        expires=int(time.time()) + 3,
+        action=DELEGATE_SNAPSHOT_AUDIT,
+    )
+    child = delegation.delegate(ancestor=short)
+    assert delegation.service.deliver_result(child.id, principal=PRINCIPAL)
+    time.sleep(max(0.0, child.deadline - time.time()) + 0.05)
+    with pytest.raises(DelegationDenied) as refused:
+        delegation.service.deliver_result(child.id, principal=PRINCIPAL)
+    assert refused.value.code == "deadline_exceeded"
+    assert [e["reason"] for e in _events(home, "task.delegation_blocked")] == ["deadline_exceeded"]

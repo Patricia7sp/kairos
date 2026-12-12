@@ -430,6 +430,22 @@ class AuditAuthority(AuthorityStore):
             )
             return ref
 
+    def delegated_current(self, *, task_id, principal, project, revision) -> bool:
+        """Há grant delegado vigente da tarefa: existe, não revogado, na geração e no prazo."""
+        with self.connection() as db:
+            if not _has_delegations(db):
+                return False
+            row = db.execute(
+                "SELECT id FROM delegated_grants WHERE task_id=? AND adapter=? AND action=?",
+                (task_id, AUDIT_COLLECTOR_ADAPTER, READ_SNAPSHOT),
+            ).fetchone()
+            if row is None:
+                return False
+            current = _delegated_grant(
+                db, Clock.read(), principal, project, revision, ref=row["id"]
+            )
+            return current is not None and current["task_id"] == task_id
+
     def retire(self, project: str):
         """Retira o cadastro e seus grants; recadastro no mesmo catálogo recebe outro UUID."""
         with self.connection(write=True) as db:

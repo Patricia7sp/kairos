@@ -214,6 +214,8 @@ class TaskService:
         with _storage_errors():
             row = self._tasks.audit_task(task_id, principal)
             task = _Bound(row)
+            if row["deadline"] <= time.time():
+                raise _DeliveryBlocked("deadline_exceeded", row)
             try:
                 with self._authority.delegation_ancestor(
                     principal, row["project_id"], row["revision"], row["grant_ref"]
@@ -223,6 +225,13 @@ class TaskService:
                 raise _DeliveryBlocked(self._denial_code(task, expired=False), row) from None
             if current != (row["authority_generation"], row["snapshot_digest"]):
                 raise _DeliveryBlocked("generation_changed", row)
+            if not self._authority.delegated_current(
+                task_id=task_id,
+                principal=principal,
+                project=row["project_id"],
+                revision=row["revision"],
+            ):
+                raise _DeliveryBlocked(self._denial_code(task, expired=False), row)
             if row["result_json"] is None:
                 raise DelegationDenied("result_unavailable")
             try:
