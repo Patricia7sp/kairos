@@ -48,6 +48,8 @@ def run_security_events(home: Path, args) -> int:
     try:
         if command == "list":
             return _list(home, args)
+        if command == "status":
+            return _status(home, args)
         if command == "timeline":
             return _timeline(home, args)
         if command == "investigate":
@@ -68,7 +70,12 @@ def run_security_events(home: Path, args) -> int:
 def _list(home: Path, args) -> int:
     from kairos_security.events import read_security_events
 
-    result = read_security_events(home, limit=args.limit, project_id=args.project)
+    result = read_security_events(
+        home,
+        limit=args.limit,
+        project_id=args.project,
+        tolerate_corruption=args.tolerate_corruption,
+    )
     lines = [_event_line(event) for event in result["events"]]
     if result["state"] != "ready":
         lines = [_state_line(result["state"])]
@@ -76,6 +83,53 @@ def _list(home: Path, args) -> int:
         lines = ["Nenhum evento corresponde aos filtros."]
     _emit(args, result, lines)
     return 0 if result["state"] == "ready" else 1
+
+
+def _status(home: Path, args) -> int:
+    from kairos_observability.security_journal import (
+        RetentionPolicy,
+        journal_status,
+        load_retention_policy,
+        read_degradation,
+    )
+
+    config_invalid = False
+    try:
+        policy = load_retention_policy(home)
+    except ValueError:
+        policy, config_invalid = RetentionPolicy(), True
+    try:
+        journal = journal_status(home, policy)
+        degradation = read_degradation(home)
+    except FileNotFoundError:
+        payload = {"state": "unavailable"}
+        _emit(args, payload, [_state_line("unavailable")])
+        return 1
+    except (OSError, ValueError, TypeError):
+        payload = {"state": "error", "error": "unsafe_or_invalid_journal"}
+        _emit(args, payload, [_state_line("error")])
+        return 1
+    payload = {
+        "state": "ready",
+        "config_invalid": config_invalid,
+        "journal": journal,
+        "degradation": degradation,
+    }
+    counts = " ".join(f"{key}={value}" for key, value in degradation["counts"].items())
+    lines = [
+        f"Uso: {journal['total_bytes']}/{journal['max_bytes']} B "
+        f"({journal['usage_ratio']:.0%}); anônimo {journal['anonymous_bytes']}/"
+        f"{journal['anonymous_budget_bytes']} B",
+        f"Degradação acumulada: {counts}",
+    ]
+    if journal["at_ceiling"]:
+        lines.append("Aviso: diário no teto; novos eventos são recusados (storage_full).")
+    elif journal["near_ceiling"]:
+        lines.append("Aviso: diário próximo do teto; aplique a retenção.")
+    if config_invalid:
+        lines.append("Aviso: security_events inválido no config.yaml; usando os padrões.")
+    _emit(args, payload, lines)
+    return 0
 
 
 def _timeline(home: Path, args) -> int:
@@ -87,6 +141,7 @@ def _timeline(home: Path, args) -> int:
         since=_moment(args.since),
         until=_moment(args.until),
         limit=args.limit,
+        tolerate_corruption=args.tolerate_corruption,
     )
     lines = [f"[{entry['scope']}] {_event_line(entry)}" for entry in result["entries"]]
     if result["state"] != "ready":
@@ -100,7 +155,12 @@ def _timeline(home: Path, args) -> int:
 def _investigate(home: Path, args) -> int:
     from kairos_security.investigation import investigate
 
-    report = investigate(home, project_id=args.project, window=timedelta(hours=args.hours))
+    report = investigate(
+        home,
+        project_id=args.project,
+        window=timedelta(hours=args.hours),
+        tolerate_corruption=args.tolerate_corruption,
+    )
     lines = [
         f"[{item.level} {item.confidence:.1f}] {item.rule}: {item.summary} "
         f"({len(item.event_ids)} eventos, {item.first_seen} → {item.last_seen})"
@@ -178,6 +238,12 @@ def _hours(value: str) -> int:
 
 def add_arguments(subcommand: str, parser) -> None:
     """Argumentos de cada subcomando; registrado por `kairos_cli.main`."""
+    if subcommand in {"list", "timeline", "investigate"}:
+        parser.add_argument(
+            "--tolerate-corruption",
+            action="store_true",
+            help="Isola linhas inválidas (com limitação explícita) em vez de recusar a leitura",
+        )
     if subcommand == "list":
         parser.add_argument("--project")
         parser.add_argument("--limit", type=int, default=50)

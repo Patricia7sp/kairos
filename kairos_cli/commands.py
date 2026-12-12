@@ -391,6 +391,7 @@ COMMANDS: tuple[Command, ...] = (
         "security-events",
         "Diário de eventos de segurança: leitura, investigação, retenção e hold",
         _sub("list", "Eventos mais recentes"),
+        _sub("status", "Uso do teto e degradação persistida do diário"),
         _sub("timeline", "Linha do tempo de um projeto"),
         _sub("investigate", "Hipóteses das regras de suspeita (somente leitura)"),
         _sub("retention", "Plano de retenção; --apply avisa e descarta"),

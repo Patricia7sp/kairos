@@ -93,6 +93,49 @@ class SecurityEventsCliTests(unittest.TestCase):
         code, out = _run("security-events", "retention", "--apply", "--json")
         self.assertIn(date.fromisoformat(day).isoformat(), json.loads(out)["scheduled"])
 
+    def test_status_reports_persisted_degradation_and_ceiling_from_another_process(self):
+        import subprocess
+        import sys
+
+        (self.home / "config.yaml").write_text("security_events:\n  max_bytes: 65536\n")
+        outcome = emit_security_event(
+            "workspace.denied",
+            result="denied",
+            reason="outside_root",
+            target_ref="workspace",
+            home=self.home,
+        )
+        self.assertEqual(outcome.status, "unbound")
+        now = datetime.now(UTC)
+        while (self.home / "logs" / "security").exists() and sum(
+            path.stat().st_size for path in (self.home / "logs" / "security").glob("events-*")
+        ) < 0.85 * 65536:
+            self.deny(now)
+        script = (
+            "import sys\n"
+            "from kairos_cli.main import main\n"
+            "sys.exit(main(['security-events', 'status', '--json']))\n"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            env={**os.environ, "KAIROS_HOME": str(self.home)},
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        status = json.loads(completed.stdout)
+        self.assertEqual(status["state"], "ready")
+        self.assertGreaterEqual(status["degradation"]["counts"]["unbound"], 1)
+        self.assertTrue(status["journal"]["near_ceiling"])
+        self.assertEqual(status["journal"]["max_bytes"], 65536)
+
+    def test_status_without_journal_is_unavailable(self):
+        code, out = _run("security-events", "status", "--json")
+        self.assertEqual((code, json.loads(out)["state"]), (1, "unavailable"))
+        self.assertFalse((self.home / "logs").exists())
+
     def test_invalid_hold_is_refused(self):
         code, out = _run(
             "security-events",
