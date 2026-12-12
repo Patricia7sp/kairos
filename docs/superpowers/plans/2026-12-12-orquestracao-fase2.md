@@ -344,6 +344,17 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
   confirmar com `KAIROS_RUNTIME_SANDBOX_TEST=1` antes de ligar o E1.3 ao runtime
   (E1.3-int).
 
+## Registro das retomadas automáticas
+
+- **12/12 14:58 UTC:** `origin/main` em `3a10b3c` (#151, #161 e #162), com CI
+  da `main` em execução (as execuções intermediárias de `ffb4b84` e `97c2d22` foram
+  canceladas pela concorrência). #163 com CI em execução (7 aprovados, 2
+  pendentes). Nenhum agente rodando. Todos os itens restantes dependem do merge do
+  #163 (E2-FUP, SEC-3, rebase de `fix/ui-runtime-menu`, FD-1, FLAKY-1, QA-CI) ou de
+  decisão da usuária (advisories; marcar os falsos positivos no Sonar, sem o que o
+  gate da `main` segue `ERROR`/`new_security_rating` 3). Encerrado sem despachar
+  trabalho.
+
 ## Como retomar
 
 1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
