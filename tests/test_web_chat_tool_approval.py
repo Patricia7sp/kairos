@@ -86,3 +86,26 @@ def test_missing_service_reports_unavailable(app_state_patcher):
         )
     assert response.status_code == 503
     assert response.json() == {"error": "unavailable"}
+
+
+@pytest.mark.parametrize(
+    "session_id",
+    ["telegram:123456", "slack:U123", "whatsapp:5511999990000", "webhook:origem"],
+)
+def test_external_channel_approvals_are_refused_before_the_service(session_id, app_state_patcher):
+    """Só quem fez o pedido decide: a Web não decide aprovações de canais externos."""
+    service = StubService()
+    response = post(service, app_state_patcher, session_id=session_id)
+    assert response.status_code == 404
+    assert response.json() == {"error": "approval_not_found"}
+    assert service.decisions == []
+
+
+@pytest.mark.parametrize("session_id", ["telegram:123456", "slack:U123"])
+def test_external_channel_approval_status_is_not_served(session_id, app_state_patcher):
+    service = StubService()
+    app_state_patcher.set(server.app.state, "interaction_service", service)
+    with TestClient(app, headers={TOKEN_HEADER: SESSION_TOKEN}) as client:
+        response = client.post(f"/api/chat/sessions/{session_id}/tool-approvals/a1/status")
+    assert response.status_code == 404
+    assert service.decisions == []
