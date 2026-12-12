@@ -222,10 +222,13 @@ jobs:
       # O cache guarda o navegador, não as bibliotecas do runner.
       - run: npx --prefix qa playwright install --with-deps chromium
       - name: Exercitar a SPA contra a Web e o broker locais
+        id: playwright
         timeout-minutes: 15
+        env:
+          CI: "true"
         run: npm test --prefix qa
       - name: Publicar traces, capturas e diagnósticos
-        if: failure()
+        if: ${{ always() && (steps.playwright.outcome == 'failure' || steps.playwright.outcome == 'cancelled') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qa-playwright-${{ github.run_attempt }}
