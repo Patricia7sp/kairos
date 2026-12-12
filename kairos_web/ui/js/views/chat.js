@@ -291,6 +291,9 @@ function conversationUsageMarkup(usage) {
   const actual = validCost(usage.actual_cost_usd);
   const estimated = validCost(usage.estimated_cost_usd);
   const complete = usage.cost_totals_complete === true && usage.unknown_cost_routes === 0;
+  let notice = "";
+  if (!actual && !estimated) notice = "<p>Custo desconhecido.</p>";
+  else if (!complete) notice = "<p>Custo parcial. Apenas os valores conhecidos estão incluídos.</p>";
   return `<dl>
     <dt>Tokens registrados</dt><dd>${number(usage.tokens)}</dd>
     <dt>Entrada</dt><dd data-usage-input>${number(usage.input_tokens)}</dd>
@@ -298,8 +301,7 @@ function conversationUsageMarkup(usage) {
     <dt>Chamadas</dt><dd>${number(usage.requests)}</dd>
     ${actual ? `<dt>Custo informado</dt><dd>${esc(dollars(usage.actual_cost_usd))}</dd>` : ""}
     ${estimated ? `<dt>Custo estimado</dt><dd>${esc(dollars(usage.estimated_cost_usd))}</dd>` : ""}
-  </dl>${!actual && !estimated ? "<p>Custo desconhecido.</p>"
-    : complete ? "" : "<p>Custo parcial. Apenas os valores conhecidos estão incluídos.</p>"}`;
+  </dl>${notice}`;
 }
 
 const usageMarkup = (usage) => {
