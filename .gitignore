@@ -27,3 +27,7 @@ node_modules/
 
 # diretório de trabalho do sonar-scanner (gerado a cada análise local)
 .scannerwork/
+
+# Arquivo local para a imagem de desenvolvimento
+.devcontainer/source.tar
+.devcontainer/.source.*

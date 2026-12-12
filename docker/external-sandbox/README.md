@@ -63,10 +63,20 @@ por VM nem prova ausência de vulnerabilidades no kernel.
 ## Dev Container
 
 ```bash
+bash .devcontainer/prepare.sh
 docker build -f .devcontainer/Dockerfile -t kairos:devcontainer .
 ```
 
-Abra este checkout com **Dev Containers: Reopen in Container**. A configuração
+O comando **Dev Containers: Reopen in Container** prepara o arquivo automaticamente
+na máquina local. No build manual, repita a preparação antes de cada build.
+O script requer Bash, Git e GNU mv. Ele empacota o commit `HEAD` em
+`.devcontainer/source.tar`. Mudanças sem commit e arquivos locais ficam fora.
+Há exclusões adicionais para arquivos como `.env*`, `.npmrc`, chaves e bancos.
+Revise os arquivos versionados antes de construir a imagem. Esses filtros não
+detectam credenciais gravadas no código. Use apenas commits confiáveis, pois
+o uv instala o próprio projeto em modo editável. O npm ignora scripts de instalação.
+
+A configuração
 usa um volume dedicado `kairos-dev-<id>` inicializado com uma cópia do código da
 imagem. Python, uv, Node e dependências Python/frontend já estão instalados.
 O original no host não é montado; alterações no volume não voltam automaticamente

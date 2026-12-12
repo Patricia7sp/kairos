@@ -1,5 +1,6 @@
 {
   "name": "Kairos — desenvolvimento isolado",
+  "initializeCommand": ["bash", ".devcontainer/prepare.sh"],
   "build": {"dockerfile": "Dockerfile", "context": ".."},
   "workspaceMount": "source=kairos-dev-${devcontainerId},target=/workspace,type=volume",
   "workspaceFolder": "/workspace/kairos",
