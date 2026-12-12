@@ -77,8 +77,8 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E1.7-fup | Baixas da 3ª rodada da E1.7 | Opus | **na `main`** (#175, `81f0da5`); **em produção** (CI 49033103772 verde junto com o #173, deploy ok, cron ok, gate `OK`). Baixas restantes vão para a E1.7-impl | — | — |
 | E1.7-impl | Auditoria agendada pedida ao broker pelo socket de runtime (a autoridade fica no broker, como na E2) | pronto; despacho depois do relatório da E4.3 (ambos tocam o broker e a `MutationFence`) | — | E1.7 | tick em produção coletando pelo broker |
 | E4.2 | Autoridade pai/filho e grant delegado | Opus (`claude-agent/opus`) | **na `main`** (#171, `f2928df`): 4 rodadas do Fable, CI e gate `OK`. Backup prévio verificado em `~/.local/share/kairos-production-backups/20261212T213321Z-pre-pr171-merge/` (SHA-256 `35c38a88a4a3…`, schema 17, 1777 sessões, `integrity_check` ok). **Em produção:** CI 49029187784 verde, deploy ok, schema 18, `integrity_check` ok, 0 violações de FK, 1777 sessões e 183 mensagens preservadas, gate da `main` `OK`. Autoridade de produção **não** migrada para v3 (a delegação fica recusada, fail closed, até haver chamador) | — | — |
-| E4.2-fup | Entrega da E4.2 em modo legado aceita versões anteriores de perfil, política e detector (só deveria tolerar a falta de `findings`) | Opus | em execução (`fix/e42-fup-entrega-versoes`, `.worktrees/e42-fup`) | E4.2 | entrega exige as versões vigentes |
-| E4.3 | Fila, orçamento, cancelamento, kill switch | Opus (`claude-agent/opus`, sessão da E4.2) | em execução depois da E4.2-fup (`feat/e43-fila-orcamento-cancelamento`, `.worktrees/e43`, base `f2928df`) | E4.2 (na `main`) | testes de admissão pesada e crash |
+| E4.2-fup | Entrega da E4.2 exige as versões vigentes (modo `findings_optional`) | Opus | `fix/e42-fup-entrega-versoes` (`5d84a46`): RED e mutação detectada, 316 testes. Rebase sobre `a453098` em curso; depois, revisão curta do Fable e PR | E4.2 | — |
+| E4.3 | Fila, orçamento, cancelamento, kill switch | Opus (`claude-agent/opus`) | `feat/e43-fila-orcamento-cancelamento` (`677fa7d`): migração 19 (vaga pesada global, intenções de cancelamento em árvore, controle de admissão); limites por backend (`limit_unenforceable`; o Codex não impõe `tool_calls`); vaga pesada durável para toda coleta (Web, cron e delegada); orçamento do pai; cancelamento em árvore com confirmação de inatividade; kill switch com trilha; OOM. 666 testes de regressão; suíte completa com 2 falhas que também ocorrem na base. Rebase sobre `a453098` em curso, com teste da interação da vaga com o monitor do cron (#175); depois, revisão do Fable e PR | E4.2 | testes de admissão pesada e crash |
 | E4.4 | Cenário auditor→executor→analista | Opus + Luna | aguarda | E4.3 | cenário ponta a ponta |
 | QA-1 | Harness Playwright e baseline de UI | Astra | PR #151 em rascunho (`4c7193f`); Fable aprovou e as ressalvas foram corrigidas; CI verde; aguarda merge | — | vitest 227/227, tsc e resumo do harness verificados pelo orquestrador |
 | UI-1 | Correções de UI fora dos arquivos do Codex | Astra | PR #151 (junto com QA-1) | QA-1 | 39 telas sem overflow nem violação axe séria ou crítica |
@@ -139,15 +139,19 @@ Próximos: #165 (bloqueado pelo gate do Sonar; aguarda a operadora) → `fix/fd1
 3. **Habilitação da E1.4b-2 no destino:** cadastro administrativo, grants e prova
    da matriz de escritores no deployment real (exige acesso administrativo ao host
    e ao Komodo).
-4. **SonarCloud (marcação manual):** os 3 falsos positivos de taint do
+4. **Decisões de produto da E4.3** (sem elas o comportamento é fail closed, então não bloqueiam o merge):
+   - valor padrão do orçamento por pai (filhos e soma dos prazos) e quem o define na concessão da tarefa raiz; hoje, pai sem orçamento não delega;
+   - quem pode acionar o kill switch de admissões e por qual superfície (CLI local, Web, cron); hoje é só API interna;
+   - limites de memória e CPU do coletor (`RLIMIT`), que exigem medir o consumo real; hoje ficam declarados como desconhecidos, e um perfil que os exija é recusado.
+5. **SonarCloud (marcação manual):** os 3 falsos positivos de taint do
    `worker_admin`/`worker_stream` (texto em
    `docs/superpowers/reports/2026-12-12-sonar-taint-worker-admin.md`), o quarto
    alerta de `_serve` se continuar aberto, e o `githubactions:S8541` do job `qa`
    no PR #165 (build editável do próprio projeto). Sem isso, o gate da `main`
    segue `ERROR` e o #165 não entra.
-5. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
+6. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
    pública, geração OpenRouter com `data_collection: deny`, Slack.
-6. **Retomada automática (autorizada em 12/12):** automação
+7. **Retomada automática (autorizada em 12/12):** automação
    `aut_26a54ac390016y92E6f6JN7Pwa` envia um prompt de retomada a esta sessão a
    cada 2 h até 19/12/2026 12:00 UTC. **Entrega validada:** o disparo de teste
    (`aut_26a54ac4a001BAGjDYT7SCmJX6`) chegou a esta sessão e foi registrado às 2026-12-12T13:00:47Z.
