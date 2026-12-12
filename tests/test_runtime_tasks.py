@@ -66,10 +66,12 @@ def admit(
     project=PROJECT,
 ):
     from kairos_integration.task_contract import RuntimeTaskGrant, RuntimeTaskRequest
+    from kairos_integration.task_scope import TaskScope
 
+    scope = TaskScope("read_only", {"read_file"}, {f"snapshot:{project}:{REVISION}"})
     return repo.record_runtime_task(
         RuntimeTaskRequest(OWNER, project, REVISION, session_id, key, content, parent, depends_on),
-        RuntimeTaskGrant("fixture-grant", "generation-1", 9999999999, True),
+        RuntimeTaskGrant("fixture-grant", "generation-1", 9999999999, True, scope),
     )
 
 

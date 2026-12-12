@@ -48,13 +48,13 @@ def inline_audit_service(authority, state, *, anchor):
 
 
 def inline_snapshot(
-    authority, *, principal, project, revision, grant, scope, checkpoint, **_runner
+    authority, *, principal, project, revision, grant, scope, checkpoint, task=None, **_runner
 ):
     path, anchor, run_id = checkpoint
     runs = AuditRunRepository(path, anchor, authority.home)
 
     def observe_cancel():
-        with authority.snapshot_access(principal, project, revision, grant) as current:
+        with authority.snapshot_access(principal, project, revision, grant, task=task) as current:
             require(current == scope)
             if runs.cancel_requested(run_id):
                 raise AuditProcessCancelled()
@@ -67,6 +67,7 @@ def inline_snapshot(
         grant=grant,
         scope=scope,
         checkpoint=observe_cancel,
+        task=task,
     )
 
 

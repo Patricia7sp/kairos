@@ -79,41 +79,58 @@ class AuditRunRepository:
             )
             if previous is not None:
                 return previous, False
-            if (
-                db.execute(
-                    """SELECT 1 FROM audit_runs WHERE execution_state='running'
-                AND (collector_device IS NOT ? OR collector_inode IS NOT ?) LIMIT 1""",
-                    collector,
-                ).fetchone()
-                is not None
-            ):
-                raise AuditCollectorMismatch()
-            # O chamador detém a trava exclusiva. Nenhum coletor desta
-            # identidade pode continuar as linhas sem terminal confirmado.
-            db.execute(
-                """UPDATE audit_runs SET execution_state='interrupted', error_code='audit_interrupted',
-                    ended_at=MAX(?,started_at,COALESCE(cancel_requested_at,started_at))
-                WHERE execution_state='running' AND collector_device=? AND collector_inode=?""",
-                (time.time(), *collector),
-            )
-            db.execute(
-                """INSERT INTO audit_runs
-                (id,principal,project,revision,profile,idempotency_key,scope_digest,started_at,
-                execution_state,policy_outcome,collector_device,collector_inode)
-                VALUES (?,?,?,?,?,?,?,?,'running','unknown',?,?)""",
-                (
-                    run_id,
-                    principal,
-                    project,
-                    revision,
-                    profile,
-                    key,
-                    scope_digest,
-                    time.time(),
-                    *collector,
-                ),
+            self.insert_running(
+                db,
+                run_id=run_id,
+                principal=principal,
+                project=project,
+                revision=revision,
+                profile=profile,
+                key=key,
+                scope_digest=scope_digest,
+                collector=collector,
             )
             return run_id, True
+
+    @staticmethod
+    def insert_running(
+        db, *, run_id, principal, project, revision, profile, key, scope_digest, collector
+    ):
+        """Admite a coleta na transação do chamador, que detém a trava exclusiva."""
+        if (
+            db.execute(
+                """SELECT 1 FROM audit_runs WHERE execution_state='running'
+            AND (collector_device IS NOT ? OR collector_inode IS NOT ?) LIMIT 1""",
+                collector,
+            ).fetchone()
+            is not None
+        ):
+            raise AuditCollectorMismatch()
+        # O chamador detém a trava exclusiva. Nenhum coletor desta
+        # identidade pode continuar as linhas sem terminal confirmado.
+        db.execute(
+            """UPDATE audit_runs SET execution_state='interrupted', error_code='audit_interrupted',
+                ended_at=MAX(?,started_at,COALESCE(cancel_requested_at,started_at))
+            WHERE execution_state='running' AND collector_device=? AND collector_inode=?""",
+            (time.time(), *collector),
+        )
+        db.execute(
+            """INSERT INTO audit_runs
+            (id,principal,project,revision,profile,idempotency_key,scope_digest,started_at,
+            execution_state,policy_outcome,collector_device,collector_inode)
+            VALUES (?,?,?,?,?,?,?,?,'running','unknown',?,?)""",
+            (
+                run_id,
+                principal,
+                project,
+                revision,
+                profile,
+                key,
+                scope_digest,
+                time.time(),
+                *collector,
+            ),
+        )
 
     def finish(self, run_id, *, execution_state, policy_outcome, result=None, error_code=None):
         result_json = json.dumps(result, allow_nan=False) if result is not None else None
