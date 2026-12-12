@@ -469,6 +469,14 @@ validado. Uma instalação já provisionada segue exigindo o preparo e a
 reabertura. Com o coletor ou a trava administrativa em uso, o preparo recusa
 com `restore_busy` em vez de propagar `BlockingIOError`.
 
+A distinção depende só da existência da trava do coletor no diretório da
+autoridade. Numa instalação já provisionada que nunca registrou execução, um
+reset de restauração seguido da remoção manual dessa trava faz o
+provisionamento voltar a ser aceito, e o selo de `state.db` aceita a repetição
+de uma ativação inicial. Não há execução a proteger nesse caso, mas a trava do
+coletor faz parte da custódia: não a remova à mão; numa restauração, use o
+preparo e a reabertura.
+
 As reconstruções de `audit_runs` nas migrações 15 e 17 copiam por uma tabela de
 passagem em vez de `ALTER TABLE ... RENAME`. O RENAME abria o banco `temp` na
 conexão que migra e desligava nela o `RecordMemo`, que recusa conexões com mais
