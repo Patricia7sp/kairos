@@ -60,6 +60,7 @@ __all__ = [
     "read_security_events",
     "reset_degradation",
     "security_context",
+    "tool_call_ref",
     "valid_project_id",
 ]
 
@@ -384,6 +385,15 @@ def _optional_ident(value: object, pattern: re.Pattern[str], what: str) -> str |
 
 
 # -- contexto de correlação -------------------------------------------------
+
+
+def tool_call_ref(call_id: str) -> str:
+    """IDs fora do contrato do diário recebem uma referência opaca por chamada."""
+    if _is_identifier(call_id, _SESSION) and re.fullmatch(
+        r"(?:call[_-]|toolu_|fc_)[A-Za-z0-9_-]+", call_id
+    ):
+        return call_id
+    return "opaque-" + uuid.uuid4().hex
 
 
 def valid_project_id(value: object) -> bool:

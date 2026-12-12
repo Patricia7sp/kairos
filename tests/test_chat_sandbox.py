@@ -127,12 +127,14 @@ def test_non_bash_delegates_to_host_registry_without_worker(tmp_path, monkeypatc
     dispatched = []
     monkeypatch.setattr(
         "kairos_integration.chat_sandbox.registry.dispatch",
-        lambda name, arguments=None: dispatched.append((name, arguments)) or {"status": "ok"},
+        lambda name, arguments=None, *, tool_call_id=None: (
+            dispatched.append((name, arguments, tool_call_id)) or {"status": "ok"}
+        ),
     )
     sandbox = ChatBashSandbox(tmp_path, worker_factory=worker_factory([]))
-    value = asyncio.run(sandbox.dispatch("conv", "read_file", {"path": "x"}))
+    value = asyncio.run(sandbox.dispatch("conv", "read_file", {"path": "x"}, tool_call_id="read-1"))
     assert value == {"status": "ok"}
-    assert dispatched == [("read_file", {"path": "x"})]
+    assert dispatched == [("read_file", {"path": "x"}, "read-1")]
 
 
 def test_one_worker_per_conversation_reused_and_closed(tmp_path):
