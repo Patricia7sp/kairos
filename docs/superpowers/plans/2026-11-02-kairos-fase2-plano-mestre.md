@@ -527,13 +527,27 @@ Files: kairos_cron/monitor.py, scheduler.py e jobs.py; novo kairos_cron/security
 
 Interface proposta: evaluate_audit_change(previous: AuditSummary | None, current: SecurityReport) -> AuditChange. Normalização exclui timestamp/duração e inclui cobertura/política relevantes.
 
-- [ ] RED: mesmo relatório com outro horário não alerta nem chama LLM; achado novo/agravado/reincidente, crash e perda de cobertura alertam.
-- [ ] Registrar estado anterior completo; ausência causada por falha nunca resolve achado. Resolução exige nova evidência válida.
-- [ ] Fonte tipada consome resultado estruturado. Não aceitar qualquer exit code no run_script genérico nem ampliar seu timeout/saída.
-- [ ] Auditoria longa é tarefa supervisionada consultada pelo monitor. Após suspensão, recuperar a última execução devida, com atraso visível e sem replay de toda a fila.
-- [ ] Manter agenda diária leve/semanal ampla propostas e desativadas até configuração/autorização. Coleta independe de LLM; recorrência paga espera orçamento.
+- [x] RED: mesmo relatório com outro horário não alerta nem chama LLM; achado novo/agravado/reincidente, crash e perda de cobertura alertam.
+- [x] Registrar estado anterior completo; ausência causada por falha nunca resolve achado. Resolução exige nova evidência válida.
+- [x] Fonte tipada consome resultado estruturado. Não aceitar qualquer exit code no run_script genérico nem ampliar seu timeout/saída.
+- [x] Auditoria longa é tarefa supervisionada consultada pelo monitor. Após suspensão, recuperar a última execução devida, com atraso visível e sem replay de toda a fila.
+- [x] Manter agenda diária leve/semanal ampla propostas e desativadas até configuração/autorização. Coleta independe de LLM; recorrência paga espera orçamento.
 
 Verificação: testes cron_source/monitors/operational existentes e tests/test_cron_security_monitor.py. Commit: feat(cron): monitora auditorias por resultado estruturado.
+
+Entregue (detalhes em docs/agendamentos.md, "Monitor de auditoria de segurança"):
+
+- `evaluate_audit_change(previous: AuditSummary | None, current: SecurityReport | AuditRun | AuditFailure) -> AuditChange` em kairos_cron/security_monitor.py. Granularidade por fingerprint para SecurityReport e por contagem para o AuditRun (que só publica contagens).
+- Monitor `security_audit` no cron: chave idempotente por ocorrência no AuditService, consulta do resultado, falha `audit_interrupted` para coleta morta, `pending` sem avançar a agenda, última ocorrência devida com `delay_seconds`/`missed_occurrences`. Estado em `monitor_state`, gravado na mesma reescrita atômica da decisão.
+- Criação desativada com grant de leitura vigente; ativação só por `audit-activate` (revalida o grant); o job não guarda grant. Proposta `semanal-ampla` recusada até existirem perfis amplos no AuditService.
+- `audit.collection_failed` (E1.6) em falha de coleta e perda de cobertura; CLI `kairos cron audit-create|audit-activate|audit-status`, `GET /api/cron/jobs/{id}/audit` e o estado na tela de agendamentos.
+
+Pendências de interface (não implementadas aqui, fora do escopo de escrita):
+
+- E1.5: identidades de achado sanitizadas no `AuditRun.result` (por exemplo, digest com chave local do fingerprint + severidade) para comparar novo/agravado/reincidente por achado no cron; hoje a comparação do cron é por contagem.
+- E1.5: composição de produção do `AuditService` (base, âncora e autoridade) acessível ao processo do tick; sem ela o `Scheduler` recebe `audit_backend=None` e cada tick devido é `audit_unavailable`.
+- E1.4a: consulta pública `AuditAuthority.current_read_grant(principal, project, revision) -> str | None`; o monitor usa `current_grants` do módulo de autorização, como audit_exceptions.
+- E1.6: um tipo de evento para mudança de achados (ex.: `audit.findings_changed`) se o diário de segurança precisar registrar alertas além de falha de coleta e perda de cobertura.
 
 Gate E1: perfis e cobertura honestos, sanitização, testes reais de política e integração cron/eventos; revisão independente; suíte/CI pertinentes verdes. Nenhuma alegação de pentest ou cobertura global a partir de um único perfil.
 
