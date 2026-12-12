@@ -348,6 +348,13 @@ class RetentionTests(unittest.TestCase):
             os.fstat(fd)
         self.assertEqual(closed.exception.errno, errno.EBADF)
 
+    def test_failed_walk_releases_what_it_retained(self):
+        before = open_descriptors()
+        with self.untrusted(), ExitStack() as stack, self.assertRaises(FileNotFoundError):
+            open_directory(stack, self.deep / "ausente" / "mais")
+        self.assertEqual(open_descriptors(), before)
+        self.assertEqual(self.descriptors._RETAINED, {})
+
     def test_one_chain_released_twice_keeps_the_other_alive(self):
         before = open_descriptors()
         with self.untrusted():
@@ -370,6 +377,50 @@ class RetentionTests(unittest.TestCase):
                 check_chain(chain_b)
             second.close()
         self.assertEqual(open_descriptors(), before)
+
+    def test_fstatfs_failure_is_not_presumed_trustworthy(self):
+        def failing(_fd, _buffer):
+            return -1
+
+        before = open_descriptors()
+        with (
+            self.patch.object(self.descriptors, "_FSTATFS_FUNCTION", failing),
+            ExitStack() as stack,
+        ):
+            open_directory(stack, self.deep)
+            self.assertEqual(open_descriptors() - before, len(self.deep.parts))
+
+    def test_pool_is_only_touched_under_the_lock(self):
+        descriptors = self.descriptors
+
+        class Guarded(dict):
+            def _held(self):
+                if not descriptors._RETAINED_LOCK.locked():
+                    raise AssertionError("conjunto retido acessado sem a trava")
+
+            def get(self, *args):
+                self._held()
+                return super().get(*args)
+
+            def __getitem__(self, key):
+                self._held()
+                return super().__getitem__(key)
+
+            def __setitem__(self, key, value):
+                self._held()
+                super().__setitem__(key, value)
+
+            def __delitem__(self, key):
+                self._held()
+                super().__delitem__(key)
+
+        with (
+            self.untrusted(),
+            self.patch.object(descriptors, "_RETAINED", Guarded()),
+            ExitStack() as stack,
+        ):
+            open_directory(stack, self.deep)
+            open_directory(stack, self.deep)
 
     def fake_identity(self, values, handles):
         """fstat e handle falsos por fd, para chaves que o disco não reproduz."""
@@ -406,6 +457,11 @@ class RetentionTests(unittest.TestCase):
             return False
         return True
 
+    def test_retention_key_includes_the_device(self):
+        a = os.open(self.root, os.O_PATH)
+        b = os.open(self.deep, os.O_PATH)
+        self.assertEqual(self.kept({a: (1, 7), b: (2, 7)}, {}), [True, True])
+
     def test_retention_key_includes_an_available_handle(self):
         a = os.open(self.root, os.O_PATH)
         b = os.open(self.deep, os.O_PATH)
@@ -414,3 +470,25 @@ class RetentionTests(unittest.TestCase):
             b: (b"\x08" + b"\x00" * 7 + b"b" * 8, 1),
         }
         self.assertEqual(self.kept({a: (1, 7), b: (1, 7)}, handles), [True, True])
+
+    def test_bind_mount_over_an_ancestor_is_refused(self):
+        import json
+        import shutil
+        import subprocess
+        import sys
+
+        if shutil.which("unshare") is None:
+            self.skipTest("unshare indisponível")
+        result = subprocess.run(
+            ["unshare", "-Urm", sys.executable, "-c", _BIND_ATTACK, str(self.root)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            self.skipTest(f"namespace de usuário indisponível: {result.stderr.strip()[:200]}")
+        outcome = json.loads(result.stdout.strip().splitlines()[-1])
+        if not outcome["mounted"]:
+            self.skipTest("bind mount sem privilégio indisponível")
+        self.assertEqual(outcome["refused"], "conflict")
