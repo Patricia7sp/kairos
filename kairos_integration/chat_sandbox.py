@@ -136,6 +136,8 @@ class ChatBashSandbox:
         conversation_id: str,
         name: str,
         arguments: dict[str, Any] | None = None,
+        *,
+        tool_call_id: str | None = None,
     ) -> Any:
         """Despacho pela costura `execute=` do `execute_chat_tool`.
 
@@ -144,7 +146,7 @@ class ChatBashSandbox:
         """
         resolved = SANDBOX_ALIASES.get(name, name)
         if resolved != "bash":
-            return registry.dispatch(name, arguments)
+            return registry.dispatch(name, arguments, tool_call_id=tool_call_id)
         arguments = dict(arguments or {})
         command = arguments.get("command")
         if not isinstance(command, str) or not command.strip():

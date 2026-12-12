@@ -60,6 +60,7 @@ __all__ = [
     "read_security_events",
     "reset_degradation",
     "security_context",
+    "tool_call_ref",
     "valid_project_id",
 ]
 
@@ -415,6 +416,15 @@ def _optional_ident(value: object, pattern: re.Pattern[str], what: str) -> str |
 # -- contexto de correlação -------------------------------------------------
 
 
+def tool_call_ref(call_id: str) -> str:
+    """IDs fora do contrato do diário recebem uma referência opaca por chamada."""
+    if _is_identifier(call_id, _SESSION) and re.fullmatch(
+        r"(?:call[_-]|toolu_|fc_)[A-Za-z0-9_-]+", call_id
+    ):
+        return call_id
+    return "opaque-" + uuid.uuid4().hex
+
+
 def valid_project_id(value: object) -> bool:
     """Identificador de projeto aceito pelo catálogo (sem prosa, caminho ou segredo)."""
     return _is_identifier(value, _PROJECT)
@@ -454,6 +464,8 @@ class SecurityContext:
     config_revision: str
     task_id: str | None = None
     parent_task_id: str | None = None
+    # Chave interna da cota de recusas por tipo e motivo. Não vai ao diário.
+    denial_scope: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.home, Path):
@@ -462,6 +474,7 @@ class SecurityContext:
         _ident(self.project_id, _PROJECT, "project_id")
         _optional_ident(self.task_id, _SESSION, "task_id")
         _optional_ident(self.parent_task_id, _SESSION, "parent_task_id")
+        _optional_ident(self.denial_scope, _SESSION, "denial_scope")
         _token(self.policy_revision, _REVISION, "policy_revision")
         _token(self.config_revision, _REVISION, "config_revision")
 
@@ -839,9 +852,10 @@ def emit_security_event(
         else:
             target_home = bound.home if bound is not None else default_home()
         now = (clock or (lambda: datetime.now(UTC)))()
-        if spec.pool == "anonymous" or spec.throttled:
+        denial_scope = bound.denial_scope if spec.denial and spec.correlation == "task" else None
+        if spec.pool == "anonymous" or spec.throttled or denial_scope is not None:
             flush_suppressed(target_home, clock=lambda: now, policy=policy, force=False)
-            scope = (
+            scope = denial_scope or (
                 target_ref if spec.correlation == "global" else f"{target_ref}|{bound.session_id}"
             )
             if not _admit_global(target_home, code, reason, scope, now):

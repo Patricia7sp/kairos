@@ -537,6 +537,48 @@ class InteractionService:
                 if isinstance(error, (KeyboardInterrupt, SystemExit)):
                     raise error
 
+    async def _turn_security(self, envelope: InteractionEnvelope):
+        """O Chat comum não atesta um projeto nem uma revisão de política."""
+        if self._event_home is None or not (
+            envelope.tools
+            or envelope.workspace
+            or envelope.learn_request
+            or envelope.skills_catalog
+            or envelope.skills_catalog_auto
+            or envelope.web_search
+        ):
+            return nullcontext()
+        return await asyncio.to_thread(
+            self._chat_security_context, Path(self._event_home), envelope.conversation_id
+        )
+
+    @staticmethod
+    def _chat_security_context(home: Path, conversation_id: str):
+        from kairos_observability.security_journal import reference_digest
+        from kairos_security.events import SecurityContext, config_revision, security_context
+
+        try:
+            session = reference_digest(home, {"chat_session": conversation_id})
+            denial_scope = "chat-" + session
+        except (OSError, ValueError) as exc:
+            # A indisponibilidade do diário não muda a decisão de acesso.
+            logger.warning(
+                "chat_security_reference_unavailable", extra={"error_type": type(exc).__name__}
+            )
+            session = "temporary-" + uuid.uuid4().hex
+            denial_scope = "chat-temporary"
+        return security_context(
+            SecurityContext(
+                home=home,
+                session_id="chat-" + session,
+                task_id="turn-" + uuid.uuid4().hex,
+                project_id="chat-unassigned-" + session,
+                denial_scope=denial_scope,
+                policy_revision="unknown",
+                config_revision=config_revision(home),
+            )
+        )
+
     async def _produce_owned(
         self,
         envelope: InteractionEnvelope,
@@ -546,7 +588,7 @@ class InteractionService:
         from kairos_tools.workspace import workspace_scope
 
         try:
-            with workspace_scope(envelope.workspace):
+            with await self._turn_security(envelope), workspace_scope(envelope.workspace):
                 return await self._produce_workspace_owned(envelope, demand, events)
         except OSError:
             return _StreamTerminal(
@@ -1052,6 +1094,8 @@ class InteractionService:
         enabled_names: frozenset[str],
         source: str,
     ) -> AsyncIterator[InteractionEvent]:
+        from kairos_security.events import tool_call_ref
+
         for call in calls:
             if limit_error is not None:
                 result = _tool_error(call.id, limit_error.message)
@@ -1060,15 +1104,19 @@ class InteractionService:
             else:
                 executed_calls.append(call.id)
                 sandbox = self._chat_sandbox
+                call_ref = tool_call_ref(call.id)
 
                 def dispatch(
                     name: str,
                     arguments: dict[str, Any] | None = None,
                     sandbox=sandbox,
+                    tool_call_id=call_ref,
                 ) -> Any:
                     if sandbox is None:
-                        return registry.dispatch(name, arguments)
-                    return sandbox.dispatch(conversation_id, name, arguments)
+                        return registry.dispatch(name, arguments, tool_call_id=tool_call_id)
+                    return sandbox.dispatch(
+                        conversation_id, name, arguments, tool_call_id=tool_call_id
+                    )
 
                 if call.name == "skill_create":
                     async with aclosing(
