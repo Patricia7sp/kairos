@@ -85,7 +85,8 @@ export async function cronView(root, _route, { signal } = {}) {
     const datalist = field.name === "deliver" ? ' list="delivery-targets"' : "";
     return `<label class="k-field">${esc(label)}<input class="k-input"${datalist} name="bp-${esc(field.name)}" value="${esc(field.default ?? "")}" ${field.optional ? "" : "required"}>${help}</label>`;
   };
-  const openBlueprint = (key) => {
+  const openBlueprint = (button) => {
+    const key = button.dataset.blueprintUse;
     const bp = blueprints.find(b => b.key === key);
     if (!bp) return;
     blueprintForm.innerHTML = `<h3>${esc(bp.title)}</h3>
@@ -99,6 +100,7 @@ export async function cronView(root, _route, { signal } = {}) {
       </form>`;
     blueprintForm.hidden = false;
     const innerForm = blueprintForm.querySelector("[data-blueprint-form-inner]");
+    innerForm.querySelector("input, select, button").focus();
     innerForm.addEventListener("submit", async event => {
       event.preventDefault();
       if (!innerForm.reportValidity()) return;
@@ -114,6 +116,7 @@ export async function cronView(root, _route, { signal } = {}) {
     blueprintForm.querySelector("[data-blueprint-cancel]").addEventListener("click", () => {
       if (disposed || busy) return;
       blueprintForm.hidden = true;
+      button.focus();
     }, { signal: listeners.signal });
   };
   const timing = () => {
@@ -301,7 +304,7 @@ export async function cronView(root, _route, { signal } = {}) {
   blueprintGrid.addEventListener("click", event => {
     const button = event.target.closest("button[data-blueprint-use]");
     if (!button || busy || disposed) return;
-    openBlueprint(button.dataset.blueprintUse);
+    openBlueprint(button);
   }, { signal: listeners.signal });
   await operation(async () => {}, "");
   return dispose;
