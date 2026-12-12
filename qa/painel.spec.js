@@ -70,7 +70,7 @@ test('auditoria do menu', async ({ painel: { page, erros } }, info) => {
       await page.screenshot({ path: info.outputPath(`${id}.png`) });
       await writeFile(info.outputPath(`${id}.json`), JSON.stringify({ ...medidas, axe }, null, 2));
       expect.soft(medidas.overflow, id).toBe(0);
-      expect.soft(axe.filter(v => v.impact === 'critical'), id).toEqual([]);
+      expect.soft(axe, id).toEqual([]);
       await expect.soft(page.getByText('Esta tela falhou ao montar')).toHaveCount(0);
     });
   }

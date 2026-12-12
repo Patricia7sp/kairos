@@ -13,3 +13,4 @@ for (const dir of readdirSync(raiz).filter(d => d.startsWith('painel-auditoria-'
   }
 }
 console.log(`${total} combinações coletadas`);
+if (!total) process.exitCode = 1;
