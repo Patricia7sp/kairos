@@ -24,7 +24,7 @@ from kairos_filesystem.descriptors import (
 DB = "audit-authority.sqlite3"
 LOCK = "audit-authority.lock"
 COLLECTOR_LOCK = "audit-collector.lock"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 AUDIT_INSTALLATION = """
 CREATE TABLE IF NOT EXISTS audit_state_installation (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -82,6 +82,20 @@ CREATE TABLE audit_assessments (
     commit_confirmed INTEGER NOT NULL CHECK(commit_confirmed=1));
 PRAGMA user_version=2;
 """
+#: v3: grants delegados por tarefa (E4.2). Uma autoridade v2 continua servindo
+#: as demais ações e recusa a delegação até a migração offline.
+DELEGATION_SCHEMA = """
+CREATE TABLE delegated_grants (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL, adapter TEXT NOT NULL, action TEXT NOT NULL,
+    principal TEXT NOT NULL, project TEXT NOT NULL, revision TEXT NOT NULL,
+    scope_digest TEXT NOT NULL, effective_digest TEXT NOT NULL, ancestor TEXT NOT NULL,
+    epoch INTEGER NOT NULL, issued REAL NOT NULL, issued_boot_ns INTEGER NOT NULL,
+    boot_id TEXT NOT NULL, expires REAL NOT NULL, deadline INTEGER NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0, UNIQUE(task_id, adapter, action));
+PRAGMA user_version=3;
+"""
+#: Versões que servem as operações comuns; a delegação exige ``SCHEMA_VERSION``.
+_SERVING_VERSIONS = (2, SCHEMA_VERSION)
 
 
 class AuthorityDenied(PermissionError):
@@ -287,9 +301,10 @@ class AuthorityStore:
                 if initialize:
                     _schema(conn, SCHEMA)
                     _schema(conn, EXCEPTION_SCHEMA)
+                    _schema(conn, DELEGATION_SCHEMA)
                     conn.execute("INSERT INTO binding VALUES(?,?,?,?)", binding)
                 version = conn.execute("PRAGMA user_version").fetchone()[0]
-                require(version == (1 if migrate else SCHEMA_VERSION))
+                require(version in ((1, 2) if migrate else _SERVING_VERSIONS))
                 if not restore:
                     require(
                         [tuple(r) for r in conn.execute("SELECT * FROM binding LIMIT 2")]
@@ -343,9 +358,15 @@ class AuthorityStore:
             pass
 
     def migrate(self):
-        """Operação local offline de v1 para v2. Grants antigos não têm geração de boot."""
+        """Operação local offline até a versão atual, um degrau por vez.
+
+        v1 → v2: grants antigos não têm geração de boot e são descartados.
+        v2 → v3: tabela dos grants delegados por tarefa.
+        """
         with self._connection(write=True, migrate=True) as (conn, _):
-            _schema(conn, EXCEPTION_SCHEMA)
+            if conn.execute("PRAGMA user_version").fetchone()[0] == 1:
+                _schema(conn, EXCEPTION_SCHEMA)
+            _schema(conn, DELEGATION_SCHEMA)
 
     def reset_after_restore(self):
         """Operação local offline antes de servir um backup instalado em novo inode."""
@@ -385,7 +406,10 @@ class AuthorityStore:
             (Clock.read().utc,),
         )
         conn.execute("DELETE FROM grants")
-        conn.execute("DROP TABLE IF EXISTS delegated_grants")
+        if conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delegated_grants'"
+        ).fetchone():
+            conn.execute("DELETE FROM delegated_grants")
         conn.execute("DELETE FROM exports")
         conn.execute("DELETE FROM projects")
         conn.execute(AUDIT_INSTALLATION)

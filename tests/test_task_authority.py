@@ -828,3 +828,47 @@ def test_task_reference_is_limited_to_siblings_and_own_parent(delegation):
     assert delegation.service.child_context(accepted.id, principal=PRINCIPAL).references
     for foreign in (cousin.id, other_parent.id):
         _refused(delegation, "reference_denied", references=(TaskReference("task", foreign),))
+
+
+# -- revisão do PR #171: grants delegados no esquema versionado ---------------
+
+
+def _authority_file(authority):
+    import sqlite3
+    from contextlib import closing
+
+    return closing(sqlite3.connect(authority.home / "audit-authority.sqlite3"))
+
+
+def _user_version(authority):
+    with _authority_file(authority) as db:
+        return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _has_table(authority):
+    with _authority_file(authority) as db:
+        return (
+            db.execute("SELECT 1 FROM sqlite_schema WHERE name='delegated_grants'").fetchone()
+            is not None
+        )
+
+
+def test_new_authority_has_versioned_delegation_schema(authority_setup):
+    authority, _selectors, _state, _ancestor = authority_setup
+    assert _user_version(authority) == 3 and _has_table(authority)
+
+
+def test_previous_authority_version_keeps_serving_but_refuses_delegation(authority_setup):
+    authority, selectors, _state, ancestor = authority_setup
+    with _authority_file(authority) as db, db:
+        db.execute("DROP TABLE delegated_grants")
+        db.execute("PRAGMA user_version=2")
+    assert _capture(authority, selectors, selectors["grant"]).fingerprint
+    with pytest.raises(AuthorityDenied):
+        _issue(authority, selectors, ancestor)
+    assert not _has_table(authority) and _user_version(authority) == 2
+    authority.migrate()
+    assert _user_version(authority) == 3
+    assert _capture(authority, selectors, _issue(authority, selectors, ancestor)).fingerprint
+    with pytest.raises(AuthorityDenied):
+        authority.migrate()

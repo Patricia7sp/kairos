@@ -39,16 +39,6 @@ DELEGATE_SNAPSHOT_AUDIT = "delegate_snapshot_audit"
 AUDIT_COLLECTOR_ADAPTER = "audit_collector"
 _DELEGATED = re.compile(r"dg_[a-f0-9]{64}")
 _GRANT = re.compile(r"gr_[a-f0-9]{64}")
-DELEGATED_SCHEMA = """
-CREATE TABLE IF NOT EXISTS delegated_grants (
-    id TEXT PRIMARY KEY, task_id TEXT NOT NULL, adapter TEXT NOT NULL, action TEXT NOT NULL,
-    principal TEXT NOT NULL, project TEXT NOT NULL, revision TEXT NOT NULL,
-    scope_digest TEXT NOT NULL, effective_digest TEXT NOT NULL, ancestor TEXT NOT NULL,
-    epoch INTEGER NOT NULL,
-    issued REAL NOT NULL, issued_boot_ns INTEGER NOT NULL, boot_id TEXT NOT NULL,
-    expires REAL NOT NULL, deadline INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
-    UNIQUE(task_id, adapter, action))
-"""
 WEB_PROJECT_OPERATOR = "web:operador"
 
 
@@ -384,7 +374,7 @@ class AuditAuthority(AuthorityStore):
             self.require_active_audit_state(db)
             current = SnapshotAccess(row["root_identity"], row["fingerprint"], row["epoch"])
             require(_digest_of(current) == scope_digest)
-            db.execute(DELEGATED_SCHEMA)
+            require(_has_delegations(db))
             binding = (
                 principal,
                 project,
