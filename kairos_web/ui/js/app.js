@@ -87,7 +87,7 @@ function montarShell() {
   document.body.innerHTML = `
     <a class="k-skip" href="#conteudo">Ir para o conteúdo</a>
     <div class="k-app">
-      <aside class="k-sidebar" data-sidebar>
+      <aside class="k-sidebar" id="menu-principal" data-sidebar>
         <div class="k-sidebar__brand">
           <img src="/ui/kairos-symbol.svg" alt="">
           <strong>Kairos</strong>
@@ -105,7 +105,7 @@ function montarShell() {
       <div>
         <header class="k-header">
           <button class="k-btn k-btn--ghost k-menu-toggle" data-menu aria-label="Abrir menu"
-                  aria-expanded="false">${icons.menu}</button>
+                  aria-expanded="false" aria-controls="menu-principal">${icons.menu}</button>
           <strong data-titulo></strong>
           <span class="k-badge" data-saude>verificando…</span>
         </header>
@@ -128,6 +128,16 @@ function pintarBotaoTema() {
     { auto: "Tema do sistema", light: "Tema claro", dark: "Tema escuro" }[t];
 }
 
+function atualizarMenu(aberto, focoAoFechar) {
+  const barra = document.querySelector("[data-sidebar]");
+  const botao = document.querySelector("[data-menu]");
+  barra.dataset.open = String(aberto);
+  botao.setAttribute("aria-expanded", String(aberto));
+  botao.setAttribute("aria-label", aberto ? "Fechar menu" : "Abrir menu");
+  if (aberto) barra.querySelector('[aria-current="page"]').focus();
+  else (focoAoFechar || botao).focus({ preventScroll: true });
+}
+
 async function navegar() {
   disposeView();
   const controller = new AbortController();
@@ -147,10 +157,9 @@ async function navegar() {
   }
   document.querySelector("[data-titulo]").textContent = rota.titulo;
   document.title = `${rota.titulo} · Kairos`;
-  document.querySelector("[data-sidebar]").dataset.open = "false";
-
   const main = document.querySelector("#conteudo");
   main.innerHTML = "";
+  atualizarMenu(false, main);
   try {
     const view = protectedModelsRoute ? protectedModelsView : rota.view;
     const cleanup = await view(main, rota, { signal: controller.signal, protectedModels });
@@ -164,7 +173,6 @@ async function navegar() {
     main.innerHTML = `<div class="k-error" role="alert"><h3>Esta tela falhou ao montar</h3><p></p></div>`;
     main.querySelector(".k-error p").textContent = String(e.message || e);
   }
-  main.focus({ preventScroll: true });
 }
 
 async function pintarSaude() {
@@ -196,11 +204,19 @@ function montarApp() {
   pintarBotaoTema();
   document.querySelector("[data-tema]").addEventListener("click", alternarTema);
   document.querySelector("[data-sair]").addEventListener("click", sair);
-  document.querySelector("[data-menu]").addEventListener("click", (ev) => {
-    const barra = document.querySelector("[data-sidebar]");
-    const aberto = barra.dataset.open === "true";
-    barra.dataset.open = String(!aberto);
-    ev.currentTarget.setAttribute("aria-expanded", String(!aberto));
+  const barra = document.querySelector("[data-sidebar]");
+  document.querySelector("[data-menu]").addEventListener("click", () => {
+    atualizarMenu(barra.dataset.open !== "true");
+  });
+  document.querySelector(".k-app").addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || ev.defaultPrevented || barra.dataset.open !== "true") return;
+    ev.preventDefault();
+    atualizarMenu(false);
+  });
+  barra.addEventListener("click", (ev) => {
+    if (barra.dataset.open === "true" && ev.target.closest("[data-rota]")?.hash === location.hash) {
+      atualizarMenu(false, document.querySelector("#conteudo"));
+    }
   });
   addEventListener("hashchange", navegar);
   navegar();
