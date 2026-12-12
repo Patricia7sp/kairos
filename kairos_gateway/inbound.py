@@ -442,13 +442,21 @@ class TelegramInbound:
             return
         lock = self._chat_locks.setdefault(str(chat_id), asyncio.Lock())
         async with lock:
+            authorized = self._inbound_enabled and user_id in self._allowed
             if update.callback_data and update.callback_data.startswith(_PREFIX):
+                # O teclado inline fica visível a todos no chat (grupos): o botão
+                # passa pela mesma allowlist que a mensagem, antes de decidir.
+                if not authorized:
+                    if update.callback_query_id is not None:
+                        await self._channel.answer_callback(
+                            update.callback_query_id, "Não autorizado."
+                        )
+                    return
                 await self._handle_callback(update)
                 return
-            if not self._inbound_enabled:
-                return
-            if user_id not in self._allowed:
-                _record_inbound_denial(self.home, "inbound.sender_denied", "sender_not_allowed")
+            if not authorized:
+                if self._inbound_enabled:
+                    _record_inbound_denial(self.home, "inbound.sender_denied", "sender_not_allowed")
                 return
             text = update.text or ""
             if not text.strip():
