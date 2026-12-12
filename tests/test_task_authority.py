@@ -872,3 +872,12 @@ def test_previous_authority_version_keeps_serving_but_refuses_delegation(authori
     assert _capture(authority, selectors, _issue(authority, selectors, ancestor)).fingerprint
     with pytest.raises(AuthorityDenied):
         authority.migrate()
+
+
+def test_collector_environment_keeps_temporary_directory_and_drops_secrets():
+    from kairos_security.audit_process import worker_environment
+
+    env = worker_environment(
+        {"TMPDIR": "/var/tmp/kairos", "PATH": "/usr/bin", "OPENAI_API_KEY": "sk-x"}
+    )
+    assert env == {"TMPDIR": "/var/tmp/kairos", "PATH": "/usr/bin"}

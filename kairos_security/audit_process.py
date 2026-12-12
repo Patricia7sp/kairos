@@ -69,6 +69,7 @@ _WORKER_ENV = frozenset(
         "LC_ALL",
         "LC_CTYPE",
         "TZ",
+        "TMPDIR",
         "KAIROS_HOME",
         "COVERAGE_PROCESS_START",
         "COVERAGE_FILE",
