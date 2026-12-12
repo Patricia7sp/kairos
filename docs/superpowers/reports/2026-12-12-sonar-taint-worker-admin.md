@@ -15,11 +15,15 @@ No overlay autorizado, `compose.worker-admin.yaml:39-56` inicia o administrador 
 
 A verificação de identidade é defesa em profundidade, não uma primitiva de unlink condicional atômico: permanece janela entre `lstat` e `unlink` contra processos capazes de escrever no diretório. A fronteira operacional continua exigindo diretório protegido (`docs/docker-session-runtime.md:285-287`) e não trata mesmo UID comprometido como adversário isolado. Não foram testados Docker real nem composição implantada nesta triagem.
 
+Após a recusa de limpeza, `main` captura `PermissionError` como `OSError` e sai com código 1. Se a substituição for uma entrada que não é socket, o reinício recusa em `_remove_stale_socket` (`worker_admin.py:415-416`); com a política `restart: unless-stopped` do overlay, isso causa repetidas falhas fail-closed até intervenção manual. A entrada deve ser inspecionada e tratada pelo operador, sem apagar automaticamente arquivos não reconhecidos.
+
 ### Texto proposto para a operadora marcar os três fluxos c como seguros
 
 > A origem identificada é `argparse` do serviço local, não requisição HTTP ou argumento do modelo. No overlay o operador fixa o socket Unix; o broker repassa sua própria configuração ao subprocesso. As conexões usam AF_UNIX, e o canal valida UID com SO_PEERCRED antes de transferir pedidos. A remoção residual exige socket do UID do administrador, conexão recusada e identidade de inode estável, sob diretório e lock protegidos. Testes comportamentais exercitam socket residual e listener ativo. Classificação limitada a esse fluxo/implantação e sem cobrir processo comprometido do mesmo UID; não desabilitar a regra.
 
-Para o quarto alerta, aguardar análise Sonar da revisão corrigida e revisão independente; a guarda introduzida não demonstra por si só resolução do diagnóstico estático nem fechamento da corrida entre checagem e unlink.
+O quarto alerta provavelmente continuará aberto no Sonar: a guarda introduzida não elimina o fluxo de taint nem fecha a corrida entre checagem e unlink. Após conferir a revisão analisada e esta evidência, a operadora também precisará avaliá-lo para eventual marcação manual; não foi feita qualquer alteração no Sonar.
+
+Descoberta dos testes relevantes: `grep -rln --include='*.py' -E 'worker_admin|worker_stream' tests`. Os testes usam sockets reais; trocar por outro socket do mesmo UID e inode diferente preserva a entrada, assim como a troca por symlink. Remover a comparação de dispositivo/inode produz falha no caso do socket substituto. Os testes restauram os handlers de `SIGINT` e `SIGTERM` mesmo em erro.
 
 ## Outros 38 alertas do período novo — triagem preliminar, sem correção
 
