@@ -278,14 +278,26 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             _BOTH,
             denial=True,
         ),
-        # Emissor pendente: autenticação HTTP geral (kairos_web/server.py).
+        # Emissor: kairos_web/auth_events.py (middleware, login, WebSockets,
+        # Assistente e criação de sessão de projeto). Alvo é o template da rota.
         "auth.denied": EventSpec(
             "web",
             "authentication",
             "global",
             "deny",
             _DENIED,
-            frozenset({"session_token_invalid", "origin_mismatch", "csrf_mismatch"}),
+            frozenset(
+                {
+                    "session_token_missing",
+                    "session_token_invalid",
+                    "login_token_invalid",
+                    "browser_session_required",
+                    "websocket_credential_missing",
+                    "websocket_credential_invalid",
+                    "origin_mismatch",
+                    "csrf_mismatch",
+                }
+            ),
             frozenset({"config"}),
             denial=True,
         ),

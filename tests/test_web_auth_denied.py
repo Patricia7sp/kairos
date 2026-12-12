@@ -1,0 +1,173 @@
+"""Recusas de autenticação HTTP/WebSocket da Web gravam `auth.denied` sem vazar nada."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from kairos_security.events import (
+    GLOBAL_DENIALS_PER_MINUTE,
+    flush_suppressed,
+    read_security_events,
+)
+from kairos_web import server
+
+SESSION_ID = "conv-SEGREDO-7f3a9"
+WRONG_TOKEN = "token-errado-ZXCV-1234"  # noqa: S105 - fixture sintética de teste
+UNAUTHORIZED = {"error": "invalid_session_token"}
+
+
+@pytest.fixture
+def web(tmp_path, app_state_patcher):
+    app_state_patcher.set(server.app.state, "kairos_home", tmp_path)
+    client = TestClient(server.app)
+    yield client, tmp_path
+    client.close()
+
+
+def auth_events(home: Path) -> list[dict]:
+    result = read_security_events(home, limit=5000, codes=frozenset({"auth.denied"}))
+    if result["state"] == "unavailable":
+        return []
+    assert result["state"] == "ready", result
+    return result["events"]
+
+
+def journal_text(home: Path) -> str:
+    directory = home / "logs" / "security"
+    if not directory.exists():
+        return ""
+    return "".join(path.read_text() for path in sorted(directory.glob("events-*.jsonl")))
+
+
+def assert_no_leak(home: Path, *values: str) -> None:
+    text = journal_text(home)
+    for value in (server.SESSION_TOKEN, server.SESSION_TOKEN[:8], SESSION_ID, *values):
+        assert value not in text
+
+
+def test_missing_token_records_route_template_not_ids(web):
+    client, home = web
+    response = client.get(f"/api/sessions/{SESSION_ID}/messages")
+    assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+    (event,) = auth_events(home)
+    assert event["reason"] == "session_token_missing"
+    assert event["target_ref"] == "route:api.sessions.-session_id.messages"
+    assert event["session_id"] is None
+    assert_no_leak(home)
+
+
+def test_invalid_token_and_cookie_never_reach_the_journal(web):
+    client, home = web
+    response = client.get("/api/sessions", headers={server.TOKEN_HEADER: WRONG_TOKEN})
+    assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+    client.cookies.set(server.SESSION_COOKIE, WRONG_TOKEN + "-cookie")
+    assert client.get("/api/sessions").status_code == 401
+    reasons = [event["reason"] for event in auth_events(home)]
+    assert reasons == ["session_token_invalid", "session_token_invalid"]
+    assert_no_leak(home, WRONG_TOKEN, WRONG_TOKEN[:8], server.TOKEN_HEADER, "cookie")
+
+
+def test_unknown_api_path_is_recorded_without_the_raw_path(web):
+    client, home = web
+    assert client.get(f"/api/nada/{SESSION_ID}").status_code == 401
+    (event,) = auth_events(home)
+    assert event["target_ref"] == "route:unmatched"
+    assert_no_leak(home)
+
+
+def test_failed_login_is_recorded(web):
+    client, home = web
+    response = client.post("/api/auth/login", json={"token": WRONG_TOKEN})
+    assert (response.status_code, response.json()) == (401, {"error": "invalid_token"})
+    (event,) = auth_events(home)
+    assert (event["reason"], event["target_ref"]) == (
+        "login_token_invalid",
+        "route:api.auth.login",
+    )
+    assert_no_leak(home, WRONG_TOKEN)
+
+
+@pytest.mark.parametrize("route", ["/ws/chat", "/ws/runtime"])
+def test_websocket_without_or_with_bad_credential_is_recorded(web, route):
+    client, home = web
+    for headers in ({}, {server.TOKEN_HEADER: WRONG_TOKEN}):
+        with (
+            pytest.raises(WebSocketDisconnect) as closed,
+            client.websocket_connect(
+                route + "?token=" + WRONG_TOKEN if headers else route, headers=headers
+            ) as ws,
+        ):
+            ws.receive_text()
+        assert closed.value.code == 4401
+    events = list(reversed(auth_events(home)))  # o leitor devolve o mais novo primeiro
+    assert [event["reason"] for event in events] == [
+        "websocket_credential_missing",
+        "websocket_credential_invalid",
+    ]
+    assert {event["target_ref"] for event in events} == {"route:" + route[1:].replace("/", ".")}
+    assert_no_leak(home, WRONG_TOKEN)
+
+
+def test_burst_without_token_is_bounded_and_summarized(web):
+    client, home = web
+    for _ in range(500):
+        assert client.get("/api/sessions").json() == UNAUTHORIZED
+    written = auth_events(home)
+    assert 0 < len(written) <= GLOBAL_DENIALS_PER_MINUTE
+    flush_suppressed(home)
+    summaries = read_security_events(
+        home, limit=5000, codes=frozenset({"security_journal.suppressed"})
+    )["events"]
+    assert sum(item["count"] for item in summaries) == 500 - len(written)
+    assert all(item["target_ref"] == "code:auth.denied" for item in summaries)
+
+
+def test_public_routes_record_nothing(web):
+    client, home = web
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/auth/me").status_code == 200
+    client.get("/")
+    assert not (home / "logs" / "security").exists()
+
+
+def test_authenticated_requests_record_nothing(web):
+    client, home = web
+    client.get("/api/auth/me", headers={server.TOKEN_HEADER: server.SESSION_TOKEN})
+    assert not (home / "logs" / "security").exists()
+
+
+def test_response_is_unchanged_when_the_journal_cannot_be_written(web):
+    client, home = web
+    (home / "logs").write_text("não é diretório")
+    response = client.get("/api/sessions")
+    assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+    assert json.loads(response.content) == UNAUTHORIZED
+
+
+def test_journal_write_runs_off_the_event_loop(web):
+    import asyncio
+    from unittest import mock
+
+    from kairos_security import events
+
+    real = events.emit_security_event
+    loops = []
+
+    def observe(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            loops.append("no laço")
+        except RuntimeError:
+            loops.append("fora do laço")
+        return real(*args, **kwargs)
+
+    client, home = web
+    with mock.patch.object(events, "emit_security_event", side_effect=observe):
+        assert client.get("/api/sessions").status_code == 401
+    assert loops == ["fora do laço"]
+    assert len(auth_events(home)) == 1
