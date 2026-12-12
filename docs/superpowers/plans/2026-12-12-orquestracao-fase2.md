@@ -73,6 +73,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | UI-2 | Menu com `aria-expanded` preso em `app.js` (390 e 900 px) | Astra | aguarda | merge de E2-L | harness verde |
 | UI-3 | Tela Runtime consulta `/api/runtime/account` (503) com o runtime desabilitado | Astra ou Codex | aguarda | merge de E2-L (`views/runtime.js`, `runtime_api.py`) | `npm test --prefix qa` verde |
 | QA-CI | Incluir `npm test --prefix qa` no `scripts/ci.sh` e no CI | Orquestrador | aguarda | UI-3 corrigido (a suíte precisa nascer verde; vermelho permanente esconde regressão nova) | job verde no CI |
+| SONAR-JS | Enviar a cobertura do vitest (`kairos_web/ui/js`) ao Sonar; hoje todo PR de SPA reprova `new_coverage` (#148: 66,3%, #151: 0%) | Astra (`openai/gpt-6.3-astra`) | em execução (`fix/sonar-cobertura-js`) | — | lcov no artefato; métrica JS visível no próximo PR |
 | V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | PR #154 em rascunho (`79af032`); duas rodadas do Fable, ressalvas tratadas; baseline inconclusivo (4 aprovados, 8 indisponíveis) | — | proveniência e candidato defeituoso verificados pelo orquestrador |
 | V0-ganchos | Ganchos de produção para os 8 cenários indisponíveis | Opus | aguarda | E4.1–E4.3, E1.5 | novo baseline com os cenários executados |
 | ENV-1 | `uv run pytest` falhava na coleta (4 módulos importam `scripts`) | Orquestrador | PR #152 em rascunho | — | coleta de 4.720 testes; os 4 módulos com 39 aprovados |
@@ -85,14 +86,16 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E3 | Voz | — | fora da fase mínima | autorização própria | — |
 | E5/E6/S | Evolução, extensões, testes ativos | — | fora da fase mínima | autorização própria | — |
 
-## PRs prontos para merge (CI verde, revisados)
+## PRs em rascunho (revisados)
+
+"Verde" significa todos os jobs aprovados **e** o Quality Gate do Sonar `OK`, conferido pela API (`qualitygates/project_status`). Contar jobs sem ler a lista inteira já produziu um registro errado aqui (D-ORQ.6).
 
 | PR | Conteúdo | CI |
 | --- | --- | --- |
-| #151 | Harness Playwright e correções de UI | verde |
+| #151 | Harness Playwright e correções de UI | jobs verdes; **Quality Gate do Sonar reprovado** (`new_coverage` 0%: a cobertura JS da SPA não é enviada; ver SONAR-JS) |
 | #152 | `pythonpath` do pytest | verde |
 | #153 | Allowlist no callback do Telegram (segurança alta) | verde |
-| #154 | Harness de avaliação V0 | verde |
+| #154 | Harness de avaliação V0 | jobs verdes; **Quality Gate do Sonar reprovado** (`json:S6418`: segredo sintético literal no manifesto; Terra corrige) |
 | #155 | Testes do Codex fixado e notas de ambiente | verde |
 | #156 | E1.3 | em execução |
 | #157 | E1.6 (inclui #153) | em execução |
@@ -135,6 +138,11 @@ squash-merge, porque a `main` evoluiu os mesmos arquivos depois.
   revisar antes de remover, porque o backup pode ser dado sensível.
 
 ## Histórico de decisões da orquestração
+
+- **D-ORQ.6 (12/12):** registrei #151 e #154 como verdes depois de ler a
+  saída truncada do `gh pr checks`. Os dois tinham o Quality Gate do Sonar
+  reprovado. Correção: "verde" passa a exigir a contagem completa dos checks e
+  a consulta do Quality Gate pela API.
 
 - **D-ORQ.5 (12/12):** provedor `opencode` sem saldo. Opus e Fable passam a
   usar `claude-agent/*`; Terra e Luna, `openai/*`. A revisão segue com Fable
