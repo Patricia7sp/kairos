@@ -191,10 +191,18 @@ def test_resumo_persistido_ida_e_volta_estrito():
 
 
 def test_chave_por_ocorrencia_e_estavel_e_tem_forma_aceita():
-    due = "2026-12-01T06:00:00+00:00"
-    assert occurrence_key("job", due) == occurrence_key("job", due)
-    assert occurrence_key("job", due) != occurrence_key("job", "2026-12-02T06:00:00+00:00")
-    assert occurrence_key("job", due)[14] == "4"
+    import uuid
+
+    dues = [f"2026-12-{day:02d}T06:00:00+00:00" for day in range(1, 8)]
+    forward = [occurrence_key("job", due) for due in dues]
+    # Sem estado oculto: calcular em outra ordem dá as mesmas chaves.
+    backward = [occurrence_key("job", due) for due in reversed(dues)][::-1]
+    assert forward == backward
+    assert len(set(forward)) == len(dues)  # uma chave por ocorrência
+    assert not set(forward) & {occurrence_key("outro-job", due) for due in dues}
+    for key in forward:  # a forma que o AuditService aceita: UUIDv4 RFC 4122
+        parsed = uuid.UUID(key)
+        assert parsed.version == 4 and parsed.variant == uuid.RFC_4122 and str(parsed) == key
 
 
 def test_ultima_ocorrencia_devida_de_agenda_cron_inclui_o_horario_exato():
