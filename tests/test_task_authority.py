@@ -945,3 +945,21 @@ def test_migrate_refuses_a_leftover_table_with_another_format(authority_setup):
     with pytest.raises(AuthorityMigrationRefused, match="delegated_grants"):
         authority.migrate()
     assert _user_version(authority) == 2
+
+
+def test_audit_run_reference_is_limited_to_siblings(delegation):
+    from kairos_integration.task_contract import TaskReference
+    from kairos_security.service import AuditService
+
+    sibling = delegation.delegate()
+    cousin = delegation.delegate(parent_id=delegation.runtime_task("spare", "outro-pai").id)
+    web_run = AuditService(delegation.authority, delegation.state, anchor=delegation.anchor).submit(
+        principal=PRINCIPAL,
+        idempotency_key=str(uuid4()),
+        project=delegation.project,
+        revision=delegation.revision,
+        grant=delegation.selectors["grant"],
+    )
+    assert delegation.delegate(references=(TaskReference("audit_run", sibling.audit_run_id),))
+    for foreign in (cousin.audit_run_id, web_run):
+        _refused(delegation, "reference_denied", references=(TaskReference("audit_run", foreign),))

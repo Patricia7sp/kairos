@@ -269,9 +269,17 @@ def _check_reference(db, request, reference: TaskReference, kinds) -> None:
             ),
         ).fetchone()
     else:
+        # Só a coleta de uma tarefa irmã: o pai é do runtime e não tem coleta.
         row = db.execute(
-            "SELECT 1 FROM audit_runs WHERE id=? AND principal=? AND project=? AND revision=?",
-            (reference.id, request.principal, request.project, request.revision),
+            "SELECT 1 FROM audit_runs r JOIN runtime_tasks t ON t.audit_run_id=r.id "
+            "WHERE r.id=? AND r.principal=? AND r.project=? AND r.revision=? AND t.parent_id=?",
+            (
+                reference.id,
+                request.principal,
+                request.project,
+                request.revision,
+                request.parent_id,
+            ),
         ).fetchone()
     if row is None:
         raise _denied("reference_denied")
