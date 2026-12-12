@@ -35,8 +35,12 @@ CREATE TABLE audit_runs (
 """
 
 
-def _supervised_table(*, timeout: bool = False):
+def _supervised_table(*, timeout: bool = False, tasks: bool = False):
     timeout_code = ", 'audit_timeout'" if timeout else ""
+    # v18: bloqueio de prazo antes de liberar o snapshot e chave composta para
+    # a FK de `runtime_tasks` conferir operador, projeto e revisão da coleta.
+    timeout_code += ", 'deadline_exceeded'" if tasks else ""
+    task_key = "\n    UNIQUE(id, principal, project, revision)," if tasks else ""
     return f"""
 CREATE TABLE audit_runs (
     id TEXT PRIMARY KEY NOT NULL,
@@ -59,7 +63,7 @@ CREATE TABLE audit_runs (
     collector_device INTEGER,
     collector_inode INTEGER,
     cancel_requested_at REAL,
-    UNIQUE(principal, project, idempotency_key),
+    UNIQUE(principal, project, idempotency_key),{task_key}
     CHECK ((collector_device IS NULL) = (collector_inode IS NULL)),
     CHECK (cancel_requested_at IS NULL OR collector_device IS NOT NULL),
     CHECK ((execution_state = 'running') = (ended_at IS NULL)),
@@ -161,4 +165,14 @@ DROP TABLE audit_runs_v16;
 
 AUDIT_TIMEOUT_SQL = (
     _STAGE_V16_SQL + _supervised_table(timeout=True) + _COPY_V16_SQL + _AUDIT_RUN_TRIGGERS_SQL
+)
+
+# v18 roda antes de `runtime_tasks` ganhar a FK para `audit_runs`. Uma
+# reconstrução futura desta tabela precisa preparar também as tarefas: o DROP
+# com linhas referenciadas falha com as FKs ligadas.
+AUDIT_TASK_SQL = (
+    _STAGE_V16_SQL.replace("audit_runs_v16", "audit_runs_v17")
+    + _supervised_table(timeout=True, tasks=True)
+    + _COPY_V16_SQL.replace("audit_runs_v16", "audit_runs_v17")
+    + _AUDIT_RUN_TRIGGERS_SQL
 )
