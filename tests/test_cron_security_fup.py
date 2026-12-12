@@ -2,6 +2,7 @@
 corrompido isolado, início da espera e mutações sobreviventes."""
 
 import asyncio
+import hashlib
 import json
 import time
 from datetime import timedelta
@@ -9,16 +10,21 @@ from datetime import timedelta
 import pytest
 import test_cron_security_monitor as base
 from test_audit_service import PRINCIPAL
+from test_cron_security_hardening import _result
 from test_cron_security_monitor import NOW, Service, create_job, make_due, tick
 
+from kairos_cron.jobs import JobStore
 from kairos_cron.scheduler import Scheduler
 from kairos_cron.security_monitor import (
     MAX_STALL_SECONDS,
     activate_security_audit_job,
+    activation_record,
     security_status,
     stall_after_seconds,
 )
+from kairos_security import audit_process
 from kairos_security.events import load_security_events
+from kairos_security.policy import AUDIT_POLICY_VERSION
 
 #: Fixture da suíte do monitor (exportação, autoridade e serviço reais).
 audit = base.audit
@@ -129,9 +135,7 @@ def test_estado_corrompido_isola_o_job_e_o_tick_segue(audit, fields):
     for job_id in (broken["id"], healthy["id"]):
         make_due(store, job_id, NOW)
     llm = Service()
-    report = asyncio.run(
-        Scheduler(audit.home, llm, audit_backend=audit.backend).tick(now=NOW)
-    )
+    report = asyncio.run(Scheduler(audit.home, llm, audit_backend=audit.backend).tick(now=NOW))
     assert report["source_errors"] == 1 and llm.envelopes == []
     assert security_status(store.get(healthy["id"]))["summary"]["policy_outcome"] == "pass"
     status = security_status(store.get(broken["id"]))
@@ -158,3 +162,46 @@ def test_espera_com_ocorrencias_puladas_conta_desde_a_primeira(audit):
     assert status["last_outcome"] == "pending" and status["missed_occurrences"] == 1
     assert status["pending_since"] == first.isoformat()
     assert status["delay_seconds"] == 90 * 60
+
+
+# -- 5. mutações sobreviventes ----------------------------------------------
+
+
+def test_retomada_autorizada_exige_o_registro_de_ativacao(audit):
+    store, job = create_job(audit)
+    with pytest.raises(ValueError, match="registro"):
+        store.set_paused(job["id"], False, authorized=True)
+    assert store.get(job["id"])["paused"]
+
+
+def test_registro_de_ativacao_nao_expoe_o_grant_nem_um_digest_simples():
+    grant = "gr_" + "ab12" * 16
+    record = activation_record(grant, NOW)
+    text = json.dumps(record)
+    secret = grant.removeprefix("gr_")
+    for piece in (grant, secret, secret[:16], secret[-16:]):
+        assert piece not in text
+    for plain in (grant, secret):
+        assert record["grant_digest"] != hashlib.sha256(plain.encode()).hexdigest()
+    other = activation_record("gr_" + "cd34" * 16, NOW)
+    assert other["grant_digest"] != record["grant_digest"]
+
+
+def test_modo_legado_recusa_versao_futura():
+    future = _result([])
+    future["policy_version"] = AUDIT_POLICY_VERSION + 1
+    with pytest.raises(audit_process.AuditProcessFailed):
+        audit_process.validate_audit_result(future, legacy=True)
+
+
+def test_pausar_job_ja_pausado_nao_repete_o_evento(audit):
+    store, job = activated(audit)
+    store.set_paused(job["id"], True)
+    store.set_paused(job["id"], True)
+    assert codes(audit, "audit.monitor_changed") == ["activated", "paused"]
+
+
+def test_jobstore_le_documento_com_um_estado_corrompido(audit):
+    store, job = activated(audit)
+    corrupt(store, job["id"], pending_since="lixo")
+    assert JobStore(audit.home).get(job["id"])["id"] == job["id"]
