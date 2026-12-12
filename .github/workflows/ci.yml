@@ -378,7 +378,7 @@ jobs:
   # nesta repo antes de esperar o deploy — ver docs/ci-cd-komodo.md.
   deploy:
     name: Deploy no Komodo
-    needs: [tests, lint, shell, dockerfile, image, docker-sessions, frontend, evals, lockfile]
+    needs: [tests, lint, shell, dockerfile, image, docker-sessions, frontend, qa, evals, lockfile]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: self-hosted
     timeout-minutes: 25
