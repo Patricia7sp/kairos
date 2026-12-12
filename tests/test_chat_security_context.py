@@ -117,6 +117,9 @@ def test_chat_sessions_do_not_share_denials_and_busy_journal_keeps_workspace_gua
     db, tmp_path, monkeypatch, caplog
 ):
     from kairos_observability import security_journal
+    from kairos_security import events as security_events
+
+    monkeypatch.setattr(security_events, "GLOBAL_DENIALS_PER_MINUTE", 1)
 
     home = tmp_path / "home"
     workspace = tmp_path / "workspace"
@@ -124,14 +127,14 @@ def test_chat_sessions_do_not_share_denials_and_busy_journal_keeps_workspace_gua
     monkeypatch.setenv("KAIROS_HOME", str(home))
     monkeypatch.setenv("KAIROS_ALLOW_TOOLS_IN_TESTS", "1")
     call = CanonicalToolCall(id="read", name="read_file", arguments='{"path":"../privado.txt"}')
-    gateway = RoundGateway([mutator_round(call), answer_round()] * 3)
+    gateway = RoundGateway([mutator_round(call), answer_round()] * 5)
     service = make_service(db, gateway, event_home=home)
 
     def busy(*args):
         raise TimeoutError("detalhe-privado")
 
     async def run():
-        for session in ("chat-a", "chat-b", "chat-c"):
+        for session in ("chat-a", "chat-a", "chat-b", "chat-c", "chat-d"):
             if session == "chat-c":
                 monkeypatch.setattr(security_journal, "reference_digest", busy)
             events = await collect(
@@ -149,10 +152,15 @@ def test_chat_sessions_do_not_share_denials_and_busy_journal_keeps_workspace_gua
             assert result.is_error
 
     asyncio.run(run())
-    records = _journal(home)
+    security_events.flush_suppressed(home)
+    journal = _journal(home)
+    records = [item for item in journal if item["code"] == "workspace.denied"]
+    assert len(records) == 3
+    summaries = [item for item in journal if item["code"] == "security_journal.suppressed"]
+    assert sum(item["count"] for item in summaries) == 2
+    assert all(item["target_ref"] == "code:workspace.denied" for item in summaries)
     assert len({item["project_id"] for item in records}) == 3
     assert len({item["session_id"] for item in records}) == 3
-    assert all(item["code"] == "workspace.denied" for item in records)
     assert records[-1]["session_id"].startswith("chat-temporary-")
     assert "chat_security_reference_unavailable" in caplog.text
     assert "detalhe-privado" not in caplog.text

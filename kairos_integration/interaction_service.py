@@ -559,18 +559,21 @@ class InteractionService:
 
         try:
             session = reference_digest(home, {"chat_session": conversation_id})
+            denial_scope = "chat-" + session
         except (OSError, ValueError) as exc:
             # A indisponibilidade do diário não muda a decisão de acesso.
             logger.warning(
                 "chat_security_reference_unavailable", extra={"error_type": type(exc).__name__}
             )
             session = "temporary-" + uuid.uuid4().hex
+            denial_scope = "chat-temporary"
         return security_context(
             SecurityContext(
                 home=home,
                 session_id="chat-" + session,
                 task_id="turn-" + uuid.uuid4().hex,
                 project_id="chat-unassigned-" + session,
+                denial_scope=denial_scope,
                 policy_revision="unknown",
                 config_revision=config_revision(home),
             )

@@ -95,7 +95,11 @@ selecionado. O diário identifica a sessão por um digest com chave local
 (`chat-…`) e cada turno por um novo `turn-…`. Sem projeto autenticado, o
 agrupamento `chat-unassigned-…` separa as conversas e não confere autoridade.
 Se a chave estiver indisponível, um aviso sanitizado indica que a referência
-temporária vale só naquele turno. A política fica como `unknown` e a revisão
+temporária vale só naquele turno. Por processo, a cota de 60 recusas por
+minuto vale por conversa, tipo e motivo, inclusive entre turnos e ferramentas.
+Referências temporárias compartilham uma cota para que a falha da chave
+não reinicie o limite. O excedente alimenta os resumos de supressão.
+A política fica como `unknown` e a revisão
 de configuração reflete o arquivo observado na abertura do turno.
 A recusa no registro de ferramentas preserva o identificador da chamada
 apenas nos formatos de chamada com prefixo `call_`, `call-`, `toolu_` ou `fc_`
