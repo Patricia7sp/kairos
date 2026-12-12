@@ -359,7 +359,13 @@ export function renderRuntimeSetup(root, status, account, loginResult = null, bi
   card.append(node("p", "", ready ? "Escolha um projeto autorizado e um perfil de sandbox." :
     status?.state === "disabled"
       ? "O Agent Runtime está desabilitado. Peça ao administrador para ativar agent_runtime.enabled no config.yaml e configurar os projetos autorizados."
-      : "O Agent Runtime está indisponível."));
+      : "O Agent Runtime está indisponível. Verifique se o serviço está em execução e tente novamente."));
+  if (!ready && status?.state !== "disabled") {
+    const retry = node("button", "k-btn", "Tentar novamente");
+    retry.type = "button";
+    retry.dataset.runtimeRetry = "";
+    card.append(retry);
+  }
   const form = node("form", "k-runtime-setup__form");
   form.hidden = !ready;
   form.dataset.runtimeCreateForm = "";
@@ -526,8 +532,6 @@ export async function runtimeView(root, _route, { signal } = {}) {
   let client = null;
   let loginResult = null;
   let poll = null;
-  let status;
-  let account;
   const requested = hashSessionId();
   const linkedProject = new URLSearchParams(globalThis.location.hash.split("?")[1] || "").get("project");
   const statusLoad = settled(api.runtimeStatus());
@@ -543,19 +547,28 @@ export async function runtimeView(root, _route, { signal } = {}) {
   signal?.addEventListener("abort", dispose, { once: true });
 
   const statusResult = await statusLoad;
-  status = statusResult.value || {
-    enabled: true, state: "unavailable", authorized_projects: [], sandbox_profiles: [],
-  };
   if (disposed) return dispose;
-  const runtimeReady = isRuntimeReady(status);
   if (!requested) {
-    const [accountResult, revisionResult] = await Promise.all([
-      runtimeReady ? settled(api.runtimeAccount()) : null,
-      runtimeReady && linkedProject ? settled(api.assistantRevisions(linkedProject, { signal })) : null,
-    ]);
-    account = accountResult?.value || null;
-    const binding = linkedProject ? { id: linkedProject, revisions: revisionResult?.value?.revisions || [] } : null;
-    if (disposed) return dispose;
+    let status, account, binding;
+    const loadSetup = async result => {
+      if (disposed) return;
+      status = result.value || { state: "unavailable" };
+      const ready = isRuntimeReady(status);
+      const [accountResult, revisionResult] = await Promise.all([
+        ready ? settled(api.runtimeAccount()) : null,
+        ready && linkedProject ? settled(api.assistantRevisions(linkedProject, { signal })) : null,
+      ]);
+      if (disposed) return;
+      account = accountResult?.value || null;
+      binding = linkedProject ? { id: linkedProject, revisions: revisionResult?.value?.revisions || [] } : null;
+      renderSetup();
+      const setupError = result.error || accountResult?.error;
+      if (setupError) {
+        const alert = node("div", "k-error", errorValue(setupError).message);
+        alert.setAttribute("role", "alert");
+        mount.append(alert);
+      }
+    };
     const renderSetup = () => {
       renderRuntimeSetup(mount, status, account, loginResult, binding);
       bindSetup();
@@ -582,7 +595,16 @@ export async function runtimeView(root, _route, { signal } = {}) {
       }
     };
     const bindSetup = () => {
-      if (!runtimeReady) return;
+      if (!isRuntimeReady(status)) {
+        mount.querySelector("[data-runtime-retry]")?.addEventListener("click", async event => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          button.textContent = "Verificando…";
+          const result = await settled(api.runtimeStatus());
+          await loadSetup(result);
+        });
+        return;
+      }
       mount.querySelector("[data-runtime-create-form]")?.addEventListener("submit", async (event) => {
         event.preventDefault();
         const form = event.currentTarget;
@@ -642,13 +664,7 @@ export async function runtimeView(root, _route, { signal } = {}) {
         }
       });
     };
-    renderSetup();
-    const setupError = statusResult.error || accountResult?.error;
-    if (setupError) {
-      const alert = node("div", "k-error", errorValue(setupError).message);
-      alert.setAttribute("role", "alert");
-      mount.append(alert);
-    }
+    await loadSetup(statusResult);
     return dispose;
   }
 
@@ -664,6 +680,7 @@ export async function runtimeView(root, _route, { signal } = {}) {
   }
   session = { ...session, session_id: session.id, state: session.runtime_state };
   let state = initialRuntimeState(session.session_id, session.capabilities);
+  const runtimeReady = isRuntimeReady(statusResult.value);
   if (!messagesResult.error) {
     state = mergeMessages(state, persistedItems(messagesResult.value));
   }
