@@ -63,6 +63,19 @@ def _frozen(value):
     return value
 
 
+class _DeliveryBlocked(DelegationDenied):
+    def __init__(self, code: str, row):
+        super().__init__(code)
+        self.request = _Owner(row["principal_id"], row["project_id"])
+
+
+class _Owner:
+    __slots__ = ("principal", "project")
+
+    def __init__(self, principal, project):
+        self.principal, self.project = principal, project
+
+
 class DelegationBlocked(DelegationDenied):
     """A tarefa foi admitida, mas o efeito foi bloqueado antes de liberar o snapshot."""
 
@@ -101,7 +114,9 @@ class TaskService:
         *,
         anchor: Path,
         audit: AuditService | None = None,
+        events_home: Path | None = None,
     ):
+        self._events_home = events_home
         self._authority = authority
         self._audit = (
             audit if audit is not None else AuditService(authority, db_path, anchor=anchor)
@@ -110,6 +125,47 @@ class TaskService:
 
     def delegate_audit(self, request: AuditTaskRequest, *, ancestor_grant: str) -> AuditTask:
         """Admite o filho e despacha a coleta uma vez. A repetição só devolve a referência."""
+        try:
+            return self._delegate(request, ancestor_grant)
+        except DelegationBlocked as exc:
+            self._emit("task.delegation_blocked", exc.code, request, exc.task.id)
+            raise
+        except DelegationDenied as exc:
+            if isinstance(request, AuditTaskRequest):
+                self._emit("task.delegation_denied", exc.code, request, request.parent_id)
+            raise
+
+    def _emit(self, code: str, reason: str, request, task_id: str) -> None:
+        """Evento E1.6 correlacionado à sessão do pai. Nunca levanta nem bloqueia a recusa."""
+        from kairos_security.events import (
+            SecurityContext,
+            config_revision,
+            default_home,
+            emit_security_event,
+        )
+
+        try:
+            correlation = self._tasks.correlation(task_id, request.principal, request.project)
+            if correlation is None:
+                return
+            session_id, task, parent = correlation
+            home = self._events_home or default_home()
+            context = SecurityContext(
+                home=home,
+                session_id=session_id,
+                project_id=request.project,
+                task_id=task,
+                parent_task_id=parent,
+                policy_revision="unknown",
+                config_revision=config_revision(home),
+            )
+        except Exception:  # noqa: BLE001 - a recusa vale mesmo sem evidência
+            return
+        emit_security_event(
+            code, result="denied", reason=reason, target_ref=f"tasks:{code[5:]}", context=context
+        )
+
+    def _delegate(self, request: AuditTaskRequest, ancestor_grant: str) -> AuditTask:
         _validate(request)
         try:
             with _storage_errors(), ExitStack() as collection:
@@ -148,6 +204,13 @@ class TaskService:
 
     def deliver_result(self, task_id: str, *, principal: str) -> ChildResult:
         """Entrega ao pai a saída do filho como dado, depois de revalidar autoridade e contrato."""
+        try:
+            return self._deliver(task_id, principal)
+        except _DeliveryBlocked as exc:
+            self._emit("task.delegation_blocked", exc.code, exc.request, task_id)
+            raise
+
+    def _deliver(self, task_id: str, principal: str) -> ChildResult:
         with _storage_errors():
             row = self._tasks.audit_task(task_id, principal)
             task = _Bound(row)
@@ -157,9 +220,9 @@ class TaskService:
                 ) as ancestor:
                     current = (ancestor.generation, scope_digest(ancestor.scope))
             except AuthorityDenied:
-                raise DelegationDenied(self._denial_code(task, expired=False)) from None
+                raise _DeliveryBlocked(self._denial_code(task, expired=False), row) from None
             if current != (row["authority_generation"], row["snapshot_digest"]):
-                raise DelegationDenied("generation_changed")
+                raise _DeliveryBlocked("generation_changed", row)
             if row["result_json"] is None:
                 raise DelegationDenied("result_unavailable")
             try:
@@ -167,7 +230,7 @@ class TaskService:
                     row["execution_state"], row["policy_outcome"], json.loads(row["result_json"])
                 )
             except (AuditProcessFailed, ValueError):
-                raise DelegationDenied("output_invalid") from None
+                raise _DeliveryBlocked("output_invalid", row) from None
         return ChildResult(
             task_id,
             row["audit_run_id"],

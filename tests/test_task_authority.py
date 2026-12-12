@@ -479,3 +479,83 @@ def test_collector_process_does_not_inherit_credentials(delegation, monkeypatch)
     assert all("segredo" not in value and "sk-proj" not in value for value in env.values())
     result = service.deliver_result(child.id, principal=PRINCIPAL)
     assert result.execution_state in {"completed", "partial"}
+
+
+# -- eventos E1.6 ------------------------------------------------------------
+
+
+def _with_events(delegation, tmp_path):
+    from test_audit_service import inline_audit_service
+
+    from kairos_integration.task_service import TaskService
+
+    home = tmp_path / "security-home"
+    delegation.service = TaskService(
+        delegation.authority,
+        delegation.state,
+        anchor=delegation.anchor,
+        audit=inline_audit_service(
+            delegation.authority, delegation.state, anchor=delegation.anchor
+        ),
+        events_home=home,
+    )
+    return home
+
+
+def _events(home, code):
+    from kairos_security.events import read_security_events
+
+    return [event for event in read_security_events(home)["events"] if event["code"] == code]
+
+
+def test_delegation_refusals_emit_correlated_sanitized_events(delegation, tmp_path):
+    home = _with_events(delegation, tmp_path)
+    secret_objective = "segredo-do-objetivo-" + "Z" * 12
+    _refused(
+        delegation,
+        "tool_denied",
+        tools=("snapshot_capture", "static_detectors", "terminal"),
+        objective=secret_objective,
+    )
+    child = delegation.delegate()
+    _refused(delegation, "recursive_delegation", parent_id=child.id)
+    delegation.authority.revoke(delegation.ancestor)
+    _refused(delegation, "grant_unavailable")
+
+    events = _events(home, "task.delegation_denied")
+    assert sorted(event["reason"] for event in events) == [
+        "grant_unavailable",
+        "recursive_delegation",
+        "tool_denied",
+    ]
+    for event in events:
+        assert event["result"] == "denied" and event["policy_decision"] == "deny"
+        assert (event["session_id"], event["project_id"]) == ("parent", delegation.project)
+        assert event["task_id"] in {delegation.parent.id, child.id}
+    recursive = next(e for e in events if e["reason"] == "recursive_delegation")
+    assert (recursive["task_id"], recursive["parent_task_id"]) == (child.id, delegation.parent.id)
+    journal = "".join(path.read_text() for path in home.rglob("*") if path.is_file())
+    for secret in (secret_objective, delegation.ancestor, delegation.selectors["grant"]):
+        assert secret not in journal
+
+
+def test_blocked_dispatch_and_invalid_output_emit_events(delegation, tmp_path, monkeypatch):
+    home = _with_events(delegation, tmp_path)
+    child = delegation.delegate()
+    _tamper_result(delegation, child.audit_run_id, lambda data: data | {"instructions": "x"})
+    with pytest.raises(Exception, match="output_invalid"):
+        delegation.service.deliver_result(child.id, principal=PRINCIPAL)
+    issue = delegation.authority.issue_delegated
+
+    def revoked_on_issue(**kwargs):
+        delegation.authority.revoke(delegation.ancestor)
+        return issue(**kwargs)
+
+    monkeypatch.setattr(delegation.authority, "issue_delegated", revoked_on_issue)
+    with pytest.raises(Exception, match="grant_unavailable") as blocked:
+        delegation.delegate()
+    events = _events(home, "task.delegation_blocked")
+    assert sorted((event["reason"], event["task_id"]) for event in events) == sorted(
+        [("output_invalid", child.id), ("grant_unavailable", blocked.value.task.id)]
+    )
+    assert {event["parent_task_id"] for event in events} == {delegation.parent.id}

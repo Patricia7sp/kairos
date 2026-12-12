@@ -109,15 +109,18 @@ class TaskRepository:
                 _check_reference(db, scope, reference, REFERENCE_KINDS)
         return context["objective"], references
 
-    def parent_session(self, parent_id: str, principal: str, project: str) -> str | None:
-        """Sessão do pai, para correlacionar o evento de recusa ao projeto certo."""
+    def correlation(self, task_id: str, principal: str, project: str):
+        """(sessão, tarefa, pai) gravados para o evento; ``None`` se não for do operador."""
         with self._state.connection() as db:
             row = db.execute(
-                "SELECT session_id FROM runtime_tasks WHERE id=? AND principal_id=? "
-                "AND project_id=? AND kind='runtime'",
-                (parent_id, principal, project),
+                "SELECT t.id,t.parent_id,COALESCE(t.session_id,p.session_id) AS session_id "
+                "FROM runtime_tasks t LEFT JOIN runtime_tasks p ON p.id=t.parent_id "
+                "WHERE t.id=? AND t.principal_id=? AND t.project_id=?",
+                (task_id, principal, project),
             ).fetchone()
-        return None if row is None else row["session_id"]
+        if row is None or row["session_id"] is None:
+            return None
+        return row["session_id"], row["id"], row["parent_id"]
 
     def admit_audit_child(
         self,
