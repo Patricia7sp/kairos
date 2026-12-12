@@ -3097,3 +3097,51 @@ código nesses sistemas de arquivos, que não são suportados para o home.
 Cada cadeia solta o que reteve uma única vez (`PathLink.close`, idempotente sob a
 trava do conjunto retido); uma liberação repetida não toca a retenção de outras
 cadeias.
+
+## D-FS.FD2 — a prova de árvore carrega o handle com a geração do inode
+
+A prova de uma árvore (`TreeEntry`) identificava cada entrada por `(dispositivo,
+inode)`. Apagar e recriar a árvore no mesmo lugar, como faz uma restauração de
+backup extraída sobre o home, reusa os números de inode em ext4, e uma
+restauração preparada voltava a casar com a prova (o teste de adoção/backup
+falhava 3/42). `TreeEntry.handle` guarda, em hex, o handle de
+`name_to_handle_at` quando a geração é confiável (a mesma regra do D-FS.FD1).
+
+- Handles divergentes provam inodes distintos. A falta de handle — prova gravada
+  antes deste campo, ou sistema de arquivos sem geração confiável — recai em
+  `(dispositivo, inode)`, como antes: provas antigas continuam válidas depois da
+  atualização, sem migração. A igualdade de `TreeEntry` usa essa regra e o hash
+  usa só os campos de base.
+- O JSON das provas ganha a chave `handle`. Clientes v8/v10 já recusam o ledger
+  v11 pela versão, antes de ler as provas.
+- `same_inode` (fd aberto contra entrada) e `_same_root` (raiz contra raiz) são
+  os comparadores; captura, `retired_owned`, fallback de identificação,
+  inventário de backup e observação de publicação passaram a usá-los.
+
+Inventário de `(st_dev, st_ino)` como identidade fora da prova:
+
+- **Comparação com descritor aberto no mesmo instante** (o fd prende o inode,
+  sem risco de reuso): `kairos_filesystem/descriptors.py`, `tree.py`,
+  `mutation_io.py`, `publication_session.py`, `removal_state.py`,
+  `kairos_cli/backup.py`, `kairos_state/audit_guard.py`,
+  `kairos_tools/protected_chat_create.py`, `kairos_skills/org_policy.py`,
+  `kairos_runtime/experimental/snapshot.py`,
+  `kairos_runtime/docker_backend/worker_admin.py` (socket contra `lstat` do mesmo
+  caminho).
+- **Carimbos com `st_ctime_ns`** (o ctime de um inode recriado é o da criação, e
+  não pode ser ajustado por quem recria): `kairos_state/repositories/skill_record_memo.py`,
+  `kairos_mcp/admin.py`. Risco baixo: só uma recriação dentro do mesmo tique do
+  relógio grosso do kernel repetiria o carimbo.
+- **Bloqueio por identidade** (`kairos_filesystem/protected_workspaces.py`): um
+  reuso bloqueia a entrada errada, nunca libera; falha fechada.
+- **Identidade persistida em colunas próprias, comparada ao longo do tempo** —
+  mesmo risco, pendente (FD-3), porque exige migração do esquema do ledger:
+  instalação e adoção (`SkillAdoptionDraft.device/inode`, evidência de instalação
+  em `kairos_state/repositories/skill_mutations.py` e `skill_adoptions.py`,
+  `kairos_skills/adoptions.py`, `adoption_recovery.py`, `removal_origin.py:205`,
+  `publication_contract.py:160`); identidade de projeto do runtime
+  (`kairos_runtime/policy.py`, `kairos_state/repositories/runtime.py`,
+  `kairos_runtime/docker_backend/registry.py`); identidade de exportação
+  autorizada (`kairos_tools/authorization.py`, que inclui boot e namespace de
+  montagem e por isso só reusa dentro do mesmo boot); vínculo do coletor de
+  auditoria (`kairos_tools/audit_store.py`).
