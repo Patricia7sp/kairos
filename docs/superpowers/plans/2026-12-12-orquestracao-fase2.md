@@ -70,7 +70,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | QA-1 | Harness Playwright e baseline de UI | Astra | PR #151 em rascunho (`4c7193f`); Fable aprovou e as ressalvas foram corrigidas; CI verde; aguarda merge | — | vitest 227/227, tsc e resumo do harness verificados pelo orquestrador |
 | UI-1 | Correções de UI fora dos arquivos do Codex | Astra | PR #151 (junto com QA-1) | QA-1 | 39 telas sem overflow nem violação axe séria ou crítica |
 | UI-2/UI-3 | Menu móvel e tela Runtime | Astra | **na `main`** (#164, `e83ec52`) | — | Playwright verde nas 42 combinações |
-| QA-CI | Playwright no CI como gate de deploy | Astra | **PR #165**, agora sobre a `main` (`7f3a455`); Fable aprovou, ressalvas tratadas (`forbidOnly`, artefatos em timeout, pulo no `--fast`, `AGENTS.md`); job `qa` passou no runner em 1min57s; aguarda o CI novo | — | job `qa` verde no Actions |
+| QA-CI | Playwright no CI como gate de deploy | Astra | **PR #165** sobre a `main`; job `qa` verde no runner (1min20s). O gate do Sonar reprovou por 4 alertas na instalação do job; 3 foram corrigidos de fato em `0b00398` (`uv sync --frozen`, `npm ci --ignore-scripts`, binário local no lugar do `npx`). O 4º (`S8541`, build do próprio projeto editável) não tem correção viável sem quebrar o harness; é da mesma classe dos 12 já abertos no `ci.yml` da `main` e fica para avaliação manual da operadora. Aguarda o CI novo | — | job `qa` verde no Actions |
 | SONAR-JS | Enviar a cobertura do vitest (`kairos_web/ui/js`) ao Sonar; hoje todo PR de SPA reprova `new_coverage` (#148: 66,3%, #151: 0%) | Astra (`openai/gpt-6.3-astra`) | PR #158 em rascunho (`3ff45e3`); conferir o artefato e o gate no CI | — | lcov local com 80,46% das linhas em 25 arquivos; 8 arquivos abaixo de 80% |
 | UI-COV | Testes de comportamento para as views com pouca cobertura | Astra | PR #160 (empilhado sobre o #158); Fable aprovou, ressalvas tratadas (18/18 mutações direcionadas mortas); bug de escape em `em-breve.js` corrigido | #158 | 271 testes; linhas da SPA 92,79% |
 | V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | PR #154 em rascunho (`79af032`); duas rodadas do Fable, ressalvas tratadas; baseline inconclusivo (4 aprovados, 8 indisponíveis) | — | proveniência e candidato defeituoso verificados pelo orquestrador |
@@ -116,7 +116,7 @@ alertas de taint do PR #145 em `worker_admin.py`/`worker_stream.py`. Triagem
 revisão (Fable). Marcar os falsos positivos como seguros exige a UI do Sonar
 (operadora).
 
-Próximos: #165 (aguarda CI) → `fix/e2-fup-sec3` (Opus corrige a média) → `fix/fd1-publicacao-descritores` (Opus).
+Próximos: #165 (aguarda CI e gate) → `fix/e2-fup-sec3` (Fable revisando a cerca do broker) → `fix/fd1-publicacao-descritores` (Opus).
 
 ## Bloqueios que dependem da usuária
 
