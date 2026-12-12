@@ -1,6 +1,7 @@
 const { defineConfig } = require('@playwright/test');
 
 module.exports = defineConfig({
+  forbidOnly: !!process.env.CI,
   // Cada largura mantém Chromium, Web e host do runtime durante a coleta do axe.
   workers: 1,
   timeout: 300000,

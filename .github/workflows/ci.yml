@@ -199,6 +199,46 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+  qa:
+    name: UI ponta a ponta (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+      # O harness executa o módulo da CLI no checkout. Instale apenas wheels do lock.
+      - run: uv sync --python "$PYTHON_VERSION" --extra dev --frozen --no-build --no-install-project
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+      # O @playwright/test não precisa de scripts de instalação: o navegador
+      # vem do passo seguinte, pelo binário já fixado no lock.
+      - run: npm ci --prefix qa --ignore-scripts
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('qa/package-lock.json') }}
+      # O cache guarda o navegador, não as bibliotecas do runner.
+      - run: qa/node_modules/.bin/playwright install --with-deps chromium
+      - name: Exercitar a SPA contra a Web e o broker locais
+        id: playwright
+        timeout-minutes: 15
+        env:
+          CI: "true"
+        run: npm test --prefix qa
+      - name: Publicar traces, capturas e diagnósticos
+        if: ${{ always() && (steps.playwright.outcome == 'failure' || steps.playwright.outcome == 'cancelled') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-playwright-${{ github.run_attempt }}
+          path: qa/test-results/
+          retention-days: 7
+          if-no-files-found: warn
+
   evals:
     name: Recall de compactação (gate)
     runs-on: ubuntu-latest
@@ -344,7 +384,7 @@ jobs:
   # nesta repo antes de esperar o deploy — ver docs/ci-cd-komodo.md.
   deploy:
     name: Deploy no Komodo
-    needs: [tests, lint, shell, dockerfile, image, docker-sessions, frontend, evals, lockfile]
+    needs: [tests, lint, shell, dockerfile, image, docker-sessions, frontend, qa, evals, lockfile]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: self-hosted
     timeout-minutes: 25

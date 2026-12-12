@@ -9,7 +9,7 @@
 #
 # Uso:
 #   scripts/ci.sh          # tudo que estiver disponível
-#   scripts/ci.sh --fast   # pula o que exige Docker
+#   scripts/ci.sh --fast   # pula Playwright e o que exige Docker
 #   scripts/ci.sh --sonar-pr N  # solicita análise local do PR
 #   scripts/ci.sh --sonar-main  # solicita análise local da main
 set -uo pipefail
@@ -128,6 +128,16 @@ for front in ui-tui web apps/desktop; do
     run "$front: vitest" npm test --prefix "$front" --silent
   fi
 done
+
+if [ "$FAST" -eq 1 ]; then
+  skip "UI ponta a ponta (Playwright)" "--fast"
+elif ! command -v npm >/dev/null 2>&1; then
+  skip "UI ponta a ponta (Playwright)" "npm não instalado"
+elif [ ! -d qa/node_modules ]; then
+  skip "UI ponta a ponta (Playwright)" "rode: npm ci --prefix qa --ignore-scripts"
+else
+  run "UI ponta a ponta (Playwright)" npm test --prefix qa
+fi
 
 # O destino é pedido nesta invocação; token herdado não solicita exportação.
 if [ -z "$SONAR_MODE" ]; then

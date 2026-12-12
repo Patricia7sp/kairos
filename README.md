@@ -169,22 +169,39 @@ Core) e a documentação do smoke como action/procedure do Komodo estão em
 
 ## CI
 
-`.github/workflows/ci.yml` roda oito jobs em paralelo: testes, ruff, shellcheck,
-hadolint, imagem+integração, frontends, gate de recall e `uv lock --check`. Na
-`main`, um nono job `deploy` dispara o DeployStack no Komodo atrás deles (ver
-`docs/ci-cd-komodo.md`). Actions fixadas por **SHA**, não por tag — tag é
-mutável. Fixar por SHA cobra o seu preço: um SHA que não existe derruba o job já
-no *Set up job*, com uma mensagem que não menciona o pin.
+`.github/workflows/ci.yml` verifica testes, lint, imagens e sessões Docker,
+frontends, UI ponta a ponta, recall e `uv.lock`. Na `main`, o job `deploy`
+aguarda as verificações obrigatórias antes de disparar o DeployStack no Komodo
+(ver `docs/ci-cd-komodo.md`). As actions são fixadas por **SHA**.
 
-`scripts/ci.sh` roda **exatamente os mesmos passos** localmente, o que troca um
-ciclo de minutos por um de segundos:
+`scripts/ci.sh` executa as verificações disponíveis localmente:
 
 ```bash
 scripts/ci.sh          # tudo
-scripts/ci.sh --fast   # pula o que exige Docker
+scripts/ci.sh --fast   # pula Playwright e o que exige Docker
 ```
 
 Cada passo é pulado com aviso, não silenciosamente, quando a ferramenta falta.
+
+### UI ponta a ponta (Playwright)
+
+O job `qa` usa Chromium, a Web real e um broker local em diretório descartável.
+O harness chama a CLI diretamente do checkout. Para reproduzir o job com
+Node 22 e Python 3.11, use uma worktree limpa. A sincronização abaixo
+remove a instalação editável da venv. Para voltar ao ambiente de
+desenvolvimento, execute `uv sync --python 3.11 --extra dev`.
+
+```bash
+uv sync --python 3.11 --extra dev --frozen --no-build --no-install-project
+npm ci --prefix qa --ignore-scripts
+qa/node_modules/.bin/playwright install --with-deps chromium
+CI=true npm test --prefix qa
+npm run resumo --prefix qa
+```
+
+Em caso de falha, baixe `qa-playwright-<tentativa>` na seção **Artifacts** da
+execução do GitHub Actions. Para interpretar as capturas, os JSON e os traces,
+veja [D-CI.8](docs/decisoes.md#d-ci8--ui-ponta-a-ponta-com-playwright).
 
 ## Frontends (TypeScript)
 

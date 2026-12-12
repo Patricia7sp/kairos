@@ -672,7 +672,7 @@ de `DOMAIN` seria mentir sobre onde ele é imposto.
 
 ## CI
 
-### D-CI.1 — Um workflow, seis jobs — não 28 arquivos
+### D-CI.1 — Um workflow com jobs por ferramenta
 
 O legado tem 28 workflows porque tem 28 superfícies. Aqui a divisão é por
 **ferramenta**, e um job existe quando falha por um motivo distinto dos
@@ -734,6 +734,49 @@ indexadas por UID, gerando arquivos esparsos de centenas de MB. Corrigido, não
 silenciado — e o teste que fixava a string exata do `useradd` quebrou junto,
 o que o expôs como específico demais: agora afirma a **propriedade**, não a
 ordem das flags.
+
+### D-CI.8 — UI ponta a ponta com Playwright
+
+O job `qa` exercita o que Vitest e TypeScript não verificam sozinhos: a SPA
+servida pelo Kairos, o login por cookie, a navegação por teclado e o layout no
+Chromium em 390, 900 e 1400 px. O harness sobe Web e broker em loopback e
+socket Unix, com `KAIROS_HOME` temporário, autoridade de projetos vazia e
+`agent_runtime` desabilitado. Não usa segredos do CI, provedores ou produção.
+
+**Obrigatório para merge e deploy.** Três execuções locais consecutivas, com
+um worker e sem retries, passaram nas 42 combinações de rota e largura por
+rodada (de 4min04s a 5min30s). Como uma regressão nessa integração pode passar
+pelos testes isolados, `qa` entra em `deploy.needs`. O job tem limite de 20
+minutos, com até 15 para os testes e margem para instalação e diagnóstico.
+No [runner do PR #165](https://github.com/Patricia7sp/kairos/actions/runs/48992811003/job/150691026638),
+o job passou em 1min57s, dos quais 1min16s foram de testes.
+
+Reprovam o job as falhas de interação ou montagem, erros de console e de rede,
+HTTP a partir de 400, overflow horizontal do documento e violações `serious`
+ou `critical` do axe. Candidatos a corte e sobreposição são pistas de revisão:
+uma tabela pode rolar dentro do próprio contêiner. O resumo lista os achados;
+o resultado dos testes é o do Playwright. Com `CI=true`, o Playwright também
+reprova `test.only` para impedir que a seleção de um caso reduza o gate.
+
+Para reproduzir, siga [UI ponta a ponta](../README.md#ui-ponta-a-ponta-playwright).
+`scripts/ci.sh` inclui `npm test --prefix qa` no modo completo; pula com aviso
+em `--fast` ou se faltarem npm ou `qa/node_modules`. No CI, a instalação do Chromium sempre
+verifica as dependências do sistema, inclusive com o navegador em cache.
+
+Se o passo de testes falhar ou for cancelado, inclusive por timeout, o upload
+preserva os arquivos disponíveis em `qa/test-results/` por sete dias no artefato
+`qa-playwright-<tentativa>`. Baixe e extraia o arquivo na seção **Artifacts** da
+execução. Cada largura tem capturas PNG e diagnósticos JSON por rota. Abra o
+trace do teste com `npx --prefix qa playwright show-trace caminho/trace.zip`.
+O trace pode conter o token descartável daquela execução.
+
+O job `qa` instala as dependências do `uv.lock` com
+`--frozen --no-build --no-install-project`. Se faltar uma wheel compatível, a
+instalação falha. O harness executa `.venv/bin/python -m kairos_cli.main` na
+raiz do checkout para gerar o token e iniciar o broker. A construção do pacote
+e o executável instalado continuam cobertos pelos testes de imagem e da CLI.
+O job instala as dependências do Playwright com `npm ci --ignore-scripts`
+e usa o binário local de `qa/node_modules/.bin`.
 
 ### D-CI.SONAR — Análise SonarQube Cloud, advisory e subordinada ao Ruff
 

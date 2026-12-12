@@ -128,7 +128,7 @@ docker build -f docker/external-sandbox/Dockerfile -t kairos:external-sandbox . 
 
 `.github/workflows/ci.yml` — um workflow com jobs por ferramenta: testes,
 lint, shell, dockerfile, imagem+integração, sessões Docker isoladas, frontends,
-gate de recall, `uv lock --check` e SonarQube Cloud consultivo. Actions
+UI ponta a ponta (`qa`), gate de recall, `uv lock --check` e SonarQube Cloud consultivo. Actions
 fixadas por **SHA**, nunca por tag. O Sonar roda em PRs e na `main`, consome
 a cobertura do job de testes e fica fora de `deploy.needs` nesta fase.
 Sem `SONAR_TOKEN`, o scan é pulado explicitamente. Ao relatar aprovação do
@@ -138,8 +138,15 @@ Na `main`, o job `deploy` — atrás das verificações obrigatórias — chama 
 (`scripts/komodo-deploy.sh`); o smoke pós-deploy (`scripts/smoke-deploy.sh`)
 roda no host, como action/procedure do Komodo. Detalhes: `docs/ci-cd-komodo.md`.
 
-`scripts/ci.sh` roda exatamente os mesmos passos localmente; `--fast` pula o que
-exige Docker. Prefira ele a reproduzir o CI na mão.
+`scripts/ci.sh` executa as verificações locais; `--fast` pula Playwright e o que
+exige Docker. O job `qa` é obrigatório para deploy. Para reproduzi-lo após o
+bootstrap Python, com Node 22:
+
+```bash
+npm ci --prefix qa --ignore-scripts
+npx --prefix qa playwright install --with-deps chromium
+CI=true npm test --prefix qa
+```
 
 ## Entrega
 
