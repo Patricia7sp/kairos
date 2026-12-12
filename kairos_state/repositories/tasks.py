@@ -103,7 +103,7 @@ class TaskRepository:
 
         context = json.loads(row["context_json"])
         references = tuple(TaskReference(kind, ident) for kind, ident in context["references"])
-        scope = _Scope(row["principal_id"], row["project_id"], row["revision"])
+        scope = _Scope(row["principal_id"], row["project_id"], row["revision"], row["parent_id"])
         with self._state.connection() as db:
             for reference in references:
                 _check_reference(db, scope, reference, REFERENCE_KINDS)
@@ -242,10 +242,11 @@ class TaskRepository:
 
 
 class _Scope:
-    __slots__ = ("principal", "project", "revision")
+    __slots__ = ("parent_id", "principal", "project", "revision")
 
-    def __init__(self, principal, project, revision):
+    def __init__(self, principal, project, revision, parent_id):
         self.principal, self.project, self.revision = principal, project, revision
+        self.parent_id = parent_id
 
 
 def _check_reference(db, request, reference: TaskReference, kinds) -> None:
@@ -254,10 +255,18 @@ def _check_reference(db, request, reference: TaskReference, kinds) -> None:
     if reference.kind not in kinds or type(reference.id) is not str:
         raise _denied("reference_denied")
     if reference.kind == "task":
+        # Mesma regra das dependências: só as irmãs e o próprio pai.
         row = db.execute(
             "SELECT 1 FROM runtime_tasks WHERE id=? AND principal_id=? AND project_id=? "
-            "AND revision=?",
-            (reference.id, request.principal, request.project, request.revision),
+            "AND revision=? AND (id=? OR parent_id=?)",
+            (
+                reference.id,
+                request.principal,
+                request.project,
+                request.revision,
+                request.parent_id,
+                request.parent_id,
+            ),
         ).fetchone()
     else:
         row = db.execute(

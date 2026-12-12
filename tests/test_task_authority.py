@@ -814,3 +814,17 @@ def test_capture_rechecks_ancestor_validity_window(authority_setup):
         db.execute("UPDATE grants SET expires=? WHERE id=?", (int(time.time()) - 1, ancestor))
     with pytest.raises(AuthorityDenied):
         _capture(authority, selectors, delegated)
+
+
+def test_task_reference_is_limited_to_siblings_and_own_parent(delegation):
+    from kairos_integration.task_contract import TaskReference
+
+    sibling = delegation.delegate()
+    other_parent = delegation.runtime_task("spare", "outro-pai")
+    cousin = delegation.delegate(parent_id=other_parent.id)
+    accepted = delegation.delegate(
+        references=(TaskReference("task", sibling.id), TaskReference("task", delegation.parent.id))
+    )
+    assert delegation.service.child_context(accepted.id, principal=PRINCIPAL).references
+    for foreign in (cousin.id, other_parent.id):
+        _refused(delegation, "reference_denied", references=(TaskReference("task", foreign),))
