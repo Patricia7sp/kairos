@@ -49,7 +49,7 @@ def round_for(*, content=CATALOG_TEXT, name="write_file", extra=()):
 
 
 @pytest.fixture
-def site(tmp_path, monkeypatch):
+def site(tmp_path, app_state_patcher):
     database = tmp_path / "state.db"
     with closing(sqlite3.connect(database, check_same_thread=False)) as db:
         db.row_factory = sqlite3.Row
@@ -70,9 +70,7 @@ def site(tmp_path, monkeypatch):
                 )
             },
         )
-        monkeypatch.setattr(
-            server.app.state, "protected_chat", ProtectedChatWeb(ORIGIN, flow), raising=False
-        )
+        app_state_patcher.set(server.app.state, "protected_chat", ProtectedChatWeb(ORIGIN, flow))
         client = TestClient(server.app, base_url=ORIGIN)
         client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
         client.headers["Origin"] = ORIGIN
@@ -82,7 +80,7 @@ def site(tmp_path, monkeypatch):
             service = make_service(
                 db, gateway, turn_leases=SQLiteAsyncTurnLeaseBackend(database), **kwargs
             )
-            monkeypatch.setattr(server.app.state, "interaction_service", service, raising=False)
+            app_state_patcher.set(server.app.state, "interaction_service", service)
             return gateway
 
         yield client, root / FILE, configure, db
@@ -442,10 +440,10 @@ def test_erro_bruto_do_provider_nao_vira_evento_log_nem_transcript(site, caplog)
     assert not target.exists()
 
 
-def test_sem_composicao_protegida_falha_fechado(site, monkeypatch):
+def test_sem_composicao_protegida_falha_fechado(site, app_state_patcher):
     client, target, configure, _ = site
     gateway = configure([round_for()])
-    monkeypatch.delattr(server.app.state, "protected_chat")
+    app_state_patcher.delete(server.app.state, "protected_chat")
     with pytest.raises(WebSocketDisconnect), _ws(client):
         pytest.fail("modo protegido indisponível")
     assert client.post(_path("c" * 32), json={"decision": "allow"}).status_code == 503

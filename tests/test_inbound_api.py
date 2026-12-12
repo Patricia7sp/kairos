@@ -121,14 +121,14 @@ class _DisabledKeyring:
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def home(tmp_path, monkeypatch, app_state_patcher):
     monkeypatch.setenv("KAIROS_HOME", str(tmp_path))
-    monkeypatch.setattr(app.state, "kairos_home", tmp_path, raising=False)
-    monkeypatch.setattr(app.state, "whatsapp_inbound", None, raising=False)
-    monkeypatch.setattr(app.state, "telegram_inbound", None, raising=False)
-    monkeypatch.setattr(app.state, "slack_inbound", None, raising=False)
-    monkeypatch.setattr(app.state, "webhook_inbound", None, raising=False)
-    monkeypatch.setattr(app.state, "interaction_service", None, raising=False)
+    app_state_patcher.set(app.state, "kairos_home", tmp_path)
+    app_state_patcher.set(app.state, "whatsapp_inbound", None)
+    app_state_patcher.set(app.state, "telegram_inbound", None)
+    app_state_patcher.set(app.state, "slack_inbound", None)
+    app_state_patcher.set(app.state, "webhook_inbound", None)
+    app_state_patcher.set(app.state, "interaction_service", None)
     vault_path = tmp_path / "credentials.vault"
     encrypted = EncryptedFileVault(vault_path, scrypt_n=2**10)
     keyring = SystemKeyringVault(_DisabledKeyring(), index_path=tmp_path / "index.json")

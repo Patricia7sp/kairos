@@ -18,6 +18,40 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture
+def app_state_patcher(request):
+    """Altera `State._state` sem depender da leitura de atributos do Starlette.
+
+    Guarda a presença e o valor originais e desfaz as alterações em ordem
+    inversa; isso funciona também com versões de pytest que leem `__dict__`
+    ao preparar o undo de `monkeypatch.setattr`.
+    """
+    missing = object()
+    changes = []
+
+    class AppStatePatcher:
+        def set(self, state, name, value):
+            original = state._state.get(name, missing)
+            state._state[name] = value
+            changes.append((state._state, name, original))
+
+        def delete(self, state, name):
+            original = state._state.pop(name, missing)
+            changes.append((state._state, name, original))
+
+        def restore(self):
+            while changes:
+                mapping, name, original = changes.pop()
+                if original is missing:
+                    mapping.pop(name, None)
+                else:
+                    mapping[name] = original
+
+    patcher = AppStatePatcher()
+    request.addfinalizer(patcher.restore)
+    return patcher
+
+
 def _real_home() -> Path:
     return Path.home() / ".kairos"
 

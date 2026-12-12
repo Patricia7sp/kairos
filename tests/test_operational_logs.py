@@ -11,9 +11,9 @@ from kairos_web import server
 
 
 @pytest.fixture
-def logs_client(tmp_path, monkeypatch):
+def logs_client(tmp_path, monkeypatch, app_state_patcher):
     monkeypatch.setenv("KAIROS_HOME", str(tmp_path))
-    monkeypatch.setattr(server.app.state, "kairos_home", tmp_path, raising=False)
+    app_state_patcher.set(server.app.state, "kairos_home", tmp_path)
     return TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN}), tmp_path
 
 

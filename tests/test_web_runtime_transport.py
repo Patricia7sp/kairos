@@ -77,10 +77,10 @@ async def test_idle_disconnect_closes_only_owned_subscription():
     assert runtime.closed.is_set()
 
 
-def test_runtime_websocket_uses_existing_auth_and_read_only_cursor(monkeypatch):
+def test_runtime_websocket_uses_existing_auth_and_read_only_cursor(app_state_patcher):
     event = RuntimeEvent(1, "e1", "s1", "t1", 2, "v1:s1:2", "text", {"delta": "oi"})
     runtime = RuntimeStream(event)
-    monkeypatch.setattr(server.app.state, "runtime_client", runtime, raising=False)
+    app_state_patcher.set(server.app.state, "runtime_client", runtime)
     with (
         TestClient(server.app, headers={server.TOKEN_HEADER: server.SESSION_TOKEN}) as client,
         client.websocket_connect("/ws/runtime") as ws,
@@ -90,8 +90,8 @@ def test_runtime_websocket_uses_existing_auth_and_read_only_cursor(monkeypatch):
     assert runtime.calls == [("s1", "v1:s1:1")]
 
 
-def test_runtime_websocket_rejects_unauthenticated_client(monkeypatch):
-    monkeypatch.setattr(server.app.state, "runtime_client", RuntimeStream(None), raising=False)
+def test_runtime_websocket_rejects_unauthenticated_client(app_state_patcher):
+    app_state_patcher.set(server.app.state, "runtime_client", RuntimeStream(None))
     with TestClient(server.app) as client:
         with (
             pytest.raises(WebSocketDisconnect) as rejected,
@@ -101,9 +101,9 @@ def test_runtime_websocket_rejects_unauthenticated_client(monkeypatch):
         assert rejected.value.code == 4401
 
 
-def test_runtime_websocket_accepts_spa_ticket_once_and_rejects_replay(monkeypatch):
+def test_runtime_websocket_accepts_spa_ticket_once_and_rejects_replay(app_state_patcher):
     event = RuntimeEvent(1, "e1", "s1", "t1", 1, "v1:s1:1", "turn_end", {"state": "completed"})
-    monkeypatch.setattr(server.app.state, "runtime_client", RuntimeStream(event), raising=False)
+    app_state_patcher.set(server.app.state, "runtime_client", RuntimeStream(event))
     with TestClient(server.app) as client:
         ticket = client.post(
             "/api/auth/ws-ticket", headers={server.TOKEN_HEADER: server.SESSION_TOKEN}

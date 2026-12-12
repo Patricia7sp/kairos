@@ -32,11 +32,14 @@ a comentários novos.
 
 - `uv` + **Python 3.11** fixado (`.python-version`). O Python do sistema pode
   ser outro; não dependa do interpretador global.
-- Bootstrap:
+- Bootstrap pelo lock, igual ao CI:
   ```bash
-  uv venv --python 3.11
-  uv pip install -e ".[dev]"
+  uv sync --python 3.11 --extra dev
   ```
+  `uv pip install -e ".[dev]"` **ignora o `uv.lock`** e resolve as versões mais
+  novas permitidas pelo `pyproject.toml`. Já produziu uma venv com pytest
+  9.2.0 contra o 9.1.1 do lock, e o resultado foram erros de teardown que o CI
+  não tem. Teste sempre com as versões do lock.
 
 ## Testes
 
@@ -47,6 +50,15 @@ uv run pytest -q                          # caminho normal
 .venv/bin/python -m unittest discover -s tests   # sem dependência nenhuma
 ```
 
+- Worktree nova não traz as fixtures dos clientes antigos de skills: rode
+  `bash scripts/prepare-skill-v8-client.sh` e `bash scripts/prepare-skill-v10-client.sh`
+  (o `scripts/ci.sh` já faz isso). Sem elas, os testes de downgrade falham.
+- Os testes do binário real do Codex exigem a versão fixada
+  (`EXPECTED_CODEX_VERSION`) no PATH. Com outra versão, eles **pulam e dizem
+  qual encontraram**. Use o binário fixado só no subprocesso, por exemplo
+  `PATH=<dir-do-codex-fixado>:$PATH uv run pytest ...`.
+- `/tmp` pode ser um tmpfs pequeno. Para suítes completas em paralelo, aponte
+  `TMPDIR` e `--basetemp` para o disco.
 - `runtime_live` é marcador e **não rola** por padrão (`addopts = "-m 'not
   runtime_live'"`): exige credenciais reais. Não dê sinais de vida a esse caminho
   sem elas.
@@ -62,6 +74,10 @@ uv run pytest -q                          # caminho normal
   - Testes de gancho/isolamento usam o padrão existente: monkeypatch de
     operações de daemon (`shutil.which` para docker etc.), não de mocks que
     escondem o caminho real.
+  - Estado da app Web (`server.app.state`): use a fixture `app_state_patcher`
+    (`tests/conftest.py`), nunca `monkeypatch.setattr/delattr`. O `State` do
+    Starlette guarda os valores em `_state`, e a partir do pytest 9.2 o desfazer
+    do monkeypatch apaga em vez de restaurar.
 - Testes de integração opcionais exigem env: `KAIROS_EXTERNAL_SANDBOX_TEST=1`,
   `KAIROS_RUNTIME_SANDBOX_TEST=1` (sandbox interna), `KAIROS_RUNTIME_LIVE=1`.
 
