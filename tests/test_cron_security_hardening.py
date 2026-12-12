@@ -300,6 +300,21 @@ def test_limite_de_ocorrencias_e_recusado(audit):
     assert store.list() == []
 
 
+def test_jobstore_recusa_limite_mesmo_autorizado(tmp_path):
+    store = JobStore(tmp_path)
+    with pytest.raises(ValueError, match="limite"):
+        store.create(
+            name="x",
+            prompt="x",
+            schedule={"kind": "interval", "minutes": 60},
+            monitor=dict(SECURITY_MONITOR),
+            paused=True,
+            authorized=True,
+            times=3,
+        )
+    assert store.list() == []
+
+
 # -- 6. processo Web recusa abrir a autoridade -------------------------------
 
 
