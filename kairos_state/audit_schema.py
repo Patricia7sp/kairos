@@ -86,19 +86,29 @@ CREATE TABLE audit_runs (
 """
 
 
-AUDIT_SUPERVISION_SQL = (
-    "ALTER TABLE audit_runs RENAME TO audit_runs_v14;"
-    + _supervised_table()
-    + """
+# As reconstruções copiam para uma tabela de passagem em vez de usar
+# `ALTER TABLE ... RENAME`: o RENAME faz o SQLite abrir o banco `temp` na
+# conexão que migra, e o `RecordMemo` recusa (corretamente) conexões com mais
+# de uma base anexada.
+_STAGE_V14_SQL = """
+CREATE TABLE audit_runs_v14 AS SELECT rowid AS source_rowid, id, principal, project, revision,
+    profile, idempotency_key, scope_digest, started_at, ended_at, execution_state, policy_outcome,
+    result_json, error_code FROM audit_runs;
+DROP TABLE audit_runs;
+"""
+
+_COPY_V14_SQL = """
 INSERT INTO audit_runs (
     rowid, id, principal, project, revision, profile, idempotency_key, scope_digest, started_at,
     ended_at, execution_state, policy_outcome, result_json, error_code
 )
-SELECT rowid, id, principal, project, revision, profile, idempotency_key, scope_digest, started_at,
-    ended_at, execution_state, policy_outcome, result_json, error_code FROM audit_runs_v14;
+SELECT source_rowid, id, principal, project, revision, profile, idempotency_key, scope_digest,
+    started_at, ended_at, execution_state, policy_outcome, result_json, error_code
+FROM audit_runs_v14 ORDER BY source_rowid;
 DROP TABLE audit_runs_v14;
 """
-)
+
+AUDIT_SUPERVISION_SQL = _STAGE_V14_SQL + _supervised_table() + _COPY_V14_SQL
 
 
 _AUDIT_RUN_TRIGGERS_SQL = """
@@ -128,19 +138,27 @@ WHEN kairos_audit_writer() != 1 BEGIN SELECT RAISE(ABORT, 'audit state requires 
 )
 
 
-AUDIT_TIMEOUT_SQL = (
-    "ALTER TABLE audit_runs RENAME TO audit_runs_v16;"
-    + _supervised_table(timeout=True)
-    + """
+_STAGE_V16_SQL = """
+CREATE TABLE audit_runs_v16 AS SELECT rowid AS source_rowid, id, principal, project, revision,
+    profile, idempotency_key, scope_digest, started_at, ended_at, execution_state, policy_outcome,
+    result_json, error_code, collector_device, collector_inode, cancel_requested_at
+FROM audit_runs;
+DROP TABLE audit_runs;
+"""
+
+_COPY_V16_SQL = """
 INSERT INTO audit_runs (
     rowid, id, principal, project, revision, profile, idempotency_key, scope_digest, started_at,
     ended_at, execution_state, policy_outcome, result_json, error_code, collector_device,
     collector_inode, cancel_requested_at
 )
-SELECT rowid, id, principal, project, revision, profile, idempotency_key, scope_digest, started_at,
-    ended_at, execution_state, policy_outcome, result_json, error_code, collector_device,
-    collector_inode, cancel_requested_at FROM audit_runs_v16;
+SELECT source_rowid, id, principal, project, revision, profile, idempotency_key, scope_digest,
+    started_at, ended_at, execution_state, policy_outcome, result_json, error_code,
+    collector_device, collector_inode, cancel_requested_at
+FROM audit_runs_v16 ORDER BY source_rowid;
 DROP TABLE audit_runs_v16;
 """
-    + _AUDIT_RUN_TRIGGERS_SQL
+
+AUDIT_TIMEOUT_SQL = (
+    _STAGE_V16_SQL + _supervised_table(timeout=True) + _COPY_V16_SQL + _AUDIT_RUN_TRIGGERS_SQL
 )

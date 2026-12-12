@@ -231,3 +231,18 @@ def test_migracao_conserva_resultado_e_nao_inventa_supervisao_anterior(audit_set
         ).fetchone()
     assert tuple(old) == (expected.execution_state, None, json.dumps(expected.result))
     assert tuple(pending) == ("running", None, None)
+
+
+@pytest.mark.parametrize("start", [0, 14, 16])
+def test_migracao_nao_anexa_temp_e_conexao_segue_elegivel_ao_memo(tmp_path, start):
+    from kairos_state.repositories.skill_record_memo import observe_database_stamp
+
+    with closing(connect(tmp_path / "state.db")) as db:
+        migrate(db, target=start)
+        initialize_schema(db)
+        assert [row[1] for row in db.execute("PRAGMA database_list")] == ["main"]
+        db.execute("BEGIN")
+        try:
+            assert observe_database_stamp(db).eligible
+        finally:
+            db.rollback()
