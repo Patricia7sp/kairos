@@ -286,7 +286,7 @@ class TreeIOTests(unittest.TestCase):
         from kairos_filesystem.tree import observed_mount_id
 
         with (
-            patch("kairos_filesystem.tree.open", side_effect=PermissionError),
+            patch("kairos_filesystem.descriptors.open", side_effect=PermissionError),
             self.assertRaises(FilesystemError) as caught,
         ):
             observed_mount_id(self.parent)

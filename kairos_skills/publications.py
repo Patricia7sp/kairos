@@ -220,8 +220,10 @@ class PublicationCoordinator:
                 delete_publication(source, draft.source_proof, guard=guard)
                 record = self.session.publications.confirm_cleanup(draft.operation_id, guard=guard)
         result = publication_result(record)
-        if result.complete and draft.writer is PublicationWriter.BUNDLED_SYNC:
-            self.session.context._release_completed_bundle(draft.name)
+        if result.complete:
+            self.session.files.release_operation(draft.operation_id)
+            if draft.writer is PublicationWriter.BUNDLED_SYNC:
+                self.session.context._release_completed_bundle(draft.name)
         return result
 
 

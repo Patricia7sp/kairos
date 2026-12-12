@@ -11,6 +11,7 @@ from pathlib import Path
 
 from kairos_filesystem.contract import FilesystemError
 from kairos_filesystem.descriptors import (
+    PathLink,
     check_chain,
     open_directory,
     open_fd,
@@ -117,9 +118,9 @@ def _recover_record(retired, plugins, name, mount, record_id, *, chain):
                 os.fsync(retired)
                 if plugins is not None:
                     os.fsync(plugins)
-                for parent, _, child in chain:
-                    if child == retired:
-                        os.fsync(parent)
+                for link in chain:
+                    if not isinstance(link, PathLink) and link[2] == retired:
+                        os.fsync(link[0])
                 check_chain(chain)
                 same_entry(retired, operation_id, operation)
                 return PluginRemovalResult(name, operation_id, True)

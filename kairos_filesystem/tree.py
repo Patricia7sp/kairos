@@ -19,7 +19,7 @@ from kairos_filesystem.contract import (
     TreeEntry,
     TreeLimits,
 )
-from kairos_filesystem.descriptors import check_chain, open_fd, same_entry
+from kairos_filesystem.descriptors import check_chain, observed_mount_id, open_fd, same_entry
 
 MAX_LIMITS = TreeLimits(256 * 1024 * 1024, 256 * 1024 * 1024, 10000, 32)
 
@@ -62,18 +62,6 @@ def _limits(limits: TreeLimits) -> None:
         ),
         "Limites inválidos.",
     )
-
-
-def observed_mount_id(fd: int) -> int:
-    """Identidade de montagem observada, inclusive em bind mounts de mesmo dev."""
-    try:
-        with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as info:
-            values = [line.partition(":")[2].strip() for line in info if line.startswith("mnt_id:")]
-        if len(values) != 1 or not values[0].isdigit() or int(values[0]) <= 0:
-            raise ValueError
-        return int(values[0])
-    except (OSError, UnicodeError, ValueError):
-        raise FilesystemError("unavailable", "Identidade de montagem indisponível.") from None
 
 
 def _metadata(fd: int, mount: int) -> os.stat_result:

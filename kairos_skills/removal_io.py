@@ -144,8 +144,7 @@ class SkillRemovalFiles:
         try:
             with io_errors(), _filesystem_errors():
                 self.root, self.chain = open_directory(self.stack, self.home)
-                self.mounts = {fd: observed_mount_id(fd) for _, _, fd in self.chain}
-                self.mounts[self.root] = observed_mount_id(self.root)
+                self.mounts = {self.root: observed_mount_id(self.root)}
                 assert_creation_supported(self.root)
                 self.installed = self._directory(self.root, "skills")
                 private = self._directory(self.root, ".skill-mutations", private=True)

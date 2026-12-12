@@ -15,7 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from kairos_filesystem.contract import FilesystemError, TreeEntry, TreeLimits
-from kairos_filesystem.descriptors import open_directory, open_fd
+from kairos_filesystem.descriptors import attest_chain, open_directory, open_fd
 from kairos_filesystem.tree import capture_authorized_root, observed_mount_id, validate_capture
 from kairos_runtime.projects import read_export_manifest
 from kairos_runtime.reviews import fingerprint_files, safe_path
@@ -82,14 +82,12 @@ def _identity(fd):
 
 
 def _attest_chain(chain):
-    for parent, name, retained in chain:
-        with ExitStack() as stack:
-            current = open_fd(stack, name, os.O_PATH, parent=parent)
-            a, b = os.fstat(retained), os.fstat(current)
-            require(
-                (a.st_dev, a.st_ino, observed_mount_id(retained))
-                == (b.st_dev, b.st_ino, observed_mount_id(current))
-            )
+    try:
+        attest_chain(chain)
+    except FilesystemError as error:
+        if error.kind != "conflict":
+            raise
+        require(False)
 
 
 @contextmanager

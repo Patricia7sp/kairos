@@ -50,16 +50,19 @@ def same_entry(parent: int, name: str, fd: int) -> None:
         descriptors.same_entry(parent, name, fd)
 
 
-def open_directory(
-    stack: ExitStack, path: Path, *, create: bool = False
-) -> tuple[int, list[tuple[int, str, int]]]:
+def open_directory(stack: ExitStack, path: Path, *, create: bool = False) -> tuple[int, list]:
     with _filesystem_errors():
         return descriptors.open_directory(stack, path, create=create)
 
 
-def check_chain(chain: list[tuple[int, str, int]]) -> None:
+def check_chain(chain) -> None:
     with _filesystem_errors():
         descriptors.check_chain(chain)
+
+
+def attest_chain(chain) -> None:
+    with _filesystem_errors():
+        descriptors.attest_chain(chain)
 
 
 def rename_no_replace(old_parent: int, old_name: str, new_parent: int, new_name: str) -> None:
