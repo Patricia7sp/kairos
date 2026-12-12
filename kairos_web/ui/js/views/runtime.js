@@ -348,14 +348,18 @@ export function renderRuntimeSession(root, state, session, {
   }
 }
 
+const isRuntimeReady = status => status?.enabled === true && status.state === "ready";
+
 export function renderRuntimeSetup(root, status, account, loginResult = null, binding = null) {
   root.replaceChildren();
-  const ready = status?.enabled === true && status?.state === "ready";
+  const ready = isRuntimeReady(status);
   const wrapper = node("div", "k-runtime-setup");
   const card = node("section", "k-card");
   card.append(node("h2", "", "Nova sessão Codex"));
   card.append(node("p", "", ready ? "Escolha um projeto autorizado e um perfil de sandbox." :
-    status?.state === "disabled" ? "O Agent Runtime está desabilitado." : "O Agent Runtime está indisponível."));
+    status?.state === "disabled"
+      ? "O Agent Runtime está desabilitado. Peça ao administrador para ativar agent_runtime.enabled no config.yaml e configurar os projetos autorizados."
+      : "O Agent Runtime está indisponível."));
   const form = node("form", "k-runtime-setup__form");
   form.dataset.runtimeCreateForm = "";
   const projectLabel = node("label", "", binding ? "Revisão autorizada" : "Projeto autorizado");
@@ -526,7 +530,6 @@ export async function runtimeView(root, _route, { signal } = {}) {
   const requested = hashSessionId();
   const linkedProject = new URLSearchParams(globalThis.location.hash.split("?")[1] || "").get("project");
   const statusLoad = settled(api.runtimeStatus());
-  const accountLoad = settled(api.runtimeAccount());
   const sessionLoad = requested ? settled(api.sessao(requested)) : null;
   const messagesLoad = requested ? settled(api.mensagens(requested)) : null;
 
@@ -543,12 +546,13 @@ export async function runtimeView(root, _route, { signal } = {}) {
     enabled: true, state: "unavailable", authorized_projects: [], sandbox_profiles: [],
   };
   if (disposed) return dispose;
+  const runtimeReady = isRuntimeReady(status);
   if (!requested) {
     const [accountResult, revisionResult] = await Promise.all([
-      accountLoad,
+      runtimeReady ? settled(api.runtimeAccount()) : null,
       linkedProject ? settled(api.assistantRevisions(linkedProject, { signal })) : null,
     ]);
-    account = accountResult.value || null;
+    account = accountResult?.value || null;
     const binding = linkedProject ? { id: linkedProject, revisions: revisionResult?.value?.revisions || [] } : null;
     if (disposed) return dispose;
     const renderSetup = () => {
@@ -637,8 +641,12 @@ export async function runtimeView(root, _route, { signal } = {}) {
       });
     };
     renderSetup();
-    const setupError = statusResult.error || accountResult.error;
-    if (setupError) mount.append(node("div", "k-error", errorValue(setupError).message));
+    const setupError = statusResult.error || accountResult?.error;
+    if (setupError) {
+      const alert = node("div", "k-error", errorValue(setupError).message);
+      alert.setAttribute("role", "alert");
+      mount.append(alert);
+    }
     return dispose;
   }
 
@@ -654,7 +662,6 @@ export async function runtimeView(root, _route, { signal } = {}) {
   }
   session = { ...session, session_id: session.id, state: session.runtime_state };
   let state = initialRuntimeState(session.session_id, session.capabilities);
-  const runtimeReady = status.enabled === true && status.state === "ready";
   if (!messagesResult.error) {
     state = mergeMessages(state, persistedItems(messagesResult.value));
   }
