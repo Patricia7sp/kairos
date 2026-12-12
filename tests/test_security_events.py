@@ -156,6 +156,21 @@ class SecurityEventContractTests(unittest.TestCase):
         self.assertEqual(event["policy_revision"], "not_applicable")
         self.assertEqual(event["config_revision"], config_revision(self.home))
 
+    def test_global_event_goes_to_the_named_journal_even_inside_a_task(self):
+        with tempfile.TemporaryDirectory() as other:
+            with security_context(context(Path(other))):
+                outcome = emit_security_event(
+                    "inbound.sender_denied",
+                    result="denied",
+                    reason="sender_not_allowed",
+                    target_ref="channel:webhook",
+                    home=self.home,
+                )
+            self.assertEqual(outcome.status, "written")
+            self.assertEqual(read_security_events(Path(other))["state"], "unavailable")
+        (event,) = read_security_events(self.home)["events"]
+        self.assertIsNone(event["session_id"])
+
     def test_inapplicable_decision_is_declared_by_the_event_type(self):
         outcome = emit_security_event(
             "credential.changed",

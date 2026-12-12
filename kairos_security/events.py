@@ -562,7 +562,12 @@ def emit_security_event(
             and not _admit_global(code, reason, target_ref)
         ):
             return _settle(EmitOutcome("suppressed", detail="rate_limited"))
-        target_home = bound.home if bound is not None else Path(home or default_home())
+        if spec.correlation != "global":
+            target_home = bound.home
+        elif home is not None:
+            target_home = Path(home)
+        else:
+            target_home = bound.home if bound is not None else default_home()
         try:
             record = _build(
                 spec,
