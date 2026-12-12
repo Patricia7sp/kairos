@@ -55,7 +55,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E1.4b-1 | Exceções de auditoria | — | feito (aceite de eficácia pendente) | — | #140–#141 |
 | E1.4b-2 | Aprovações do Chat vinculadas ao efeito, composição isolada, HTTPS, seleção de modelo | — | feito no código; **habilitação depende do aceite no destino** | operadora | #142–#150; matriz de escritores no deployment |
 | E2-L / E4.1 / E1.5 | Painel E2, TaskRecord `runtime` e AuditRun | Opus (`claude-agent/opus`), assumida da sessão Codex | **PR #163 aprovado pelo Fable na 3ª rodada (E2, E4.1 e E1.5: aprovar)**; atualizado com a `main` (`ed9e636`); aguarda CI e gate | — | CI verde e gate `OK` |
-| E2-FUP | Ressalvas baixas da E2 (prazo da trava da autoridade, `unavailable`, eventos E1.6, decisão sobre leitura pelo socket) | Opus (`claude-agent/opus`) | `fix/e2-fup-sec3`; Fable aprovou com ressalvas, **1 média**: a espera pela trava da autoridade fica dentro da cerca global de mutações do broker, e a criação vinculada sem prazo congela o broker. Opus corrige | — | operações legadas não esperam pela autoridade; criação vinculada com prazo |
+| E2-FUP + SEC-3 | Prazos da autoridade, `MutationFence` de leitores e escritor no broker, eventos de recusa, aprovação Web restrita a sessões próprias | Opus (`claude-agent/opus`) | **PR #166** (`8431217`); Fable aprovou a 2ª rodada (concorrência idêntica ao lock global); robustez da cerca reescrita sobre `asyncio.Event`; 3ª rodada curta em curso | — | revisão sem bloqueantes, CI verde e gate `OK` |
 | E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
 | E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | PR #156 em rascunho (`bcfc9ea`); Fable aprovou (2 rodadas) e a rodada final foi conferida pelo orquestrador | — | 104 testes de segurança; 48 mutações mortas |
 | E1.3-int | Ligar os perfis ao runtime (inspeção do worker vivo), à Web e ao `AuditService` | Opus | aguarda | merge de E1.3 e E1.5 | perfis anunciados como ativos só quando ligados |
@@ -85,7 +85,6 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | SONAR-TAINT | Gate da `main` vermelho por 4 alertas de taint do #145 | Terra (`openai/gpt-6.1-terra`) | **PR #161** (Fable aprovou; ressalvas tratadas) | — | gate da `main` `OK` após o merge e a marcação dos 3 falsos positivos pela operadora |
 | SEC-1 | Callback de aprovação do Telegram ignorava allowlist e canal desabilitado (alta) | Orquestrador | PR #153 em rascunho | — | 3 testes RED→GREEN; 78 testes de Telegram e inbound |
 | SEC-2 | Aprovação do Telegram vinculada ao usuário que pediu (decisão da usuária em 12/12) | Opus (`claude-agent/opus`) | Fable aprovou com ressalvas (sem corrida nem bypass; 7/7 mutações mortas; o bug do lock foi confirmado na `main`); Opus corrige o vazamento do vínculo quando o envio do teclado falha | — | 137 testes de Telegram, inbound e eventos |
-| SEC-3 | A rota Web decidia aprovações de canais externos | Opus | **corrigido** em `0100af1` (Fable: correto; recusa antes do serviço, 404 uniforme, sem outro caminho Web); entra junto com o E2-FUP | — | — |
 | REV | Revisão independente de E1.3, E1.6, QA-1 e UI-1 | Fable | QA-1/UI-1 aprovadas com ressalvas; E1.3/E1.6 aguardam | entregas | parecer sem achados bloqueantes |
 | HYG | Triagem de 73 branches e de cerca de 30 worktrees antigas | Orquestrador | pronto | — | lista com destino de cada uma; nada é apagado sem confirmação |
 | E3 | Voz | — | fora da fase mínima | autorização própria | — |
@@ -116,7 +115,7 @@ alertas de taint do PR #145 em `worker_admin.py`/`worker_stream.py`. Triagem
 revisão (Fable). Marcar os falsos positivos como seguros exige a UI do Sonar
 (operadora).
 
-Próximos: #165 (bloqueado pelo gate do Sonar; aguarda a operadora) → `fix/e2-fup-sec3` (Fable revisando a cerca do broker) → `fix/fd1-publicacao-descritores` (Opus).
+Próximos: #165 (bloqueado pelo gate do Sonar; aguarda a operadora) → #166 (E2-FUP + SEC-3; 3ª rodada do Fable e CI) → `fix/fd1-publicacao-descritores` (Opus).
 
 ## Bloqueios que dependem da usuária
 
