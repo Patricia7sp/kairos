@@ -20,10 +20,12 @@ from pathlib import Path
 from types import MappingProxyType
 
 from kairos_integration.task_contract import (
+    ADMISSION_CONTROL_REASONS,
     MAX_DEPENDENCIES,
     MAX_REFERENCES,
     OBJECTIVE_LIMIT,
     RUNTIME_TERMINAL,
+    AdmissionControl,
     AuditTask,
     AuditTaskRequest,
     ChildContext,
@@ -402,6 +404,55 @@ class TaskService:
         self._deliver_cancel(task_id, principal, grant)
         return self.tree_status(task_id, principal=principal, grant=grant)
 
+    def admission_control(self) -> AdmissionControl:
+        with _storage_errors():
+            row = self._tasks.admission_control()
+        return AdmissionControl(
+            bool(row["paused"]), row["changed_by"], row["changed_at"], row["reason"]
+        )
+
+    def pause_admissions(self, *, operator: str, reason: str) -> AdmissionControl:
+        """Kill switch: recusa novas admissões e cancela as execuções controladas.
+
+        Quem pode acionar é decisão pendente: o chamador é o backend confiável,
+        que deriva ``operator``. O cancelamento não disputa a vaga pesada.
+        """
+        control = self._set_admissions(paused=True, operator=operator, reason=reason)
+        with _storage_errors():
+            roots = self._tasks.active_roots()
+        for root, principal in roots:
+            with _storage_errors():
+                self._tasks.record_cancel(root, principal)
+            self._deliver_cancel(root, principal, grant=None)
+        return control
+
+    def resume_admissions(self, *, operator: str, reason: str) -> AdmissionControl:
+        return self._set_admissions(paused=False, operator=operator, reason=reason)
+
+    def _set_admissions(self, *, paused: bool, operator: str, reason: str):
+        from kairos_security.events import default_home, emit_security_event
+
+        if reason not in ADMISSION_CONTROL_REASONS or not (
+            type(operator) is str and _IDENT.fullmatch(operator)
+        ):
+            raise DelegationDenied("invalid_request")
+        current = self.admission_control()
+        if current.paused == paused:
+            # Idempotente: a trilha guarda a mudança de estado, não a repetição.
+            return current
+        with _storage_errors():
+            row = self._tasks.set_admission_control(paused=paused, operator=operator, reason=reason)
+        emit_security_event(
+            "task.admission_control",
+            result="paused" if paused else "resumed",
+            reason=reason,
+            target_ref="tasks:admission_control",
+            home=self._events_home or default_home(),
+        )
+        return AdmissionControl(
+            bool(row["paused"]), row["changed_by"], row["changed_at"], row["reason"]
+        )
+
     def resume_cancellations(self, *, principal: str, grant: str) -> list[str]:
         """No reinício, entrega as intenções gravadas aos membros ainda ativos."""
         with _storage_errors():
@@ -410,13 +461,16 @@ class TaskService:
             self._deliver_cancel(root, principal, grant)
         return roots
 
-    def _deliver_cancel(self, root_id: str, principal: str, grant: str) -> None:
+    def _deliver_cancel(self, root_id: str, principal: str, grant: str | None) -> None:
         with _storage_errors():
             members, _requested = self._tasks.tree(root_id, principal)
         for member in members:
             if member["kind"] == "audit":
                 if member["run_state"] == "running":
-                    self._audit.cancel(member["audit_run_id"], principal=principal, grant=grant)
+                    if grant is None:
+                        self._audit.request_cancel_admitted(member["audit_run_id"])
+                    else:
+                        self._audit.cancel(member["audit_run_id"], principal=principal, grant=grant)
                 continue
             if member["turn_state"] in RUNTIME_TERMINAL:
                 continue

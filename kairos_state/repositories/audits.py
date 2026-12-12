@@ -220,6 +220,10 @@ class AuditRunRepository:
                 == 1
             )
 
+    def get_any(self, run_id):
+        with self._state.connection() as db:
+            return db.execute("SELECT * FROM audit_runs WHERE id=?", (run_id,)).fetchone()
+
     def get(self, run_id, principal):
         with self._state.connection() as db:
             row = db.execute(

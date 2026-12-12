@@ -401,6 +401,10 @@ class RuntimeRepository:
                         previous["parent_id"],
                         tuple(sorted(request.depends_on)),
                     )
+                if self._conn.execute(
+                    "SELECT 1 FROM task_admission_control WHERE singleton=1 AND paused=1"
+                ).fetchone():
+                    raise _error("invalid_policy", "admissões de tarefas pausadas")
                 bound = self.session_project(request.session_id)
                 if (
                     bound is None

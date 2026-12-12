@@ -285,3 +285,57 @@ def test_restart_resumes_pending_cancellation_without_new_dispatch(delegation, m
     assert _tree(delegation, delegation.parent).members[child.id] == "cancelled"
     assert delegation.delegate("filho-pendente") == child
     assert _tree(delegation, delegation.parent).state == "cancelled"
+
+
+# -- kill switch ----------------------------------------------------------------
+
+
+def test_kill_switch_refuses_task_admissions_and_cancels_controlled_executions(
+    delegation, monkeypatch, tmp_path
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kairos_runtime import RuntimeErrorInfo
+    from kairos_security.events import read_security_events
+    from kairos_state.repositories.runtime import RuntimeRepository
+
+    home = tmp_path / "eventos"
+    delegation.service._events_home = home
+    entered, release = _hold_collection(delegation, monkeypatch)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(delegation.delegate, "em-execucao")
+        assert entered.wait(20)
+        control = delegation.service.pause_admissions(operator="local:admin", reason="incident")
+        assert delegation.service.pause_admissions(operator="local:admin", reason="incident")
+        assert control.paused and control.changed_by == "local:admin"
+        _refused(delegation, "admissions_paused")
+        with pytest.raises(RuntimeErrorInfo, match="pausad"):
+            delegation.runtime_task("runtime-child", "durante-pausa")
+        # Turno interativo não é execução controlada: segue admitido.
+        with delegation.db() as db:
+            assert RuntimeRepository(db).admit("spare", "interativo", "olá")
+        release.set()
+        running = future.result(20)
+    assert delegation.delegate("em-execucao") == running
+    tree = delegation.service.tree_status(
+        delegation.parent.id, principal=PRINCIPAL, grant=delegation.selectors["grant"]
+    )
+    assert tree.cancel_requested and tree.state == "cancelled"
+    assert tree.members[running.id] == "cancelled"
+    resumed = delegation.service.resume_admissions(operator="local:admin", reason="incident")
+    assert not resumed.paused
+    other = delegation.runtime_task("runtime-child", "depois-da-pausa", parent=None)
+    assert other.turn_id
+    events = [
+        (event["result"], event["reason"])
+        for event in read_security_events(home)["events"]
+        if event["code"] == "task.admission_control"
+    ]
+    assert sorted(events) == [("paused", "incident"), ("resumed", "incident")]
+
+
+def test_kill_switch_reason_is_a_closed_code(delegation):
+    with pytest.raises(DelegationDenied) as refused:
+        delegation.service.pause_admissions(operator="local:admin", reason="texto livre")
+    assert refused.value.code == "invalid_request"
+    assert not delegation.service.admission_control().paused

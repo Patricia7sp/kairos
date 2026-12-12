@@ -50,6 +50,7 @@ DENIAL_CODES = frozenset(
         "capacity_unavailable",
         "budget_unavailable",
         "budget_exhausted",
+        "admissions_paused",
     }
 )
 

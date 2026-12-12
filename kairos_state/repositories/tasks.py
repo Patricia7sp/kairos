@@ -141,6 +141,7 @@ class TaskRepository:
             if previous is not None:
                 return self._task(db, previous), False
             now = time.time()
+            _require_open(db)
             parent = self._parent(db, request, now)
             self._check_dependencies(db, request)
             self._check_references(db, request)
@@ -227,12 +228,44 @@ class TaskRepository:
             )
             return [dict(row) for row in members], requested
 
+    def admission_control(self):
+        with self._state.connection() as db:
+            return dict(db.execute("SELECT * FROM task_admission_control").fetchone())
+
+    def set_admission_control(self, *, paused: bool, operator: str, reason: str):
+        """Interruptor durável de admissões; a trilha guarda autor, hora e motivo."""
+        with self._state.connection(write=True) as db:
+            db.execute(
+                "UPDATE task_admission_control SET paused=?,changed_by=?,changed_at=?,reason=? "
+                "WHERE singleton=1",
+                (int(paused), operator, time.time(), reason),
+            )
+            return dict(db.execute("SELECT * FROM task_admission_control").fetchone())
+
+    def active_roots(self) -> list[tuple[str, str]]:
+        """Raízes com algum membro sem estado terminal na fonte."""
+        with self._state.connection() as db:
+            return [
+                (row[0], row[1])
+                for row in db.execute(
+                    "SELECT DISTINCT root.id,root.principal_id FROM runtime_tasks root "
+                    "JOIN runtime_tasks t ON t.id=root.id OR t.parent_id=root.id "
+                    "LEFT JOIN runtime_turns u ON u.id=t.turn_id "
+                    "LEFT JOIN audit_runs r ON r.id=t.audit_run_id "
+                    "WHERE root.parent_id IS NULL AND ("
+                    "(t.kind='runtime' AND u.state NOT IN "
+                    "('completed','failed','cancelled','interrupted')) "
+                    "OR (t.kind='audit' AND r.execution_state='running'))"
+                )
+            ]
+
     def precheck_parent(self, request: AuditTaskRequest) -> None:
         """Leitura antecipada do pai: recusa definitiva antes de disputar a capacidade.
 
         A checagem que vale é a da transação de admissão.
         """
         with self._state.connection() as db:
+            _require_open(db)
             self._parent(db, request, time.time())
 
     def record_cancel(self, root_id: str, principal: str) -> None:
@@ -316,6 +349,12 @@ class TaskRepository:
 
         for reference in request.references:
             _check_reference(db, request, reference, REFERENCE_KINDS)
+
+
+def _require_open(db) -> None:
+    """Kill switch: nenhuma admissão nova de tarefa enquanto pausado."""
+    if db.execute("SELECT 1 FROM task_admission_control WHERE singleton=1 AND paused=1").fetchone():
+        raise _denied("admissions_paused")
 
 
 class _Scope:

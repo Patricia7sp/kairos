@@ -190,3 +190,15 @@ RUNTIME_TERMINAL = {
     "cancelled": "cancelled",
     "interrupted": "interrupted",
 }
+
+
+#: Motivos aceitos para pausar ou retomar as admissões de tarefas.
+ADMISSION_CONTROL_REASONS = frozenset({"operator_request", "incident", "maintenance"})
+
+
+@dataclass(frozen=True, slots=True)
+class AdmissionControl:
+    paused: bool
+    changed_by: str | None
+    changed_at: float | None
+    reason: str | None

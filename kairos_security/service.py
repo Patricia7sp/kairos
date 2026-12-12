@@ -171,6 +171,18 @@ class AuditService:
         with _storage_errors():
             self._fail(run_id, code, task=task, owner=owner)
 
+    def request_cancel_admitted(self, run_id: str) -> None:
+        """Intenção de cancelamento pedida por um controle confiável (kill switch).
+
+        Sem grant de operador: só o backend aciona, e o efeito é parar a coleta.
+        """
+        with _storage_errors(), self._authority.active_audit_state():
+            row = self._runs.get_any(run_id)
+            if row is not None and row["execution_state"] == "running":
+                if row["collector_inode"] is None:
+                    raise AuditRunFailed("audit_collector_unverified")
+                self._runs.request_cancel(run_id)
+
     def get(self, run_id: str, *, principal: str, grant: str) -> AuditRun:
         """A leitura exige o mesmo principal e permissão vigente de ler a revisão."""
         with _storage_errors():
