@@ -116,6 +116,19 @@ run "Testes (unitários, com cobertura)" \
 run "Combinar cobertura"       "$UV" run coverage combine
 run "Relatório de cobertura"   "$UV" run coverage xml
 
+# O scan local também precisa do LCOV desta execução, mesmo se a anterior passou.
+rm -f web/.coverage.vitest/lcov.info
+for front in ui-tui web apps/desktop; do
+  if ! command -v npm >/dev/null 2>&1; then
+    skip "$front (vitest + tsc)" "npm não instalado"
+  elif [ ! -d "$front/node_modules" ]; then
+    skip "$front (vitest + tsc)" "rode: npm install --prefix $front"
+  else
+    run "$front: tsc"    npx --prefix "$front" tsc --noEmit -p "$front"
+    run "$front: vitest" npm test --prefix "$front" --silent
+  fi
+done
+
 # O destino é pedido nesta invocação; token herdado não solicita exportação.
 if [ -z "$SONAR_MODE" ]; then
   skip "Sonar (análise)" "não solicitado; use --sonar-pr N ou --sonar-main"
@@ -141,17 +154,6 @@ fi
 run "Gate de recall (G-19)" "$UV" run pytest -q tests/test_evals.py
 
 run "uv.lock em dia" "$UV" lock --check
-
-for front in ui-tui web apps/desktop; do
-  if ! command -v npm >/dev/null 2>&1; then
-    skip "$front (vitest + tsc)" "npm não instalado"
-  elif [ ! -d "$front/node_modules" ]; then
-    skip "$front (vitest + tsc)" "rode: npm install --prefix $front"
-  else
-    run "$front: tsc"    npx --prefix "$front" tsc --noEmit -p "$front"
-    run "$front: vitest" npm test --prefix "$front" --silent
-  fi
-done
 
 if [ "$FAST" -eq 1 ]; then
   skip "Imagem + integração" "--fast"

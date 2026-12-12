@@ -311,13 +311,64 @@ Files propostos: kairos_security/checks/dependencies.py, runtime_config.py e det
 
 Interface proposta: Detector.run(snapshot: AuditSnapshot, context: AuditContext) -> CheckResult. O contexto contém somente alvos e egress aprovados, não credenciais gerais.
 
-- [ ] RED: manifest/lock aplicável ausente, serviço indisponível, resposta inválida, backend divergente e ferramenta não instalada nunca viram inaplicabilidade ou pass.
-- [ ] Inventariar manifestos aplicáveis sem instalar suas dependências. Selecionar base/serviço de advisories e detector maduro por decisão registrada de origem, versão, licença e egress.
-- [ ] Separar consulta aprovada de advisories da análise estática sem rede. Sem serviço aprovado, o perfil permanece unknown/desabilitado.
-- [ ] Conferir runtime_config pela política e estado observados no backend declarado, sem inferir configuração a partir de nomes.
-- [ ] GREEN com servidor/base de teste local e respostas sintéticas; consulta externa somente após autorização correspondente.
+- [x] RED: manifest/lock aplicável ausente, serviço indisponível, resposta inválida, backend divergente e ferramenta não instalada nunca viram inaplicabilidade ou pass.
+- [ ] Inventariar manifestos aplicáveis sem instalar suas dependências. Selecionar base/serviço de advisories e detector maduro por decisão registrada de origem, versão, licença e egress. *(Inventário feito; a escolha do serviço segue pendente com a operadora.)*
+- [x] Separar consulta aprovada de advisories da análise estática sem rede. Sem serviço aprovado, o perfil permanece unknown/desabilitado.
+- [x] Conferir runtime_config pela política e estado observados no backend declarado, sem inferir configuração a partir de nomes.
+- [ ] GREEN com servidor/base de teste local e respostas sintéticas; consulta externa somente após autorização correspondente. *(GREEN com base local sintética; a consulta externa depende da decisão acima.)*
 
 Verificação: uv run pytest -q tests/test_security_dependency_profile.py tests/test_security_runtime_profile.py. Commit: feat(security): declara cobertura de dependencias e runtime.
+
+Primeiro corte interno, sem rede e sem dependência nova (ver
+[D-SEC.E13](../../decisoes.md#d-sece13--coletores-de-runtime-e-dependências-sem-cobertura-presumida)).
+
+- **Feito.**
+  - Contrato `run_detector`/`DetectorOutput`/`AuditContext` em
+    `kairos_security/checks/detector_contract.py`.
+  - `audit_runtime_config` (WorkerPolicy × inspeção Docker recebida como
+    entrada) em `runtime_config.py`.
+  - `audit_dependencies` com inventário de `pyproject.toml`, `uv.lock`,
+    `requirements*.txt`, `package.json` e `package-lock.json`, e
+    `AdvisorySource` injetável com a base local `LocalAdvisoryDatabase`, em
+    `dependencies.py`.
+  - Novos códigos sanitizados: `lock_missing`, `lock_divergent`,
+    `unsupported_manifest`, `not_configured` e `source_unavailable`.
+  - Os testes cobrem:
+    - dependências: lock ausente, divergente ou de ancestral sem workspace;
+      manifesto conhecido sem suporte; fonte ausente, sem egress, não
+      aprovada, indisponível, inválida ou sem proveniência; igualdade
+      PEP 440; alias npm;
+    - runtime: backend divergente nos dois sentidos ou sem coletor;
+      observação ausente, incompleta ou de outro alvo; inferência por nome;
+    - contrato: saída fora do contrato do detector.
+
+    A captura passa pela `AuditAuthority` real.
+  - Revisão independente: os achados 1 a 11 foram corrigidos. As mutações
+    apontadas, somadas às dos comportamentos novos (32 no total), são mortas
+    pelos testes de perfil.
+  - Segunda revisão (R1–R6) também corrigida:
+    - `setup.py` só conta como manifesto com evidência; os dois scripts
+      homônimos do Kairos entram nos testes como fixtures;
+    - versões com rótulo local PEP 440;
+    - nomes sem diferenciar maiúsculas, pdm e hatch;
+    - `generated_at` como data real e não futura;
+    - negação em `workspaces` do npm.
+
+    A bateria de mutações chega a 48 alterações, todas mortas.
+- **Pendente.**
+  - Escolher o serviço de advisories e a idade máxima aceitável da base
+    (decisões da operadora) e implementar a `AdvisorySource` de rede depois
+    da autorização de egress.
+  - Coletar a inspeção Docker do worker vivo e montar `RuntimeDeclaration`
+    a partir da configuração `agent_runtime`. Isso fica fora deste corte e
+    toca `kairos_runtime`.
+  - Ligar os perfis à CLI, à Web, ao `AuditService` de E1.5 e ao cron.
+  - Criar um coletor de isolamento para o backend `local`.
+  - Interpretar faixas de versão.
+  - Analisar os manifestos hoje marcados como `unsupported_manifest`
+    (`poetry.lock`, `yarn.lock`, `pnpm-lock.yaml` e outros).
+
+Até lá, nenhum dos dois perfis é anunciado como ativo.
 
 ### E1.5 Persistência e supervisão de auditorias
 

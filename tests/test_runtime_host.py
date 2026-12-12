@@ -6,7 +6,6 @@ import functools
 import json
 import multiprocessing
 import os
-import shutil
 import socket
 import struct
 import sys
@@ -14,10 +13,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from runtime_support import pinned_codex_skip_reason
 
 from kairos_runtime.client import RuntimeClient
 from kairos_runtime.host import _Config, _Host, _monitor_runtime, serve_runtime
 from kairos_runtime.wire import MAX_MESSAGE_BYTES, runtime_event_to_json
+
+_PINNED_CODEX_SKIP = pinned_codex_skip_reason()
 
 FIXTURE = Path(__file__).parent / "fixtures" / "codex_app_server.py"
 
@@ -642,7 +644,7 @@ async def test_orphan_fake_app_server_retains_host_lock_after_abrupt_host_death(
                 pass
 
 
-@pytest.mark.skipif(shutil.which("codex") is None, reason="pinned codex is unavailable")
+@pytest.mark.skipif(_PINNED_CODEX_SKIP is not None, reason=_PINNED_CODEX_SKIP or "")
 @async_test
 async def test_pinned_codex_retains_lock_descriptor_after_abrupt_host_death(
     tmp_path: Path,

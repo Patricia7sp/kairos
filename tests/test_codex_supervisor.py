@@ -4,18 +4,20 @@ import asyncio
 import functools
 import logging
 import os
-import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from runtime_support import pinned_codex_skip_reason
 
 from kairos_runtime.codex_adapter import CodexAppServerAdapter
 from kairos_runtime.contracts import RuntimeSession
 from kairos_runtime.errors import RuntimeErrorInfo
 from kairos_runtime.supervisor import CodexSupervisor
+
+_PINNED_CODEX_SKIP = pinned_codex_skip_reason()
 
 FIXTURE = Path(__file__).parent / "fixtures" / "codex_app_server.py"
 
@@ -211,7 +213,7 @@ async def test_cancelled_version_preflight_reaps_its_process(tmp_path: Path) -> 
     await supervisor.aclose()
 
 
-@pytest.mark.skipif(shutil.which("codex") is None, reason="codex binary is unavailable")
+@pytest.mark.skipif(_PINNED_CODEX_SKIP is not None, reason=_PINNED_CODEX_SKIP or "")
 @async_test
 async def test_real_binary_initialize_start_and_resume_compatibility_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
