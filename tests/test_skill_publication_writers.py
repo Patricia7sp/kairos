@@ -182,12 +182,13 @@ class PublicationWriterTests(PublicationWriterFixture):
         from skill_publication_writer_fixtures import descriptor_budget_worker
 
         # O orçamento não pode depender da profundidade do home nem do tamanho do lote:
-        # 14 componentes além do TMPDIR e um lote acima do que cabia antes no limite.
+        # 14 componentes além do TMPDIR e um lote acima dos 10 que cabiam antes no limite.
+        # A liberação por operação é provada à parte (sem acúmulo entre publicações).
         deep = self.root.joinpath(*(f"nivel-{depth:02}" for depth in range(14)))
         home, bundle = deep / "home", deep / "package"
         home.mkdir(parents=True, mode=0o700)
         bundle.mkdir()
-        batch = 12
+        batch = 11
         for index in range(batch):
             source = bundle / f"skill-{index:02}"
             source.mkdir()
@@ -199,7 +200,8 @@ class PublicationWriterTests(PublicationWriterFixture):
         process = context.Process(target=descriptor_budget_worker, args=(home, bundle, child))
         process.start()
         try:
-            self.assertTrue(parent.poll(300), "Lote não concluiu sob o limite real de descritores.")
+            # O prazo é só para worker travado; sob carga o lote passou de 240 s.
+            self.assertTrue(parent.poll(600), "Lote não concluiu sob o limite real de descritores.")
             payload = parent.recv()
             process.join(5)
             self.assertEqual(process.exitcode, 0)
