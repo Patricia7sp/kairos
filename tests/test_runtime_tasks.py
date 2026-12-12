@@ -170,8 +170,7 @@ async def test_legacy_recovery_leaves_task_unsent_after_reopening(task_db, tmp_p
     db, repo = task_db
     task = admit(repo, "parent", "recovery")
     runtime = FakeRuntime()
-    store = RuntimeStore(tmp_path / "state.db")
-    service = AgentRuntimeService(store, runtime, allowed_directories=(str(tmp_path / "export"),))
+    store, service = _service(tmp_path, runtime)
     try:
         await service.recover()
         assert (await store.get_turn(task.turn_id))["send_state"] == "not_sent"
@@ -182,6 +181,28 @@ async def test_legacy_recovery_leaves_task_unsent_after_reopening(task_db, tmp_p
         assert not runtime.starts
     finally:
         await service.aclose()
+
+
+class _StableAuthority:
+    """Autoridade cujo vínculo vigente é exatamente o gravado na sessão."""
+
+    def __init__(self, root):
+        self._root = root
+
+    def runtime_project(self, principal, project, revision):
+        stat = self._root.stat()
+        return RuntimeProject(
+            principal, project, revision, str(self._root), stat.st_dev, stat.st_ino, "identity"
+        )
+
+
+def _service(tmp_path, runtime):
+    store = RuntimeStore(tmp_path / "state.db")
+    root = tmp_path / "export"
+    service = AgentRuntimeService(
+        store, runtime, allowed_directories=(str(root),), project_authority=_StableAuthority(root)
+    )
+    return store, service
 
 
 def _expire(db, task):
@@ -221,8 +242,7 @@ async def test_cancel_of_undispatched_task_is_terminal_and_frees_session(task_db
     db, repo = task_db
     task = admit(repo, "parent", "cancel")
     runtime = FakeRuntime()
-    store = RuntimeStore(tmp_path / "state.db")
-    service = AgentRuntimeService(store, runtime, allowed_directories=(str(tmp_path / "export"),))
+    store, service = _service(tmp_path, runtime)
     try:
         with pytest.raises(RuntimeErrorInfo) as busy:
             await service.submit("parent", "outro turno", "busy")
@@ -243,8 +263,7 @@ async def test_end_with_undispatched_task_cancels_it_and_ends_session(task_db, t
     _db, repo = task_db
     task = admit(repo, "parent", "end")
     runtime = FakeRuntime()
-    store = RuntimeStore(tmp_path / "state.db")
-    service = AgentRuntimeService(store, runtime, allowed_directories=(str(tmp_path / "export"),))
+    store, service = _service(tmp_path, runtime)
     try:
         await service.end("parent")
         assert (await store.get_turn(task.turn_id))["state"] == "cancelled"
@@ -262,8 +281,7 @@ async def test_expired_task_fails_before_dispatch_on_submit_and_recovery(task_db
     _expire(db, expired)
     _expire(db, stale)
     runtime = FakeRuntime()
-    store = RuntimeStore(tmp_path / "state.db")
-    service = AgentRuntimeService(store, runtime, allowed_directories=(str(tmp_path / "export"),))
+    store, service = _service(tmp_path, runtime)
     try:
         assert await service.submit("parent", "novo turno", "after-deadline")
         assert (await store.get_turn(expired.turn_id))["state"] == "failed"

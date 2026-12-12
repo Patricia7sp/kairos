@@ -284,3 +284,36 @@ def test_scoped_runtime_creation_passes_only_authorized_selectors(
     authority.revoke(grant)
     assert client.post("/api/runtime/sessions", headers=headers, json=payload).status_code == 404
     assert runtime.creates == 1
+
+
+def test_direct_socket_submit_revalidates_bound_project(projects, assistant_broker, tmp_path):
+    from kairos_runtime import RuntimeErrorInfo
+
+    authority, roots, (first, _) = projects
+    expires = int(time.time()) + 120
+    bind = authority.grant(OPERATOR, first, REV, expires=expires, action="bind_runtime_project")
+    with closing(connect(tmp_path / "state.db")) as db:
+        migrate(db)
+        repo = RuntimeRepository(db)
+        repo.create_session(
+            RuntimeSession("bound", "codex", str(roots[0]), "read_only"),
+            "web",
+            allowed_directories=(str(roots[0]),),
+            project=authority.runtime_project(OPERATOR, first, REV),
+        )
+        repo.bind_thread("bound", "thread-bound", capabilities("text"))
+    authority.revoke(bind)
+    broker, _ = assistant_broker
+    store = RuntimeStore(tmp_path / "state.db")
+
+    async def submit(key):
+        async with asyncio.timeout(5):
+            return await broker.submit("bound", "conteúdo interno", key)
+
+    with start_blocking_portal() as portal:
+        with pytest.raises(RuntimeErrorInfo) as denied:
+            portal.call(submit, "revoked")
+        assert denied.value.code == "project_not_found"
+        assert portal.call(store.nonterminal_turns) == ()
+        authority.grant(OPERATOR, first, REV, expires=expires, action="bind_runtime_project")
+        assert portal.call(submit, "renewed")
