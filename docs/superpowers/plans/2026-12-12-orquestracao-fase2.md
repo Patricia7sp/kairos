@@ -7,6 +7,15 @@ sessão: ao retomar, comece por aqui e confira os SHAs citados antes de confiar 
 status. Cada linha só muda de estado com a evidência indicada; relato de agente
 não basta.
 
+## Coordenação com outras sessões
+
+Em 12/12, por volta das 17:00 UTC, uma **sessão Codex** passou a trabalhar neste
+repositório (worktrees `.worktrees/codex-*`) a partir deste backlog e abriu os PRs
+#167 e #168. Para não haver trabalho duplicado: cada item tem um responsável na
+coluna "Dono"; ninguém escreve na branch nem nos arquivos de um item reservado
+por outro. O orquestrador não altera as branches `codex-*` e só integra esses
+PRs quando a sessão Codex os marcar como prontos (fora do rascunho).
+
 ## Regras de operação
 
 - **Isolamento:** uma worktree e uma branch por frente, criadas de `origin/main`.
@@ -61,10 +70,11 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E1.3-int | Ligar os perfis ao runtime (inspeção do worker vivo), à Web e ao `AuditService` | Opus | aguarda | merge de E1.3 e E1.5 | perfis anunciados como ativos só quando ligados |
 | E1.3-ext | Consulta externa de advisories | — | bloqueado | decisão da usuária sobre o serviço e o egress | — |
 | E1.6 | Eventos de segurança, retenção e investigação | Opus (`claude-agent/opus`) | PR #157 em rascunho (`fe484e5`, inclui o #153); Fable aprovou (2 rodadas) e a rodada final foi conferida pelo orquestrador com a sonda do revisor | #153 | 609 testes focados; inundação de 3.400 min: 43% do teto, retenção sem `warning_failed` |
-| E1.6-ctx | Abrir `security_context` por turno e passar `tool_call_id` no `InteractionService` (sem isso, as recusas de ferramenta e de workspace ficam `unbound`) | Opus | aguarda | merge de E1.6; `interaction_service.py` sem outro escritor | evento `tool.denied` gravado num turno real |
+| E1.6-ctx | Abrir `security_context` por turno e passar `tool_call_id` no `InteractionService` | **sessão Codex** (worktree `.worktrees/codex-eventos`) | **PR #168** (rascunho, aberto pela sessão Codex em 12/12 16:56) | — | evento `tool.denied` gravado num turno real |
 | E1.6-int | Emissão na autenticação HTTP (`server.py`) | — | aguarda | merge de E2-L | evento em 401/403 real |
-| E1.7 | Monitor cron de auditorias | Opus | aguarda | E1.5 | `tests/test_cron_security_monitor.py` |
-| E4.2 | Autoridade pai/filho e grant delegado | Opus | aguarda | E4.1, E1.5 | AG-01..AG-09 parciais |
+| E4.1-prazo | Prazo de tarefa consultado só para a sessão ativa | **sessão Codex** (worktree `.worktrees/codex-prazos`) | **PR #167** (rascunho, aberto pela sessão Codex em 12/12 16:54) | — | — |
+| E1.7 | Monitor cron de auditorias | Opus (`claude-agent/opus`), **reservado pelo orquestrador** | em execução (`feat/e17-monitor-auditorias`) | E1.5 (na `main`) | `tests/test_cron_security_monitor.py` |
+| E4.2 | Autoridade pai/filho e grant delegado | Opus (`claude-agent/opus`), **reservado pelo orquestrador** | em execução (`feat/e42-autoridade-delegada`) | E4.1, E1.5 (na `main`) | AG-01..AG-09 parciais |
 | E4.3 | Fila, orçamento, cancelamento, kill switch | Opus | aguarda | E4.2 | testes de admissão pesada e crash |
 | E4.4 | Cenário auditor→executor→analista | Opus + Luna | aguarda | E4.3 | cenário ponta a ponta |
 | QA-1 | Harness Playwright e baseline de UI | Astra | PR #151 em rascunho (`4c7193f`); Fable aprovou e as ressalvas foram corrigidas; CI verde; aguarda merge | — | vitest 227/227, tsc e resumo do harness verificados pelo orquestrador |
@@ -359,6 +369,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
   decisão da usuária (advisories; marcar os falsos positivos no Sonar, sem o que o
   gate da `main` segue `ERROR`/`new_security_rating` 3). Encerrado sem despachar
   trabalho.
+
+- **12/12 16:58 UTC:** a `main` está em `bffe2e2` (#166), com CI em execução. Detectada a sessão Codex (#167, #168). E4.2 e E1.7 reservados e despachados, porque o E1.5 e a E4.1 já estão na `main`.
 
 ## Como retomar
 
