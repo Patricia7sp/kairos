@@ -79,7 +79,12 @@ def finding_refs(report, project: str) -> list[dict] | None:
         return None
     refs: list[dict] = []
     seen: dict[str, int] = {}
-    for finding in report.findings:
+    # O ordinal da ocorrência não pode depender da ordem do relatório: com o
+    # mesmo fingerprint em severidades diferentes, a ordem trocada geraria um
+    # falso agravamento. Numera depois de ordenar por (fingerprint, severidade).
+    rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+    ordered = sorted(report.findings, key=lambda f: (f.fingerprint, rank[str(f.severity)]))
+    for finding in ordered:
         check = finding.detector
         if check not in scanner.DETECTOR_VERSIONS:
             return None

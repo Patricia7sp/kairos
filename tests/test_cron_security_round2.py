@@ -8,6 +8,8 @@ from test_cron_security_hardening import SECURITY_MONITOR, _result
 from test_cron_security_monitor import (
     NOW,
     create_job,
+    finding,
+    report,
     run_with,
 )
 
@@ -21,7 +23,9 @@ from kairos_cron.security_monitor import (
     occurrence_key,
 )
 from kairos_security import audit_process
+from kairos_security.audit_worker import finding_refs
 from kairos_security.events import load_security_events
+from kairos_security.models import Severity
 from kairos_security.service import AuditRunFailed
 
 #: Fixture da suíte do monitor (exportação, autoridade e serviço reais).
@@ -60,6 +64,25 @@ def test_validador_do_pai_continua_estrito_para_resultado_novo():
     with pytest.raises(audit_process.AuditProcessFailed):
         audit_process.validate_audit_result(current)
     audit_process.validate_audit_result(current, legacy=True)
+
+
+# -- 5. ordinal estável dentro do mesmo fingerprint --------------------------
+
+
+def test_ordem_trocada_das_ocorrencias_nao_gera_agravado():
+    low, critical = finding("A", Severity.LOW), finding("A", Severity.CRITICAL)
+    first = finding_refs(report([low, critical]), "p")
+    swapped = finding_refs(report([critical, low]), "p")
+    assert first == swapped
+
+    def as_run(refs):
+        run = run_with([])
+        run.result["findings"] = refs
+        run.result["counts"] = {s.value: 0 for s in Severity} | {"low": 1, "critical": 1}
+        return run
+
+    base_summary = evaluate_audit_change(None, as_run(first)).summary
+    assert not evaluate_audit_change(base_summary, as_run(swapped)).alert
 
 
 # -- 6. mutações sobreviventes --------------------------------------------
