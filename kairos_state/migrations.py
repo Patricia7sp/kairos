@@ -52,6 +52,7 @@ from kairos_state.skill_removals_schema import (
 )
 from kairos_state.skill_writer import register_skill_writer
 from kairos_state.skills_schema import SKILLS_SCHEMA_SQL
+from kairos_state.task_control_schema import TASK_CONTROL_SCHEMA_SQL
 
 __all__ = [
     "CANONICAL_TABLES",
@@ -131,6 +132,10 @@ def _v18_task_sources(conn: sqlite3.Connection) -> None:
     execute_schema(conn, TASK_SOURCES_SQL)
 
 
+def _v19_task_controls(conn: sqlite3.Connection) -> None:
+    execute_schema(conn, TASK_CONTROL_SCHEMA_SQL)
+
+
 def _v3_cron_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, CRON_SCHEMA_SQL)
 
@@ -181,6 +186,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(16, "vínculo de auditorias com selo externo de restauração", _v16_audit_restore),
     Migration(17, "registro explícito do prazo de auditoria", _v17_audit_timeout),
     Migration(18, "tarefas com fonte canônica de turno ou de auditoria", _v18_task_sources),
+    Migration(19, "vaga pesada, cancelamento em árvore e pausa de tarefas", _v19_task_controls),
 )
 
 
@@ -276,6 +282,9 @@ CANONICAL_TABLES = (
             "runtime_session_projects",
             "runtime_tasks",
             "runtime_task_dependencies",
+            "task_admission_control",
+            "task_cancel_requests",
+            "task_heavy_slot",
             "runtime_turns",
             "runtime_events",
             "runtime_approvals",
