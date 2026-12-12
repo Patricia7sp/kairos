@@ -45,8 +45,10 @@ it("isola falhas de serviço e de permissão sem perder totais iguais a zero", a
 });
 
 it("identifica a rota pendente e oferece navegação para Skills", () => {
-  emBreveView(el("main"), { titulo: "Relatórios" });
-  expect(el("h1").textContent).toBe("Relatórios");
+  const titulo = 'Relatórios <img src="x"> & histórico';
+  emBreveView(el("main"), { titulo });
+  expect(el("h1").textContent).toBe(titulo);
+  expect(document.querySelector("h1 img")).toBeNull();
   expect(el("main").textContent).toContain("Ainda não migrada");
   expect(el('a[href="#/skills"]').textContent).toContain("Ir para Skills");
 });
