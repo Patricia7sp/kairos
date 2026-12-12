@@ -84,13 +84,19 @@ async def project_session_access(request, session_id, *, sharing=False, stopping
             status_code=404,
             headers=_headers,
         )
-        if sharing or browser_operator(request) != binding["principal_id"]:
+        if sharing:
+            return denied, True
+        if browser_operator(request) != binding["principal_id"]:
+            _read_denied(request, "session")
             return denied, True
         if stopping:
             return (
                 None if trusted_project_origin(request) else _error(403, "invalid_origin")
             ), True
-        return (None if await _project(request, binding["project_id"]) else denied), True
+        if await _project(request, binding["project_id"]):
+            return None, True
+        _read_denied(request, "session")
+        return denied, True
     except _authority_errors as exc:
         _log.warning("assistant_session_unavailable", extra={"error_type": type(exc).__name__})
         return _error(503, "assistant_authority_unavailable"), True
@@ -105,6 +111,20 @@ async def visible_session_projects(request):
     except _authority_errors as exc:
         _log.warning("assistant_authority_unavailable", extra={"error_type": type(exc).__name__})
     return None, []
+
+
+def _read_denied(request, surface):
+    """404 uniforme do Assistente com o evento E1.6 global da recusa de leitura."""
+    from kairos_security.events import emit_security_event
+    from kairos_web.server import _application_home
+
+    emit_security_event(
+        "assistant.project_denied",
+        result="denied",
+        reason="read_refused",
+        target_ref=f"assistant:{surface}",
+        home=_application_home(request.app),
+    )
 
 
 def _error(status, kind):
@@ -258,6 +278,7 @@ async def project_revisions(project_id: str, request: Request):
         return JSONResponse({"revisions": revisions}, headers=_headers)
     except _authority_errors as exc:
         if isinstance(exc, RuntimeErrorInfo) and exc.code == "project_not_found":
+            _read_denied(request, "revisions")
             return _error(404, "project_not_found")
         _log.warning("assistant_authority_unavailable", extra={"error_type": type(exc).__name__})
     return _error(503, "assistant_authority_unavailable")
@@ -281,6 +302,7 @@ async def overview(
     try:
         project = await _project(request, project_id)
         if project is None:
+            _read_denied(request, "overview")
             return _error(404, "project_not_found")
         try:
             start, end = _period(day, time_zone)
@@ -307,6 +329,7 @@ async def overview(
             )
             runtime = _unavailable("source_unavailable")
         if await _project(request, project_id) is None:
+            _read_denied(request, "overview")
             return _error(404, "project_not_found")
         return JSONResponse(
             {
@@ -338,6 +361,7 @@ async def project_session(project_id: str, session_id: str, request: Request):
         return _error(401, "invalid_session_token")
     try:
         if await _project(request, project_id) is None:
+            _read_denied(request, "session")
             return _error(404, "project_not_found")
         binding = await asyncio.to_thread(_session_binding, request, session_id)
         if (
@@ -348,6 +372,7 @@ async def project_session(project_id: str, session_id: str, request: Request):
             return RedirectResponse(
                 f"/#/runtime?session={quote(session_id, safe='')}", headers=_headers
             )
+        _read_denied(request, "session")
         return _error(404, "project_not_found")
     except _authority_errors as exc:
         _log.warning("assistant_session_unavailable", extra={"error_type": type(exc).__name__})

@@ -24,8 +24,37 @@ _T = TypeVar("_T")
 AUTHORITY_LOCK_TIMEOUT = 5.0
 
 
+def _emit_binding_denial(session_id: str, bound, reason: str) -> None:
+    """Evento E1.6 da recusa, correlacionado à sessão e ao projeto do vínculo."""
+    from kairos_security.events import (
+        SecurityContext,
+        config_revision,
+        default_home,
+        emit_security_event,
+    )
+
+    home = default_home()
+    try:
+        context = SecurityContext(
+            home=home,
+            session_id=session_id,
+            project_id=bound.project,
+            policy_revision="unknown",
+            config_revision=config_revision(home),
+        )
+    except ValueError:
+        context = None
+    emit_security_event(
+        "runtime.project_denied",
+        result="denied",
+        reason=reason,
+        target_ref="runtime:turn_submit",
+        context=context,
+    )
+
+
 @contextmanager
-def _authority_guard(project_authority, bound, lock_timeout: float):
+def _authority_guard(project_authority, session_id: str, bound, lock_timeout: float):
     """Entra na guarda do vínculo traduzindo só as falhas da autoridade."""
     import sqlite3
 
@@ -39,6 +68,7 @@ def _authority_guard(project_authority, bound, lock_timeout: float):
         try:
             current = stack.enter_context(guard)
         except AuthorityDenied:
+            _emit_binding_denial(session_id, bound, "grant_unavailable")
             raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
         except BlockingIOError:
             raise RuntimeErrorInfo(
@@ -163,9 +193,10 @@ class RuntimeStore:
             if project_authority is None:
                 raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
             with _authority_guard(
-                project_authority, bound, self._authority_lock_timeout()
+                project_authority, session_id, bound, self._authority_lock_timeout()
             ) as current:
                 if current != bound:
+                    _emit_binding_denial(session_id, bound, "export_changed")
                     raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
                 return repo.admit(session_id, key, content)
 

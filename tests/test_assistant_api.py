@@ -509,3 +509,63 @@ def test_bound_creation_with_missing_authority_home_is_unavailable(projects, ass
     with start_blocking_portal() as portal, pytest.raises(RuntimeErrorInfo) as failure:
         portal.call(create)
     assert failure.value.code == "unavailable"
+
+
+def _security_events(home, code):
+    from kairos_security.events import read_security_events
+
+    return [event for event in read_security_events(home)["events"] if event["code"] == code]
+
+
+def test_bound_submit_and_creation_denials_emit_security_events(
+    projects, assistant_broker, tmp_path, monkeypatch
+):
+    from kairos_runtime import RuntimeErrorInfo
+
+    authority, roots, (first, second) = projects
+    broker_home = tmp_path / "broker-home"
+    monkeypatch.setenv("KAIROS_HOME", str(broker_home))
+    bind = authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    authority.revoke(bind)
+    broker, _ = assistant_broker
+
+    async def submit():
+        async with asyncio.timeout(5):
+            return await broker.submit("bound", "conteúdo interno", "denied")
+
+    async def create():
+        async with asyncio.timeout(5):
+            return await broker.create_project(second, REV)
+
+    with start_blocking_portal() as portal:
+        for call in (submit, create):
+            with pytest.raises(RuntimeErrorInfo) as denied:
+                portal.call(call)
+            assert denied.value.code == "project_not_found"
+
+    (submitted,) = _security_events(broker_home, "runtime.project_denied")
+    assert (submitted["session_id"], submitted["project_id"]) == ("bound", first)
+    assert (submitted["result"], submitted["reason"]) == ("denied", "grant_unavailable")
+    (created,) = _security_events(broker_home, "assistant.project_denied")
+    assert (created["reason"], created["project_id"]) == ("bind_refused", None)
+    journal = "".join(path.read_text() for path in broker_home.rglob("*") if path.is_file())
+    assert str(roots[0]) not in journal and "conteúdo interno" not in journal
+
+
+def test_web_read_denial_emits_global_security_event(projects, bound_project_sessions, tmp_path):
+    _authority, roots, (_first, second) = projects
+    client = TestClient(server.app)
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    assert client.get(f"/api/assistant/projects/{second}/overview").status_code == 404
+    assert client.get("/api/sessions/two/messages").status_code == 404
+    events = _security_events(tmp_path, "assistant.project_denied")
+    assert {(event["reason"], event["target_ref"]) for event in events} == {
+        ("read_refused", "assistant:overview"),
+        ("read_refused", "assistant:session"),
+    }
+    assert all(event["project_id"] is None and event["session_id"] is None for event in events)
+    journal = "".join(path.read_text() for path in (tmp_path / "logs").rglob("*") if path.is_file())
+    assert second not in journal and str(roots[1]) not in journal

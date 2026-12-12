@@ -189,6 +189,30 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             frozenset({"config"}),
             denial=True,
         ),
+        # Admissão de turno em sessão vinculada recusada pelo broker: o vínculo
+        # persistido dá sessão e projeto, sem depender de contexto de tarefa.
+        "runtime.project_denied": EventSpec(
+            "runtime",
+            "project_binding",
+            "session",
+            "deny",
+            _DENIED,
+            frozenset({"grant_unavailable", "export_changed"}),
+            frozenset({"config"}),
+            denial=True,
+        ),
+        # Leitura do Assistente ou criação vinculada recusada. Global: o projeto
+        # pedido vem do cliente e não é registrado; o alvo é a superfície fixa.
+        "assistant.project_denied": EventSpec(
+            "assistant",
+            "project_access",
+            "global",
+            "deny",
+            _DENIED,
+            frozenset({"read_refused", "bind_refused"}),
+            frozenset({"config"}),
+            denial=True,
+        ),
         # Emissor pendente: fronteira Docker/sandbox (kairos_runtime).
         "sandbox.denied": EventSpec(
             "runtime",

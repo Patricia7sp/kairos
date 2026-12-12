@@ -76,7 +76,14 @@ Hoje emitem eventos: recusa de ferramenta no registry, recusa do workspace
 transporte, origem, sessão desconhecida, troca de sessão, aprovação recusada,
 escopo do catálogo) e recusas dos canais Telegram (inclusive botão de
 aprovação), Slack, WhatsApp e Webhook (assinatura/token e remetente fora da
-lista). Recusas de ferramenta e de workspace só são gravadas quando o turno
+lista), e recusas de projeto do Assistente. A admissão de turno em sessão
+vinculada recusada pelo broker gera `runtime.project_denied`, vinculado à
+sessão e ao projeto do vínculo (motivo `grant_unavailable` ou
+`export_changed`). Leitura recusada no Assistente (resumo, revisões, sessão e
+WebSocket) e criação de sessão vinculada recusada geram
+`assistant.project_denied`, global, com motivo `read_refused` ou
+`bind_refused` e alvo fixo da superfície; o projeto pedido vem do cliente e
+não é registrado. Recusas de ferramenta e de workspace só são gravadas quando o turno
 abre um contexto de segurança; sem ele a negação continua valendo e a emissão
 aparece como `unbound` na degradação. Dentro de uma chamada de ferramenta, as
 recusas do workspace viram um evento por motivo com `count`.

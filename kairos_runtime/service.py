@@ -30,6 +30,18 @@ from .redaction import sanitize_payload
 from .store import RuntimeStore
 
 
+def _emit_creation_denial() -> None:
+    """Evento E1.6 global: o projeto pedido vem do cliente e não é registrado."""
+    from kairos_security.events import emit_security_event
+
+    emit_security_event(
+        "assistant.project_denied",
+        result="denied",
+        reason="bind_refused",
+        target_ref="runtime:session_create",
+    )
+
+
 class AgentRuntimeService:
     def __init__(
         self,
@@ -113,6 +125,7 @@ class AgentRuntimeService:
                 revision,
             )
         except AuthorityDenied:
+            _emit_creation_denial()
             raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
         except (OSError, FilesystemError, sqlite3.Error):
             raise RuntimeErrorInfo(
