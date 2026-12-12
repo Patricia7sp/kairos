@@ -2845,3 +2845,21 @@ explícito; `not_applicable` só vem do tipo do evento. Evento vinculado sem
 contexto de correlação não é gravado (`unbound`), e toda emissão devolve um
 resultado explícito contado em `degradation_snapshot()`; nada levanta para o
 chamador.
+
+Complementos da mesma entrega:
+
+- **Identificadores sem prosa.** `project_id`, sessão e tarefa aceitam só
+  `[A-Za-z0-9_.:-]`; rótulos exibíveis com espaço viram `label-<digest>` por
+  `project_ref`. Um rótulo livre cabia uma frase de raciocínio inteira.
+- **Cota de negações globais.** Negações sem autenticação (cookie, assinatura,
+  remetente) são limitadas a 60 por minuto por tipo/motivo/alvo; o excedente
+  é `suppressed`, contado na degradação. Sem cota, tráfego anônimo esgotaria o
+  teto e as negações vinculadas legítimas passariam a ser recusadas.
+- **Retenção.** Padrão de 30 dias, teto de 8 MiB, aviso mínimo de 24 h,
+  configuráveis em `security_events`. Configuração inválida não descarta.
+  Pressão começa em 80% do teto e nunca toca o segmento do dia. No teto, a
+  gravação é recusada (`storage_full`) em vez de sobrescrever. Hold de
+  incidente bloqueia o descarte e zera o aviso anterior.
+- **Investigação.** Só leitura, regras fixas, confiança máxima 0,8 e status
+  sempre `hypothesis`. Diário ausente ou inválido é `unavailable`/`error` com
+  limitação explícita, nunca resultado limpo.
