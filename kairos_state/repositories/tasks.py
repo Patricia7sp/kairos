@@ -76,6 +76,39 @@ class TaskRepository:
             previous = self._previous(db, request)
             return None if previous is None else self._task(db, previous)
 
+    def audit_task(self, task_id: str, principal: str):
+        """Tarefa de coleta com sua AuditRun; outro operador recebe o mesmo que inexistente."""
+        with self._state.connection() as db:
+            row = db.execute(
+                "SELECT t.*,r.execution_state,r.policy_outcome,r.result_json,r.error_code,"
+                "r.scope_digest AS snapshot_digest,r.project AS run_project,"
+                "r.revision AS run_revision,r.principal AS run_principal "
+                "FROM runtime_tasks t JOIN audit_runs r ON r.id=t.audit_run_id "
+                "WHERE t.id=? AND t.principal_id=? AND t.kind='audit'",
+                (task_id, principal),
+            ).fetchone()
+            if row is None or (row["run_principal"], row["run_project"], row["run_revision"]) != (
+                row["principal_id"],
+                row["project_id"],
+                row["revision"],
+            ):
+                raise _denied("reference_denied")
+            return row
+
+    def child_references(self, row) -> tuple[str, tuple[TaskReference, ...]]:
+        """Referências do contexto, conferidas de novo contra o projeto da tarefa."""
+        import json
+
+        from kairos_integration.task_contract import REFERENCE_KINDS, TaskReference
+
+        context = json.loads(row["context_json"])
+        references = tuple(TaskReference(kind, ident) for kind, ident in context["references"])
+        scope = _Scope(row["principal_id"], row["project_id"], row["revision"])
+        with self._state.connection() as db:
+            for reference in references:
+                _check_reference(db, scope, reference, REFERENCE_KINDS)
+        return context["objective"], references
+
     def parent_session(self, parent_id: str, principal: str, project: str) -> str | None:
         """Sessão do pai, para correlacionar o evento de recusa ao projeto certo."""
         with self._state.connection() as db:
@@ -203,6 +236,13 @@ class TaskRepository:
 
         for reference in request.references:
             _check_reference(db, request, reference, REFERENCE_KINDS)
+
+
+class _Scope:
+    __slots__ = ("principal", "project", "revision")
+
+    def __init__(self, principal, project, revision):
+        self.principal, self.project, self.revision = principal, project, revision
 
 
 def _check_reference(db, request, reference: TaskReference, kinds) -> None:

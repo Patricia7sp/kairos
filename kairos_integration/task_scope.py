@@ -45,6 +45,7 @@ DENIAL_CODES = frozenset(
         "generation_changed",
         "deadline_exceeded",
         "output_invalid",
+        "result_unavailable",
     }
 )
 

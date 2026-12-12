@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import signal
 import subprocess
@@ -57,6 +58,40 @@ _RESULT_KEYS = {
     "counts",
     "findings",
 }
+
+
+#: Ambiente do coletor: só o que o interpretador e a medição de cobertura usam.
+#: Credenciais e tokens do processo pai nunca chegam ao filho.
+_WORKER_ENV = frozenset(
+    {
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "KAIROS_HOME",
+        "COVERAGE_PROCESS_START",
+        "COVERAGE_FILE",
+        "KAIROS_COVERAGE_ROOT",
+    }
+)
+
+
+def worker_environment(environ) -> dict[str, str]:
+    """Allowlist explícita; um nome novo de variável não passa por omissão."""
+    return {key: value for key, value in environ.items() if key in _WORKER_ENV}
+
+
+def validate_report(execution_state, policy_outcome, result) -> tuple[str, str, dict]:
+    """Confere um relatório persistido contra o mesmo contrato da saída do filho."""
+    return _validated_report(
+        {
+            "status": "ok",
+            "execution_state": execution_state,
+            "policy_outcome": policy_outcome,
+            "result": result,
+        }
+    )
 
 
 class AuditProcessTimedOut(RuntimeError):
@@ -293,6 +328,7 @@ def run_snapshot(
             pass_fds=(collector_fd,),
             close_fds=True,
             cwd=_ROOT,
+            env=worker_environment(os.environ),
         )
     except OSError:
         raise AuditProcessFailed("audit_execution_failed") from None

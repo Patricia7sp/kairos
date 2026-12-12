@@ -9,19 +9,24 @@ backend autenticado, nunca do texto do modelo.
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 import time
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
+from types import MappingProxyType
 
 from kairos_integration.task_contract import (
     OBJECTIVE_LIMIT,
     AuditTask,
     AuditTaskRequest,
+    ChildContext,
+    ChildResult,
 )
 from kairos_integration.task_scope import SNAPSHOT_STATIC, DelegationDenied
+from kairos_security.audit_process import AuditProcessFailed, validate_report
 from kairos_security.service import AuditRunFailed, AuditService, _storage_errors
 from kairos_state.repositories.tasks import TaskRepository
 from kairos_tools.authorization import (
@@ -36,6 +41,24 @@ from kairos_tools.authorization import (
 __all__ = ["DelegationBlocked", "TaskService"]
 
 _IDENT = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+
+class _Bound:
+    """Vista mínima da tarefa gravada para classificar uma recusa da autoridade."""
+
+    __slots__ = ("deadline", "generation")
+
+    def __init__(self, row):
+        self.deadline = row["deadline"]
+        self.generation = row["authority_generation"]
+
+
+def _frozen(value):
+    if isinstance(value, dict):
+        return MappingProxyType({key: _frozen(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_frozen(item) for item in value)
+    return value
 
 
 class DelegationBlocked(DelegationDenied):
@@ -114,6 +137,45 @@ class TaskService:
         except AuthorityDenied:
             raise DelegationDenied("grant_unavailable") from None
 
+    def child_context(self, task_id: str, *, principal: str) -> ChildContext:
+        """Somente objetivo, contrato e referências verificadas; nada de grant ou ambiente."""
+        with _storage_errors():
+            row = self._tasks.audit_task(task_id, principal)
+            objective, references = self._tasks.child_references(row)
+        return ChildContext(task_id, objective, references=references)
+
+    def deliver_result(self, task_id: str, *, principal: str) -> ChildResult:
+        """Entrega ao pai a saída do filho como dado, depois de revalidar autoridade e contrato."""
+        with _storage_errors():
+            row = self._tasks.audit_task(task_id, principal)
+            task = _Bound(row)
+            try:
+                with self._authority.delegation_ancestor(
+                    principal, row["project_id"], row["revision"], row["grant_ref"]
+                ) as ancestor:
+                    current = (ancestor.generation, scope_digest(ancestor.scope))
+            except AuthorityDenied:
+                raise DelegationDenied(self._denial_code(task, expired=False)) from None
+            if current != (row["authority_generation"], row["snapshot_digest"]):
+                raise DelegationDenied("generation_changed")
+            if row["result_json"] is None:
+                raise DelegationDenied("result_unavailable")
+            try:
+                state, outcome, data = validate_report(
+                    row["execution_state"], row["policy_outcome"], json.loads(row["result_json"])
+                )
+            except (AuditProcessFailed, ValueError):
+                raise DelegationDenied("output_invalid") from None
+        return ChildResult(
+            task_id,
+            row["audit_run_id"],
+            row["project_id"],
+            row["revision"],
+            state,
+            outcome,
+            _frozen(data),
+        )
+
     def _dispatch(
         self,
         request: AuditTaskRequest,
@@ -153,8 +215,8 @@ class TaskService:
             timeout=timeout,
         )
 
-    def _denial_code(self, task: AuditTask) -> str:
-        if task.deadline <= time.time():
+    def _denial_code(self, task, *, expired: bool = True) -> str:
+        if expired and task.deadline <= time.time():
             return "deadline_exceeded"
         try:
             if self._authority.generation() != task.generation:
