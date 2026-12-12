@@ -1,0 +1,225 @@
+"""Admissão de um filho de coleta: tarefa, AuditRun e relações numa transação só."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from kairos_state.audit_guard import AuditStateGuard
+from kairos_state.repositories.audits import AuditRunRepository
+
+if TYPE_CHECKING:
+    from kairos_integration.task_contract import AuditTask, AuditTaskRequest, TaskReference
+    from kairos_integration.task_scope import TaskProfile
+    from kairos_tools.authorization import DelegationAncestor
+
+__all__ = ["TaskRepository"]
+
+#: Estados do turno do pai em que ainda cabe admitir filhos. `cancelling` e os
+#: terminais recusam: nenhum filho depois de iniciado o cancelamento do pai.
+_PARENT_ACTIVE = frozenset({"queued", "starting", "running", "waiting_approval"})
+
+
+def _denied(code: str):
+    from kairos_integration.task_scope import DelegationDenied
+
+    return DelegationDenied(code)
+
+
+class TaskRepository:
+    def __init__(self, db_path: Path, anchor: Path, authority_home: Path):
+        self._state = AuditStateGuard(db_path, anchor, authority_home)
+
+    def _task(self, db, row, depends_on=None) -> AuditTask:
+        from kairos_integration.task_contract import AuditTask
+        from kairos_integration.task_scope import TaskScope
+
+        if depends_on is None:
+            depends_on = tuple(
+                sorted(
+                    dependency[0]
+                    for dependency in db.execute(
+                        "SELECT depends_on FROM runtime_task_dependencies WHERE task_id=?",
+                        (row["id"],),
+                    )
+                )
+            )
+        return AuditTask(
+            row["id"],
+            row["audit_run_id"],
+            row["parent_id"],
+            depends_on,
+            row["deadline"],
+            row["authority_generation"],
+            row["scope_digest"],
+            TaskScope.from_json(row["scope_json"]),
+        )
+
+    @staticmethod
+    def _previous(db, request: AuditTaskRequest):
+        previous = db.execute(
+            "SELECT * FROM runtime_tasks WHERE principal_id=? AND project_id=? AND idempotency_key=?",
+            (request.principal, request.project, request.idempotency_key),
+        ).fetchone()
+        if previous is not None and (
+            previous["kind"] != "audit" or previous["request_digest"] != request.digest()
+        ):
+            from kairos_state.repositories.audits import AuditRequestConflict
+
+            raise AuditRequestConflict()
+        return previous
+
+    def existing(self, request: AuditTaskRequest) -> AuditTask | None:
+        with self._state.connection() as db:
+            previous = self._previous(db, request)
+            return None if previous is None else self._task(db, previous)
+
+    def parent_session(self, parent_id: str, principal: str, project: str) -> str | None:
+        """Sessão do pai, para correlacionar o evento de recusa ao projeto certo."""
+        with self._state.connection() as db:
+            row = db.execute(
+                "SELECT session_id FROM runtime_tasks WHERE id=? AND principal_id=? "
+                "AND project_id=? AND kind='runtime'",
+                (parent_id, principal, project),
+            ).fetchone()
+        return None if row is None else row["session_id"]
+
+    def admit_audit_child(
+        self,
+        request: AuditTaskRequest,
+        *,
+        ancestor: DelegationAncestor,
+        profile: TaskProfile,
+        task_id: str,
+        run_id: str,
+        snapshot_digest: str,
+        collector: tuple[int, int],
+    ) -> tuple[AuditTask, bool]:
+        """Valida pai, irmãos, referências e escopo, e grava tudo ou nada."""
+        from kairos_integration.task_scope import TaskScope, delegate_scope
+
+        with self._state.connection(write=True) as db:
+            previous = self._previous(db, request)
+            if previous is not None:
+                return self._task(db, previous), False
+            now = time.time()
+            parent = self._parent(db, request, now)
+            self._check_dependencies(db, request)
+            self._check_references(db, request)
+            scope = delegate_scope(
+                TaskScope.from_json(parent["scope_json"]),
+                profile,
+                project=request.project,
+                revision=request.revision,
+                tools=request.tools,
+                destinations=request.destinations,
+                limits=dict(request.limits),
+            )
+            deadline = min(parent["deadline"], ancestor.expires, now + profile.max_duration)
+            if deadline <= now:
+                raise _denied("deadline_exceeded")
+            AuditRunRepository.insert_running(
+                db,
+                run_id=run_id,
+                principal=request.principal,
+                project=request.project,
+                revision=request.revision,
+                profile=profile.name,
+                key=f"task:{task_id}",
+                scope_digest=snapshot_digest,
+                collector=collector,
+            )
+            context = {
+                "objective": request.objective,
+                "references": [[item.kind, item.id] for item in request.references],
+            }
+            db.execute(
+                "INSERT INTO runtime_tasks(id,kind,audit_run_id,principal_id,project_id,revision,"
+                "parent_id,idempotency_key,request_digest,grant_ref,authority_generation,deadline,"
+                "can_delegate,scope_json,scope_digest,context_json) "
+                "VALUES (?,'audit',?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
+                (
+                    task_id,
+                    run_id,
+                    request.principal,
+                    request.project,
+                    request.revision,
+                    request.parent_id,
+                    request.idempotency_key,
+                    request.digest(),
+                    ancestor.ref,
+                    ancestor.generation,
+                    deadline,
+                    scope.to_json(),
+                    scope.digest(),
+                    json.dumps(context, ensure_ascii=False),
+                ),
+            )
+            dependencies = tuple(sorted(set(request.depends_on)))
+            db.executemany(
+                "INSERT INTO runtime_task_dependencies(task_id,depends_on,parent_id) VALUES (?,?,?)",
+                ((task_id, dependency, request.parent_id) for dependency in dependencies),
+            )
+            row = db.execute("SELECT * FROM runtime_tasks WHERE id=?", (task_id,)).fetchone()
+            return self._task(db, row, dependencies), True
+
+    @staticmethod
+    def _parent(db, request: AuditTaskRequest, now: float):
+        parent = db.execute(
+            "SELECT p.*,t.state AS turn_state FROM runtime_tasks p "
+            "LEFT JOIN runtime_turns t ON t.id=p.turn_id "
+            "WHERE p.id=? AND p.principal_id=? AND p.project_id=? AND p.revision=?",
+            (request.parent_id, request.principal, request.project, request.revision),
+        ).fetchone()
+        if parent is None:
+            raise _denied("parent_unavailable")
+        if parent["parent_id"] is not None or parent["kind"] != "runtime":
+            raise _denied("recursive_delegation")
+        if not parent["can_delegate"]:
+            raise _denied("delegation_not_granted")
+        if parent["turn_state"] == "cancelling":
+            raise _denied("parent_cancelling")
+        if parent["turn_state"] not in _PARENT_ACTIVE or parent["scope_json"] is None:
+            raise _denied("parent_unavailable")
+        if parent["deadline"] <= now:
+            raise _denied("deadline_exceeded")
+        return parent
+
+    @staticmethod
+    def _check_dependencies(db, request: AuditTaskRequest) -> None:
+        for dependency in request.depends_on:
+            sibling = db.execute(
+                "SELECT 1 FROM runtime_tasks WHERE id=? AND parent_id=?",
+                (dependency, request.parent_id),
+            ).fetchone()
+            if sibling is None:
+                raise _denied("dependency_denied")
+
+    @staticmethod
+    def _check_references(db, request: AuditTaskRequest) -> None:
+        from kairos_integration.task_contract import REFERENCE_KINDS
+
+        for reference in request.references:
+            _check_reference(db, request, reference, REFERENCE_KINDS)
+
+
+def _check_reference(db, request, reference: TaskReference, kinds) -> None:
+    if reference.kind == "credential":
+        raise _denied("credential_denied")
+    if reference.kind not in kinds or type(reference.id) is not str:
+        raise _denied("reference_denied")
+    if reference.kind == "task":
+        row = db.execute(
+            "SELECT 1 FROM runtime_tasks WHERE id=? AND principal_id=? AND project_id=? "
+            "AND revision=?",
+            (reference.id, request.principal, request.project, request.revision),
+        ).fetchone()
+    else:
+        row = db.execute(
+            "SELECT 1 FROM audit_runs WHERE id=? AND principal=? AND project=? AND revision=?",
+            (reference.id, request.principal, request.project, request.revision),
+        ).fetchone()
+    if row is None:
+        raise _denied("reference_denied")

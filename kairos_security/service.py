@@ -127,6 +127,33 @@ class AuditService:
                     require(current == scope)
         return run_id
 
+    def collect_admitted(
+        self, run_id, *, principal, project, revision, grant, scope, collector_fd, timeout
+    ) -> None:
+        """Coleta de uma admissão já confirmada por outro serviço canônico (tarefa delegada).
+
+        A confirmação final revalida o mesmo grant, como em ``submit``.
+        """
+        with _storage_errors():
+            self._collect(
+                run_id,
+                principal=principal,
+                project=project,
+                revision=revision,
+                grant=grant,
+                scope=scope,
+                collector_fd=collector_fd,
+                timeout=timeout,
+            )
+            with self._authority.snapshot_access(principal, project, revision, grant) as current:
+                require(current == scope)
+
+    def block_admitted(self, run_id: str, code: str) -> None:
+        """Encerra antes de liberar o snapshot: autorização ou prazo, com código sanitizado."""
+        require(code in ("authority_denied", "deadline_exceeded"))
+        with _storage_errors():
+            self._fail(run_id, code)
+
     def get(self, run_id: str, *, principal: str, grant: str) -> AuditRun:
         """A leitura exige o mesmo principal e permissão vigente de ler a revisão."""
         with _storage_errors(), self._authorized_run(run_id, principal, grant) as admitted:
@@ -182,7 +209,9 @@ class AuditService:
             self._runs.finish(run_id, execution_state="cancelled", policy_outcome="unknown")
         return True
 
-    def _collect(self, run_id, *, principal, project, revision, grant, scope, collector_fd):
+    def _collect(
+        self, run_id, *, principal, project, revision, grant, scope, collector_fd, timeout=None
+    ):
         if self._finish_if_cancelled(run_id):
             return
         try:
@@ -194,7 +223,7 @@ class AuditService:
                 grant=grant,
                 scope=scope,
                 collector_fd=collector_fd,
-                timeout=self._timeout,
+                timeout=self._timeout if timeout is None else timeout,
                 checkpoint=(self._db_path, self._anchor, run_id),
             )
         except AuthorityDenied:

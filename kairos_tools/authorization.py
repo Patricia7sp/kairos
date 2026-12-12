@@ -43,7 +43,8 @@ DELEGATED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS delegated_grants (
     id TEXT PRIMARY KEY, task_id TEXT NOT NULL, adapter TEXT NOT NULL, action TEXT NOT NULL,
     principal TEXT NOT NULL, project TEXT NOT NULL, revision TEXT NOT NULL,
-    scope_digest TEXT NOT NULL, ancestor TEXT NOT NULL, epoch INTEGER NOT NULL,
+    scope_digest TEXT NOT NULL, effective_digest TEXT NOT NULL, ancestor TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
     issued REAL NOT NULL, issued_boot_ns INTEGER NOT NULL, boot_id TEXT NOT NULL,
     expires REAL NOT NULL, deadline INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
     UNIQUE(task_id, adapter, action))
@@ -345,6 +346,7 @@ class AuditAuthority(AuthorityStore):
         project: str,
         revision: str,
         scope_digest: str,
+        effective_digest: str,
         ancestor: str,
         deadline: float,
     ) -> str:
@@ -357,8 +359,10 @@ class AuditAuthority(AuthorityStore):
             type(task_id) is str
             and 0 < len(task_id) <= 128
             and (adapter, action) == (AUDIT_COLLECTOR_ADAPTER, READ_SNAPSHOT)
-            and type(scope_digest) is str
-            and re.fullmatch(r"[a-f0-9]{64}", scope_digest)
+            and all(
+                type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in (scope_digest, effective_digest)
+            )
             and type(deadline) in (int, float)
             and math.isfinite(deadline)
         )
@@ -381,15 +385,25 @@ class AuditAuthority(AuthorityStore):
             current = SnapshotAccess(row["root_identity"], row["fingerprint"], row["epoch"])
             require(_digest_of(current) == scope_digest)
             db.execute(DELEGATED_SCHEMA)
-            binding = (principal, project, revision, scope_digest, ancestor, row["epoch"], deadline)
+            binding = (
+                principal,
+                project,
+                revision,
+                scope_digest,
+                effective_digest,
+                ancestor,
+                row["epoch"],
+                deadline,
+            )
             existing = db.execute(
-                """SELECT id,principal,project,revision,scope_digest,ancestor,epoch,expires,revoked
+                """SELECT id,principal,project,revision,scope_digest,effective_digest,ancestor,epoch,
+                expires,revoked
                 FROM delegated_grants WHERE task_id=? AND adapter=? AND action=?""",
                 (task_id, adapter, action),
             ).fetchone()
             if existing is not None:
                 require(
-                    tuple(existing)[1:8] == binding
+                    tuple(existing)[1:9] == binding
                     and not existing["revoked"]
                     and _delegated_grant(db, now, principal, project, revision, ref=existing["id"])
                     is not None
@@ -399,14 +413,14 @@ class AuditAuthority(AuthorityStore):
             ref = "dg_" + secrets.token_hex(32)
             db.execute(
                 """INSERT INTO delegated_grants (id,task_id,adapter,action,principal,project,revision,
-                scope_digest,ancestor,epoch,issued,issued_boot_ns,boot_id,expires,deadline)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                scope_digest,effective_digest,ancestor,epoch,issued,issued_boot_ns,boot_id,expires,
+                deadline) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     ref,
                     task_id,
                     adapter,
                     action,
-                    *binding[:6],
+                    *binding[:7],
                     now.utc,
                     now.boot_ns,
                     now.generation,

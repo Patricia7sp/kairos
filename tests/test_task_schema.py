@@ -3,6 +3,7 @@
 import sqlite3
 import time
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 from runtime_support import capabilities
@@ -64,15 +65,34 @@ def legacy_db(tmp_path):
                 project=_bound(root),
             )
             repo.bind_thread(session, f"thread-{session}", capabilities("text"))
-        from kairos_integration.task_contract import RuntimeTaskGrant, RuntimeTaskRequest
 
+        # Linhas no formato da v17, gravadas como a versão anterior gravava.
         def admit(session, key, parent=None, depends_on=()):
-            return repo.record_runtime_task(
-                RuntimeTaskRequest(
-                    OWNER, PROJECT, REVISION, session, key, "objetivo", parent, depends_on
+            turn = repo.admit(session, f"task:{key}", "objetivo")
+            db.execute(
+                "INSERT INTO runtime_tasks(id,turn_id,session_id,principal_id,project_id,revision,"
+                "parent_id,idempotency_key,request_digest,grant_ref,authority_generation,"
+                "deadline,can_delegate) VALUES (?,?,?,?,?,?,?,?,?,'grant','generation-1',?,?)",
+                (
+                    key,
+                    turn,
+                    session,
+                    OWNER,
+                    PROJECT,
+                    REVISION,
+                    parent,
+                    key,
+                    "c" * 64,
+                    9999999999,
+                    int(parent is None),
                 ),
-                RuntimeTaskGrant("grant", "generation-1", 9999999999, True),
             )
+            db.executemany(
+                "INSERT INTO runtime_task_dependencies VALUES (?,?,?)",
+                ((key, dependency, parent) for dependency in depends_on),
+            )
+            db.commit()
+            return SimpleNamespace(id=key, turn_id=turn)
 
         parent = admit("parent", "p")
         child = admit("child", "c", parent.id)

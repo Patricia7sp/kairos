@@ -1,0 +1,171 @@
+"""Delegação controlada de coleta estática a uma tarefa filha (E4.2).
+
+``TaskService`` não executa nada por conta própria: ele valida a relação com o
+pai, admite a tarefa e a ``AuditRun`` na mesma transação do estado e entrega a
+coleta ao ``AuditService`` com um grant delegado próprio. O grant ancestral é a
+concessão administrativa ``delegate_snapshot_audit``; o principal vem sempre do
+backend autenticado, nunca do texto do modelo.
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+import time
+import uuid
+from contextlib import ExitStack
+from pathlib import Path
+
+from kairos_integration.task_contract import (
+    OBJECTIVE_LIMIT,
+    AuditTask,
+    AuditTaskRequest,
+)
+from kairos_integration.task_scope import SNAPSHOT_STATIC, DelegationDenied
+from kairos_security.service import AuditRunFailed, AuditService, _storage_errors
+from kairos_state.repositories.tasks import TaskRepository
+from kairos_tools.authorization import (
+    AUDIT_COLLECTOR_ADAPTER,
+    READ_SNAPSHOT,
+    AuditAuthority,
+    AuthorityDenied,
+    DelegationAncestor,
+    scope_digest,
+)
+
+__all__ = ["DelegationBlocked", "TaskService"]
+
+_IDENT = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+
+class DelegationBlocked(DelegationDenied):
+    """A tarefa foi admitida, mas o efeito foi bloqueado antes de liberar o snapshot."""
+
+    def __init__(self, code: str, task: AuditTask):
+        super().__init__(code)
+        self.task = task
+
+
+def _validate(request: AuditTaskRequest) -> None:
+    if not isinstance(request, AuditTaskRequest):
+        raise DelegationDenied("invalid_request")
+    identifiers = (
+        request.principal,
+        request.project,
+        request.revision,
+        request.parent_id,
+        request.idempotency_key,
+        *request.depends_on,
+    )
+    if any(type(value) is not str or not _IDENT.fullmatch(value) for value in identifiers):
+        raise DelegationDenied("invalid_request")
+    if (
+        type(request.objective) is not str
+        or not request.objective.strip()
+        or len(request.objective) > OBJECTIVE_LIMIT
+        or len(set(request.depends_on)) != len(request.depends_on)
+    ):
+        raise DelegationDenied("invalid_request")
+
+
+class TaskService:
+    def __init__(
+        self,
+        authority: AuditAuthority,
+        db_path: Path,
+        *,
+        anchor: Path,
+        audit: AuditService | None = None,
+    ):
+        self._authority = authority
+        self._audit = (
+            audit if audit is not None else AuditService(authority, db_path, anchor=anchor)
+        )
+        self._tasks = TaskRepository(db_path.absolute(), anchor.absolute(), authority.home)
+
+    def delegate_audit(self, request: AuditTaskRequest, *, ancestor_grant: str) -> AuditTask:
+        """Admite o filho e despacha a coleta uma vez. A repetição só devolve a referência."""
+        _validate(request)
+        try:
+            with _storage_errors(), ExitStack() as collection:
+                with self._authority.delegation_ancestor(
+                    request.principal, request.project, request.revision, ancestor_grant
+                ) as ancestor:
+                    existing = self._tasks.existing(request)
+                    if existing is not None:
+                        return existing
+                    collector = collection.enter_context(
+                        self._authority.collector_lock(recover=True, descriptor=True)
+                    )
+                    if collector is None:
+                        raise AuditRunFailed("audit_capacity_unavailable")
+                    task, created = self._tasks.admit_audit_child(
+                        request,
+                        ancestor=ancestor,
+                        profile=SNAPSHOT_STATIC,
+                        task_id=uuid.uuid4().hex,
+                        run_id="run_" + secrets.token_hex(32),
+                        snapshot_digest=scope_digest(ancestor.scope),
+                        collector=collector.identity,
+                    )
+                if created:
+                    self._dispatch(request, task, ancestor, collector.descriptor)
+                return task
+        except AuthorityDenied:
+            raise DelegationDenied("grant_unavailable") from None
+
+    def _dispatch(
+        self,
+        request: AuditTaskRequest,
+        task: AuditTask,
+        ancestor: DelegationAncestor,
+        collector_fd: int,
+    ) -> None:
+        """Despacho canônico após o commit: grant delegado, prazo e coleta."""
+        if task.deadline <= time.time():
+            self._block(task, "deadline_exceeded")
+        try:
+            delegated = self._authority.issue_delegated(
+                task_id=task.id,
+                adapter=AUDIT_COLLECTOR_ADAPTER,
+                action=READ_SNAPSHOT,
+                principal=request.principal,
+                project=request.project,
+                revision=request.revision,
+                scope_digest=scope_digest(ancestor.scope),
+                effective_digest=task.scope_digest,
+                ancestor=ancestor.ref,
+                deadline=task.deadline,
+            )
+        except AuthorityDenied:
+            self._block(task, self._denial_code(task))
+        timeout = min(task.scope.limits["timeout_seconds"], task.deadline - time.time())
+        if timeout <= 0:
+            self._block(task, "deadline_exceeded")
+        self._audit.collect_admitted(
+            task.audit_run_id,
+            principal=request.principal,
+            project=request.project,
+            revision=request.revision,
+            grant=delegated,
+            scope=ancestor.scope,
+            collector_fd=collector_fd,
+            timeout=timeout,
+        )
+
+    def _denial_code(self, task: AuditTask) -> str:
+        if task.deadline <= time.time():
+            return "deadline_exceeded"
+        try:
+            if self._authority.generation() != task.generation:
+                return "generation_changed"
+        except (AuthorityDenied, OSError):
+            pass
+        return "grant_unavailable"
+
+    def _block(self, task: AuditTask, code: str):
+        self._audit.block_admitted(
+            task.audit_run_id,
+            "deadline_exceeded" if code == "deadline_exceeded" else "authority_denied",
+        )
+        raise DelegationBlocked(code, task)
