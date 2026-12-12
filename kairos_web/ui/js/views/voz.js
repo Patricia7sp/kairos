@@ -183,6 +183,7 @@ export async function vozView(root, _route, { signal } = {}) {
       root.querySelector(".k-voz__chat-link").href = `#/chat?session=${encodeURIComponent(id)}`;
       return true;
     } catch (error) {
+      if (disposed || requestGeneration !== generation) return;
       if (error?.status === 404) {
         forgetSession(id);
         sessionId = "";
@@ -191,7 +192,7 @@ export async function vozView(root, _route, { signal } = {}) {
         root.querySelector(".k-voz__chat-link").href = "#/chat";
         return "invalid";
       }
-      if (!disposed && requestGeneration === generation) status.textContent = "Não foi possível carregar o histórico da conversa.";
+      status.textContent = "Não foi possível carregar o histórico da conversa.";
       return "error";
     }
   };
@@ -227,7 +228,8 @@ export async function vozView(root, _route, { signal } = {}) {
         client = null;
         openingPromise = null;
         if (!disposed) {
-          status.textContent = "Conexão encerrada; tente enviar novamente.";
+          setState("idle", "Conexão encerrada");
+          status.textContent = "Confira o histórico antes de reenviar.";
           onOpenReject?.(new Error("Conexão encerrada ao abrir o chat."));
         }
         onOpenResolve = null;
@@ -260,7 +262,7 @@ export async function vozView(root, _route, { signal } = {}) {
           if (last) last.removeAttribute("data-live-reply");
           transcript = "";
           setState("idle", "Pronto quando você estiver");
-          status.textContent = "";
+          status.textContent = answer ? "Resposta recebida." : "Turno concluído.";
           speak(answer);
         }
         if (event.type === "turn_error") {
@@ -410,6 +412,7 @@ export async function vozView(root, _route, { signal } = {}) {
         forgetSession(last);
       }
     } catch (error) {
+      if (disposed || requestGeneration !== generation) return;
       if (error?.status === 404) {
         forgetSession(last);
       } else {

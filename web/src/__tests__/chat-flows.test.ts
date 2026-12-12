@@ -352,7 +352,7 @@ describe("fluxos reais do Chat", () => {
     menu.focus();
     menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(socket.closeCalls).toHaveLength(0);
-    root.querySelector("[data-chat-stop]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(socket.closeCalls).toHaveLength(1);
     expect(input.disabled).toBe(true);
     event("delta", "ignorar");

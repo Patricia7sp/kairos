@@ -72,12 +72,14 @@ describe("central de voz", () => {
     if (failure === "close") Socket.last.close();
     else emit("turn_error");
     expect(document.querySelector("[data-live-reply]")).toBeNull();
+    expect(el("[data-state]").textContent).not.toContain("pensando");
     el<HTMLTextAreaElement>("#voz-input").value = "Continuar";
     el<HTMLFormElement>("[data-form]").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(Socket.last.sent.at(-1)?.content).toBe("Continuar"));
     emit("turn_start");
     emit("delta", "Segunda resposta");
     emit("turn_end");
+    expect(el("[data-status]").textContent).toContain("Resposta recebida");
     const answers = document.querySelectorAll(".k-voz__message--assistant");
     expect(Array.from(answers, item => item.textContent)).toEqual(["Trecho anterior", "Segunda resposta"]);
     dispose();

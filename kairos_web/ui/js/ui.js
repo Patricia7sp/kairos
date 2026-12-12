@@ -24,7 +24,7 @@ export function temaAtual() {
   try {
     return localStorage.getItem(CHAVE_TEMA) || "dark";
   } catch {
-    return document.documentElement.getAttribute("data-theme") || "dark";
+    return document.documentElement.getAttribute("data-theme") || "auto";
   }
 }
 

@@ -95,6 +95,7 @@ test('chat com serviço real, provedor HTTP local e histórico após F5', async 
   await expect(voz.locator('[data-voice-notice]')).toBeVisible();
   await expect(voz.locator('[data-accept-voice]')).toBeFocused();
   await expect(voz.locator('[data-accept-voice]')).toBeInViewport();
+  expect(await voz.locator('[data-accept-voice]').evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
   await page.screenshot({ path: info.outputPath('consentimento.png') });
   await voz.locator('[data-cancel-voice]').click();
   await expect(voz.locator('[data-mic]')).toBeFocused();
@@ -104,11 +105,12 @@ test('chat com serviço real, provedor HTTP local e histórico após F5', async 
   await expect(voz.locator('[data-presence]')).toHaveAttribute('data-presence', 'listening');
   await page.evaluate(() => {
     const event = new Event('result');
-    event.results = [[{ transcript: 'Revisar meu plano' }]];
+    event.results = [Object.assign([{ transcript: 'Revisar meu plano' }], { isFinal: true })];
     window.ultimaEscuta.dispatchEvent(event);
     window.ultimaEscuta.dispatchEvent(new Event('end'));
   });
   await expect(voz.locator('textarea')).toHaveValue('');
+  await expect(voz.locator('[data-use-transcript]')).toBeFocused();
   await voz.locator('[data-use-transcript]').click();
   await expect(voz.locator('textarea')).toHaveValue('Revisar meu plano');
   await voz.locator('[data-speak]').check();

@@ -78,6 +78,7 @@ it("mantém a escolha visual mesmo com armazenamento bloqueado", () => {
   expect(temaAtual()).toBe("auto");
   aplicarTema("light");
   expect(document.documentElement.dataset.theme).toBe("light");
+  expect(temaAtual()).toBe("light");
 });
 
 it("anuncia avisos como texto e remove cada um no seu próprio prazo", () => {

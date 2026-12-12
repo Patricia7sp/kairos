@@ -352,6 +352,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   let probeGeneration = 0;
   let refreshProtectedSelection;
   let historyPanel;
+  let handleEscape;
   const dispose = () => {
     if (disposed) return;
     disposed = true;
@@ -360,6 +361,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     if (frame != null) cancelAnimationFrame(frame);
     frame = null;
     historyPanel?.dispose();
+    if (handleEscape) document.removeEventListener("keydown", handleEscape);
     if (refreshProtectedSelection) removeEventListener("focus", refreshProtectedSelection);
     client?.close();
   };
@@ -997,13 +999,15 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       void connectSession();
     };
     stopButton.addEventListener("click", interrupt);
-    chat.addEventListener("keydown", (event) => {
+    handleEscape = (event) => {
+      if (event.target !== document.body && !chat.contains(event.target)) return;
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || event.repeat) return;
       if (disposed || document.querySelector('[data-sidebar][data-open="true"], dialog[open]')) return;
       if (chat.dataset.historyOpen === "true") toggleHistory(false);
       else if (!panel.hidden) toggleContext(false);
       else interrupt();
-    });
+    };
+    document.addEventListener("keydown", handleEscape);
     input.addEventListener("input", () => {
       if (!delivery.hidden) {
         markPending(sessionId, false);
