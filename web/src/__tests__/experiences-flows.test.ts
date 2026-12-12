@@ -59,6 +59,38 @@ it("desmontar remove também o listener de envio do formulário", async () => {
   expect(http).toHaveBeenCalledOnce();
 });
 
+async function changeWhileLoading() {
+  const first = pendingRequest();
+  const latest = pendingRequest();
+  await experienciasView(el("main"));
+  const filter = el<HTMLSelectElement>("[data-exp-status]");
+  filter.value = "ativa";
+  filter.dispatchEvent(new Event("change"));
+  expectRequest(0, "GET", path);
+  expectRequest(1, "GET", `${path}?status=ativa`);
+  return { first, latest };
+}
+
+it.each([200, 503])("mantém o filtro mais recente quando a consulta anterior termina depois com %i", async code => {
+  const { first, latest } = await changeWhileLoading();
+  await latest(json(list({ ...candidate, status: "ativa", trigger: "Atual" })));
+  expect(el("tbody strong").textContent).toBe("Atual");
+  await first(json(code === 200 ? list() : { detail: "Falha anterior" }, code));
+  expect(el("tbody strong").textContent).toBe("Atual");
+  expect(summary()).toContain("1 ativas");
+  expect(document.querySelector("[role=alert]")).toBeNull();
+});
+
+it("mantém Atualizar bloqueado enquanto o novo filtro ainda carrega", async () => {
+  const { first, latest } = await changeWhileLoading();
+  await first(json(list()));
+  expect(refresh().disabled).toBe(true);
+  expect(summary()).toContain("Carregando");
+  await latest(json(empty));
+  expect(refresh().disabled).toBe(false);
+  expect(summary()).toContain("Nenhuma experiência");
+});
+
 it("permite corrigir criação recusada e só limpa o formulário após confirmação", async () => {
   await mount(empty);
   expect(summary()).toContain("Nenhuma experiência registrada");
