@@ -54,6 +54,7 @@ __all__ = [
     "project_ref",
     "read_security_events",
     "security_context",
+    "valid_project_id",
 ]
 
 SCHEMA_VERSION = 1
@@ -306,6 +307,11 @@ def _optional(value: object, pattern: re.Pattern[str], what: str) -> str | None:
 
 
 # -- contexto de correlação -------------------------------------------------
+
+
+def valid_project_id(value: object) -> bool:
+    """Identificador de projeto aceito pelo catálogo (sem prosa, caminho ou segredo)."""
+    return isinstance(value, str) and bool(_PROJECT.fullmatch(value)) and not looks_secret(value)
 
 
 def project_ref(label: str) -> str:
