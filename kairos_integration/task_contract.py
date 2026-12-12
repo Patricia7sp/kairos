@@ -148,6 +148,9 @@ class TaskStatus:
     cause: str | None
     execution_state: str
     policy_outcome: str
+    #: Uso medido pela fonte; o que o backend não mede fica em ``unknown``.
+    usage: Mapping[str, float] = field(default_factory=dict)
+    unknown: tuple[str, ...] = ()
 
 
 def audit_task_state(execution_state, policy_outcome, error_code, coverage_complete):

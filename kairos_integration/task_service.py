@@ -31,6 +31,7 @@ from kairos_integration.task_contract import (
     TaskStatus,
     audit_task_state,
 )
+from kairos_integration.task_limits import AUDIT_COLLECTOR, missing_enforcement
 from kairos_integration.task_scope import SNAPSHOT_STATIC, DelegationDenied
 from kairos_security.audit_process import AuditProcessFailed, validate_report
 from kairos_security.service import AuditRunFailed, AuditService, _storage_errors
@@ -160,6 +161,7 @@ class TaskService:
         events_home: Path | None = None,
     ):
         self._events_home = events_home
+        self._backend = AUDIT_COLLECTOR
         self._authority = authority
         self._audit = (
             audit if audit is not None else AuditService(authority, db_path, anchor=anchor)
@@ -210,6 +212,8 @@ class TaskService:
 
     def _delegate(self, request: AuditTaskRequest, ancestor_grant: str) -> AuditTask:
         _validate(request)
+        if missing_enforcement(SNAPSHOT_STATIC, self._backend):
+            raise DelegationDenied("limit_unenforceable")
         try:
             with _storage_errors(), ExitStack() as collection:
                 with self._authority.delegation_ancestor(
@@ -356,7 +360,18 @@ class TaskService:
         state, cause = audit_task_state(
             run.execution_state, run.policy_outcome, run.error_code, coverage
         )
-        return TaskStatus(task_id, state, cause, run.execution_state, run.policy_outcome)
+        usage = {}
+        if "elapsed_seconds" in self._backend.observed and run.ended_at is not None:
+            usage["elapsed_seconds"] = max(0.0, run.ended_at - run.started_at)
+        return TaskStatus(
+            task_id,
+            state,
+            cause,
+            run.execution_state,
+            run.policy_outcome,
+            usage,
+            tuple(sorted(self._backend.unknown)),
+        )
 
     def _denial_code(self, task, *, expired: bool = True) -> str:
         if expired and task.deadline <= time.time():
