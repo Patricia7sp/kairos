@@ -516,6 +516,20 @@ class PublicationBackupTests(PublicationServiceFixture):
             ],
         )
 
+    def test_unknown_reason_codes_are_reported_as_other(self):
+        from kairos_cli.backup import publication_refusal_diagnosis
+
+        class Foreign(Exception):
+            reason = "token_abc_do_usuario"
+
+        try:
+            try:
+                raise Foreign
+            except Foreign:
+                raise SkillMutationError("conflict", "recusa") from None
+        except SkillMutationError as error:
+            self.assertEqual(publication_refusal_diagnosis(error), ("other", None))
+
     def test_database_refusal_is_attributed_to_its_stage(self):
         from contextlib import contextmanager
 

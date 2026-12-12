@@ -4,7 +4,6 @@ import errno
 import json
 import logging
 import os
-import re
 import sqlite3
 import stat
 import sys
@@ -16,7 +15,11 @@ from pathlib import Path
 
 from kairos_filesystem.contract import FilesystemError
 from kairos_filesystem.descriptors import check_chain, open_directory, open_fd, same_entry
-from kairos_observability.service_events import record_service_event
+from kairos_observability.service_events import (
+    BACKUP_CHECKS,
+    BACKUP_STAGES,
+    record_service_event,
+)
 from kairos_skills.mutation_contract import SkillMutationError
 from kairos_state.skill_writer import skill_ledger_version
 
@@ -370,14 +373,12 @@ def _archive_and_publish(home, partial, archive, descriptor):
         return files, observed.st_size
 
 
-_REASON_CODE = re.compile(r"[a-z][a-z_]{0,47}")
-
-
 def publication_refusal_diagnosis(error: BaseException) -> tuple[str, str | None]:
     """Verificação que falhou e errno, a partir só de códigos fixos da cadeia de causas.
 
-    Mensagens e caminhos nunca saem daqui: só `reason` (código do domínio) e o
-    nome simbólico do errno. A causa mais interna é a mais específica.
+    Mensagens e caminhos nunca saem daqui: só `reason` da lista fechada do diário
+    (outro valor vira "other") e o nome simbólico do errno. A causa mais interna
+    é a mais específica.
     """
     check = number = None
     seen = set()
@@ -385,8 +386,8 @@ def publication_refusal_diagnosis(error: BaseException) -> tuple[str, str | None
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         reason = getattr(current, "reason", None)
-        if isinstance(reason, str) and _REASON_CODE.fullmatch(reason):
-            check = reason
+        if reason is not None:
+            check = reason if isinstance(reason, str) and reason in BACKUP_CHECKS else "other"
         if isinstance(current, OSError) and current.errno in errno.errorcode:
             number = errno.errorcode[current.errno]
         current = current.__cause__ or current.__context__
@@ -398,7 +399,7 @@ def publication_refusal_diagnosis(error: BaseException) -> tuple[str, str | None
 def _publication_backup_error(home, error):
     check, number = publication_refusal_diagnosis(error)
     stage = getattr(error, "backup_stage", None)
-    stage = stage if isinstance(stage, str) and _REASON_CODE.fullmatch(stage) else "unknown"
+    stage = stage if isinstance(stage, str) and stage in BACKUP_STAGES else "unknown"
     _LOGGER.warning(
         "backup_publication_refused",
         extra={
