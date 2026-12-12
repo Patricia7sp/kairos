@@ -172,6 +172,11 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
   ou a vaga única do coletor ocupada (`audit_capacity_unavailable`,
   `audit_storage_busy`, como numa coleta mais longa que o intervalo), fica
   `pending`, sem alerta e sem avançar a agenda; o próximo tick tenta de novo.
+  A espera tem teto: `pending_since` guarda a primeira ocorrência não coletada
+  e `delay_seconds` conta desde ela. Acima de `max(2 cadências, 1 h)`, a espera
+  vira a falha `audit_collection_stalled`, com alerta uma vez por episódio e
+  `audit.collection_failed` (motivo `collection_stalled`); quando a coleta
+  volta, o alerta `collection_recovered` fecha o episódio.
 - **Sem replay após suspensão.** Só a **última** ocorrência devida é coletada;
   `last_due_at`, `delay_seconds` e `missed_occurrences` mostram o atraso e as
   ocorrências puladas. A agenda segue do presente.
@@ -185,7 +190,8 @@ achados abertos:
 |---|---|---|
 | Mesmo resultado com outro horário/duração | não (`cron.no_change`, sem LLM) | inalterado |
 | Achado novo, agravado ou reincidente | sim | achados atualizados |
-| Falha da coleta (crash, interrupção, autoridade, serviço ausente) | sim, na transição; a mesma falha repetida não realerta | achados **intocados** |
+| Falha da coleta (crash, interrupção, autoridade, serviço ausente, espera acima do teto) | sim, na transição; a mesma falha repetida não realerta | achados **intocados** |
+| Coleta volta depois de `audit_collection_stalled` | sim (`collection_recovered`) | achados comparados normalmente |
 | Perda de cobertura | sim | ausência **não** resolve |
 | Mudança de política/perfil/detector | sim | ausência não resolve nesse tick |
 | Achado ausente com cobertura completa na mesma base | não | resolvido (base da reincidência) |

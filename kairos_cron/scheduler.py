@@ -342,6 +342,7 @@ class Scheduler:
         """
         from kairos_cron.monitor import validate_monitor_state
         from kairos_cron.security_monitor import (
+            STALLED,
             AuditFailure,
             AuditSummary,
             collect_audit,
@@ -351,6 +352,7 @@ class Scheduler:
             latest_due,
             occurrence_key,
             render_alert_block,
+            stall_after_seconds,
         )
 
         if not self._monitor_due(job, now):
@@ -378,13 +380,23 @@ class Scheduler:
             missed_occurrences=missed,
         )
         if observed is None:
-            # Coleta ainda em curso noutro detentor: a mesma ocorrência é
-            # consultada no próximo tick, pela mesma chave.
-            state.update(last_outcome="pending", last_reasons=[])
-            self.store.record_suppressed_tick(
-                job["id"], now=now, monitor_state=state, advance=False
-            )
-            return None
+            # Coleta em curso noutro detentor ou vaga ocupada. O atraso conta
+            # desde a primeira ocorrência não coletada; acima do teto, a espera
+            # vira falha (`audit_collection_stalled`), alertada uma vez.
+            since = state["pending_since"] or due.isoformat()
+            waited = (now - datetime.fromisoformat(since)).total_seconds()
+            state.update(pending_since=since, delay_seconds=max(0, int(waited)))
+            if waited <= stall_after_seconds(job["schedule"], now):
+                state.update(last_outcome="pending", last_reasons=[])
+                self.store.record_suppressed_tick(
+                    job["id"], now=now, monitor_state=state, advance=False
+                )
+                return None
+            observed = AuditFailure(STALLED)
+        elif state["pending_since"] is not None:
+            # Desfecho depois de uma espera: o atraso é o da espera inteira.
+            waited = (now - datetime.fromisoformat(state["pending_since"])).total_seconds()
+            state.update(pending_since=None, delay_seconds=max(0, int(waited)))
         previous = AuditSummary.from_dict(state["summary"]) if state["summary"] else None
         change = evaluate_audit_change(previous, observed)
         state.update(summary=change.summary.to_dict(), last_reasons=list(change.reasons))
@@ -427,7 +439,9 @@ class Scheduler:
     def _emit_audit_event(self, job: dict, change) -> None:
         """Catálogo E1.6: falha de coleta, perda de cobertura e mudança de achados."""
         events = []
-        if change.failure is not None:
+        if change.failure == "audit_collection_stalled":
+            events.append(("audit.collection_failed", "failed", "collection_stalled", 1))
+        elif change.failure is not None:
             reason = (
                 "target_unavailable"
                 if change.failure in ("authority_denied", "audit_activation_missing")

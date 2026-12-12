@@ -36,6 +36,7 @@ from typing import Any
 __all__ = [
     "MONITOR_TYPE",
     "PROPOSALS",
+    "STALLED",
     "AuditActivationRequired",
     "AuditBackend",
     "AuditChange",
@@ -54,6 +55,7 @@ __all__ = [
     "occurrence_key",
     "render_alert_block",
     "security_status",
+    "stall_after_seconds",
     "validate_security_monitor",
     "validate_security_state",
 ]
@@ -76,6 +78,10 @@ _PROJECT = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[
 _REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 #: Fingerprint do SecurityReport (64) ou ``ref`` do AuditRun (32, E1.5).
 _FINGERPRINT = re.compile(r"[a-f0-9]{64}|[a-f0-9]{32}")
+#: Espera por vaga/execução em curso acima do teto vira falha com este código.
+STALLED = "audit_collection_stalled"
+#: Teto mínimo da espera; o efetivo é ``max(2 cadências, MIN_STALL_SECONDS)``.
+MIN_STALL_SECONDS = 3600
 #: Sobre a coleta de recuperação: contar além disto não informa mais nada.
 _MAX_MISSED = 100_000
 
@@ -431,6 +437,9 @@ def evaluate_audit_change(previous: AuditSummary | None, current) -> AuditChange
         )
 
     reasons: list[str] = []
+    if previous is not None and previous.failure == STALLED:
+        # Fim de um episódio de espera alertado: avisa que a coleta voltou.
+        reasons.append("collection_recovered")
     new: dict[str, int] = {}
     aggravated: dict[str, int] = {}
     recurring: dict[str, int] = {}
@@ -741,6 +750,20 @@ def latest_due(schedule: dict, next_run_at: str, now: datetime) -> tuple[datetim
             missed += 1
         return latest, missed
     return due, 0
+
+
+def stall_after_seconds(schedule: dict, now: datetime) -> float:
+    """Teto da espera: duas cadências da agenda, nunca menos que o mínimo fixo."""
+    cadence = 0.0
+    if schedule["kind"] == "interval":
+        cadence = schedule["minutes"] * 60.0
+    elif schedule["kind"] == "cron":
+        import croniter
+
+        cursor = croniter.croniter(schedule["expr"], now)
+        first = cursor.get_next(datetime)
+        cadence = (cursor.get_next(datetime) - first).total_seconds()
+    return max(2 * cadence, float(MIN_STALL_SECONDS))
 
 
 # -- coleta pelo AuditService ---------------------------------------------------

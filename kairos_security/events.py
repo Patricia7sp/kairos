@@ -248,7 +248,9 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             "task",
             "not_applicable",
             frozenset({"failed"}),
-            frozenset({"detector_failed", "coverage_lost", "target_unavailable"}),
+            frozenset(
+                {"detector_failed", "coverage_lost", "target_unavailable", "collection_stalled"}
+            ),
             _BOTH,
         ),
         # Emissor: monitor de auditoria do cron (kairos_cron/scheduler.py, E1.7).

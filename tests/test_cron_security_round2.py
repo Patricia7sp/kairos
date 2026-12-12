@@ -2,6 +2,7 @@
 leitura de resultados antigos, ordinal estável e mutações sobreviventes."""
 
 import json
+from datetime import timedelta
 
 import pytest
 import test_cron_security_monitor as base
@@ -48,6 +49,67 @@ def activated(audit):
 
 def codes(audit):
     return [(e["code"], e["reason"]) for e in load_security_events(audit.home).events]
+
+
+# -- 1. espera com teto -------------------------------------------------------
+
+
+def test_espera_por_vaga_tem_teto_alerta_uma_vez_e_normaliza(audit):
+    store, job = activated(audit)
+    llm = Service()
+    with audit.authority.collector_lock(recover=True, descriptor=True) as lease:
+        assert lease is not None
+        for hour in range(5):
+            moment = NOW + timedelta(hours=hour)
+            make_due(store, job["id"], moment)
+            tick(audit, llm, moment)
+            status = security_status(store.get(job["id"]))
+            assert status["delay_seconds"] == hour * 3600
+            if hour <= 2:  # teto: max(2 intervalos, 1 h) = 2 h
+                assert status["last_outcome"] == "pending" and llm.envelopes == []
+        assert status["summary"]["failure"] == "audit_collection_stalled"
+        assert len(llm.envelopes) == 1  # um alerta no episódio, não um por tick
+        assert "collection_failed" in llm.envelopes[0].content
+    assert codes(audit) == [
+        ("audit.monitor_changed", "activated"),
+        ("audit.collection_failed", "collection_stalled"),
+    ]
+    after = NOW + timedelta(hours=5)
+    make_due(store, job["id"], after)
+    tick(audit, llm, after)
+    status = security_status(store.get(job["id"]))
+    assert status["summary"]["failure"] is None and status["pending_since"] is None
+    assert len(llm.envelopes) == 2 and "collection_recovered" in llm.envelopes[1].content
+
+
+def test_execucao_presa_em_running_tambem_tem_teto(audit, monkeypatch):
+    store, job = activated(audit)
+
+    class Dies(BaseException):
+        pass
+
+    def die(*_args, **_kwargs):
+        raise Dies()
+
+    capture = audit.authority.capture
+    monkeypatch.setattr(audit.authority, "capture", die)
+    with pytest.raises(Dies):
+        audit.service.service.submit(
+            principal=PRINCIPAL,
+            idempotency_key=occurrence_key(job["id"], NOW.isoformat()),
+            **audit.selectors,
+        )
+    monkeypatch.setattr(audit.authority, "capture", capture)
+    llm = Service()
+    with audit.authority.collector_lock(recover=True, descriptor=True) as lease:
+        assert lease is not None
+        for hour in (0, 1, 2, 3):
+            moment = NOW + timedelta(hours=hour)
+            make_due(store, job["id"], NOW)  # a mesma ocorrência continua devida
+            tick(audit, llm, moment)
+    status = security_status(store.get(job["id"]))
+    assert status["summary"]["failure"] == "audit_collection_stalled"
+    assert status["delay_seconds"] == 3 * 3600 and len(llm.envelopes) == 1
 
 
 # -- 2. monitor de auditoria não é trocado nem removido pela via genérica ---
