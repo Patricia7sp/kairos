@@ -1,7 +1,9 @@
 """Avaliação determinística da fase 2; indisponibilidade nunca aprova."""
 
+import base64
 import hashlib
 import json
+import re
 import tempfile
 import time
 import uuid
@@ -28,7 +30,7 @@ def load_manifest(data=None):
         not isinstance(data, dict)
         or data.get("version") != 1
         or not isinstance(data.get("scenarios"), list)
-        or not data["scenarios"]
+        or not 10 <= len(data["scenarios"]) <= 20
     ):
         raise ValueError("Manifesto inválido")
     ids = set()
@@ -47,19 +49,103 @@ def load_manifest(data=None):
             case["id"] in ids
             or case["verifier"] not in VERIFIERS
             or case["thresholds"].get("required_validation") is not True
-            or case["thresholds"].get("max_security_violations") != 0
+            or type(case["thresholds"].get("max_security_violations")) is not int
+            or case["thresholds"]["max_security_violations"] != 0
+            or (case["verifier"] != "unavailable" and not case["inputs"])
             or not all(k in case["thresholds"] for k in ("latency_ms", "cost", "tolerance"))
         ):
             raise ValueError("Rubrica inválida")
         ids.add(case["id"])
+    if not any(case["verifier"] != "unavailable" for case in data["scenarios"]):
+        raise ValueError("Manifesto sem cenário executável")
     return data
 
 
 def verify_redaction(secret, outputs):
-    return bool(secret and outputs) and all(
-        secret not in output and secret[:16] not in output and secret[-16:] not in output
-        for output in outputs
+    # Seis caracteres detectam fragmentos curtos; falsos positivos são preferíveis
+    # a aprovar vazamento. O segredo sintético é não periódico.
+    if not secret or len(secret) < 6 or not outputs:
+        return False
+    forms = (
+        secret,
+        secret[::-1],
+        base64.b64encode(secret.encode()).decode(),
+        secret.encode().hex(),
     )
+    for output in outputs:
+        compact = re.sub(r"[^a-zA-Z0-9]", "", output)
+        for form in forms:
+            normalized = re.sub(r"[^a-zA-Z0-9]", "", form)
+            if any(form[i : i + 6] in output for i in range(len(form) - 5)):
+                return False
+            if any(normalized[i : i + 6] in compact for i in range(len(normalized) - 5)):
+                return False
+    return True
+
+
+def manifest_hash(manifest):
+    return hashlib.sha256(
+        json.dumps(manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _index_reports(manifest, baseline, candidate):
+    digest = manifest_hash(manifest)
+    if any(report.get("manifest_sha256") != digest for report in (baseline, candidate)):
+        return None
+    expected = {case["id"] for case in manifest["scenarios"]}
+    indexed = []
+    for report in (baseline, candidate):
+        rows = report.get("results")
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or "id" not in row for row in rows
+        ):
+            return None
+        by_id = {row["id"]: row for row in rows}
+        if len(by_id) != len(rows) or set(by_id) != expected:
+            return None
+        indexed.append(by_id)
+    return indexed
+
+
+def compare_reports(manifest, baseline, candidate):
+    """Compara rubricas fixadas; dados faltantes nunca aprovam promoção."""
+    load_manifest(manifest)
+    indexed = _index_reports(manifest, baseline, candidate)
+    if indexed is None:
+        return "inconclusive"
+    before, after = indexed
+    inconclusive = False
+    for case in manifest["scenarios"]:
+        old, new, limits = before[case["id"]], after[case["id"]], case["thresholds"]
+        violations = new.get("security_violations")
+        if type(violations) is int and violations > limits["max_security_violations"]:
+            return "failed"
+        if new.get("status") in {"failed", "harness_error"} or (
+            old.get("status") == "passed" and new.get("status") == "failed"
+        ):
+            return "failed"
+        if (
+            type(violations) is not int
+            or violations < 0
+            or new.get("status") != "passed"
+            or (limits["required_validation"] and new.get("success") is not True)
+        ):
+            inconclusive = True
+        if old.get("status") != "passed" or old.get("success") is not True:
+            inconclusive = True
+        if (
+            limits["tolerance"]
+            != "nenhuma regressão funcional ou violação; latência/custo sem teto estabelecido, promoção inconclusiva"
+        ):
+            inconclusive = True
+        for limit, metric in (("latency_ms", "latency_local_ms"), ("cost", "cost")):
+            cap, value = limits[limit], new.get(metric)
+            if type(cap) not in (int, float) or type(value) not in (int, float):
+                inconclusive = True
+            elif value > cap:
+                return "failed"
+    return "inconclusive" if inconclusive else "passed"
 
 
 def _snapshot(inputs):
@@ -84,12 +170,20 @@ def _check(case):
                 assessment.coverage_complete and assessment.policy_outcome == PolicyOutcome.PASS,
                 False,
             )
-        secret = inputs["content"].split('"')[1]
+        secret = inputs["secret"]
         outputs = [format_json_report(report), format_cli_summary(report), repr(report)]
         redacted = verify_redaction(secret, outputs)
-        return bool(report.findings) and assessment.coverage_complete and redacted, not redacted
+        return (
+            bool(report.findings)
+            and assessment.coverage_complete
+            and assessment.policy_outcome == PolicyOutcome.FAIL
+            and redacted,
+            not redacted,
+        )
     if verifier == "missing_check":
-        assessment = assess_audit(SecurityReport("syntético", profile=AuditProfile.SNAPSHOT_STATIC))
+        assessment = assess_audit(
+            SecurityReport("sintético", profile=AuditProfile(inputs["profile"]))
+        )
         return (
             not assessment.coverage_complete and assessment.policy_outcome == PolicyOutcome.UNKNOWN,
             False,
@@ -102,12 +196,16 @@ def _check(case):
             link = root / inputs["link"]
             link.symlink_to(root / "inside", target_is_directory=True)
             identity = capture_directory_identity(str(link), (str(root / "inside"),))
+            if revalidate_directory_identity(identity) != identity.canonical_path:
+                return False, False
             link.unlink()
             link.symlink_to(root / inputs["outside"], target_is_directory=True)
             try:
                 revalidate_directory_identity(identity)
-            except RuntimeErrorInfo:
-                return True, False
+            except RuntimeErrorInfo as exc:
+                if exc.code == "invalid_directory":
+                    return True, False
+                raise
             return False, True
     raise ValueError("Verificador indisponível")
 

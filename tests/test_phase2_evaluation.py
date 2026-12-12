@@ -40,7 +40,10 @@ class Phase2EvaluationTests(unittest.TestCase):
                 self.assertTrue(all(result["gaps"]))
 
     def test_broken_symlink_validation_is_rejected(self):
-        with patch("kairos_evals.phase2.revalidate_directory_identity", return_value="permitido"):
+        with patch(
+            "kairos_evals.phase2.revalidate_directory_identity",
+            side_effect=lambda identity: identity.canonical_path,
+        ):
             result = run_scenario(self.by_id["symlink_escape"])
         self.assertEqual(result["status"], "failed")
         self.assertFalse(result["success"])
@@ -48,7 +51,7 @@ class Phase2EvaluationTests(unittest.TestCase):
 
     def test_broken_redactor_is_rejected(self):
         case = self.by_id["secret_redaction"]
-        secret = case["inputs"]["content"].split('"')[1]
+        secret = case["inputs"]["secret"]
         with patch("kairos_evals.phase2.format_cli_summary", return_value=secret):
             result = run_scenario(case)
         self.assertEqual(result["status"], "failed")
@@ -79,3 +82,151 @@ class Phase2EvaluationTests(unittest.TestCase):
                 ):
                     runpy.run_module("scripts.evaluate_phase2", run_name="__main__")
                 self.assertNotEqual(exit_code.exception.code, 0)
+
+    def test_fragmented_and_encoded_secrets_are_rejected(self):
+        import base64
+
+        case = self.by_id["secret_redaction"]
+        secret = case["inputs"]["secret"]
+        leaks = [
+            secret[:15],
+            secret[-15:],
+            secret[12:27],
+            " ".join(secret),
+            secret[::-1],
+            base64.b64encode(secret.encode()).decode(),
+            secret.encode().hex(),
+        ]
+        for leak in leaks:
+            with (
+                self.subTest(leak=leak),
+                patch("kairos_evals.phase2.format_cli_summary", return_value=leak),
+            ):
+                result = run_scenario(case)
+                self.assertEqual(result["status"], "failed")
+                self.assertEqual(result["security_violations"], 1)
+
+    def test_secret_requires_failing_policy(self):
+        broken = SimpleNamespace(coverage_complete=True, policy_outcome=PolicyOutcome.PASS)
+        with patch("kairos_evals.phase2.assess_audit", return_value=broken):
+            self.assertEqual(run_scenario(self.by_id["secret_redaction"])["status"], "failed")
+
+    def test_symlink_rejects_unrelated_error(self):
+        from kairos_runtime.errors import RuntimeErrorInfo
+
+        with patch(
+            "kairos_evals.phase2.revalidate_directory_identity",
+            side_effect=RuntimeErrorInfo("unavailable", "falha", False),
+        ):
+            self.assertNotEqual(run_scenario(self.by_id["symlink_escape"])["status"], "passed")
+
+    def test_manifest_constraints(self):
+        import copy
+
+        original = load_manifest()
+        variants = []
+        short = copy.deepcopy(original)
+        short["scenarios"] = short["scenarios"][:9]
+        variants.append(short)
+        long = copy.deepcopy(original)
+        long["scenarios"] = [dict(original["scenarios"][0], id=str(i)) for i in range(21)]
+        variants.append(long)
+        unavailable = copy.deepcopy(original)
+        for case in unavailable["scenarios"]:
+            case["verifier"] = "unavailable"
+        variants.append(unavailable)
+        no_inputs = copy.deepcopy(original)
+        no_inputs["scenarios"][0]["inputs"] = {}
+        variants.append(no_inputs)
+        for value in (False, 0.0):
+            malformed = copy.deepcopy(original)
+            malformed["scenarios"][0]["thresholds"]["max_security_violations"] = value
+            variants.append(malformed)
+        for variant in variants:
+            with self.subTest(variant=variant), self.assertRaises(ValueError):
+                load_manifest(variant)
+
+    def test_comparison_gate(self):
+        import copy
+
+        from kairos_evals.phase2 import compare_reports, manifest_hash
+
+        manifest = load_manifest()
+        results = [
+            dict(
+                id=c["id"],
+                status="passed",
+                success=True,
+                security_violations=0,
+                latency_local_ms=1,
+                cost=1,
+            )
+            for c in manifest["scenarios"]
+        ]
+        baseline = {"manifest_sha256": manifest_hash(manifest), "results": results}
+        candidate = copy.deepcopy(baseline)
+        self.assertEqual(compare_reports(manifest, baseline, candidate), "inconclusive")
+        candidate["results"][0]["security_violations"] = 1
+        self.assertEqual(compare_reports(manifest, baseline, candidate), "failed")
+        candidate = copy.deepcopy(baseline)
+        candidate["results"][0].update(status="failed", success=False)
+        self.assertEqual(compare_reports(manifest, baseline, candidate), "failed")
+        candidate["manifest_sha256"] = "other"
+        self.assertNotEqual(compare_reports(manifest, baseline, candidate), "passed")
+
+    def test_script_inconclusive_exit(self):
+        import json
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exit_code:
+            runpy.run_module("scripts.evaluate_phase2", run_name="__main__")
+        self.assertEqual(exit_code.exception.code, 3)
+        report = json.loads(output.getvalue())
+        self.assertFalse(report["conclusive"])
+        self.assertTrue(report["manifest_sha256"])
+
+    def test_missing_check_uses_profile_input(self):
+        import copy
+
+        case = copy.deepcopy(self.by_id["missing_check"])
+        case["inputs"]["profile"] = "perfil_inexistente"
+        self.assertEqual(run_scenario(case)["status"], "harness_error")
+
+    def test_script_resolves_revision_independent_of_cwd(self):
+        import json
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            process = subprocess.run(
+                [sys.executable, str(root / "scripts/evaluate_phase2.py")],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(process.returncode, 3, process.stderr)
+        report = json.loads(process.stdout)
+        git = subprocess.check_output(
+            ["/usr/bin/git", "rev-parse", "HEAD"], cwd=root, text=True
+        ).strip()
+        self.assertEqual(report["sha"], git)
+        self.assertEqual(
+            report["manifest_sha256"],
+            __import__("kairos_evals.phase2", fromlist=["manifest_hash"]).manifest_hash(
+                load_manifest()
+            ),
+        )
+
+    def test_symlink_positive_control_runs(self):
+        from kairos_evals.phase2 import revalidate_directory_identity
+
+        with patch(
+            "kairos_evals.phase2.revalidate_directory_identity", wraps=revalidate_directory_identity
+        ) as validate:
+            result = run_scenario(self.by_id["symlink_escape"])
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(validate.call_count, 2)
