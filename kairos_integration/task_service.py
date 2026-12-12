@@ -297,7 +297,7 @@ class TaskService:
     ) -> None:
         """Despacho canônico após o commit: grant delegado, prazo e coleta."""
         if task.deadline <= time.time():
-            self._block(task, "deadline_exceeded")
+            self._block(task, "deadline_exceeded", request)
         try:
             delegated = self._authority.issue_delegated(
                 task_id=task.id,
@@ -312,10 +312,10 @@ class TaskService:
                 deadline=task.deadline,
             )
         except AuthorityDenied:
-            self._block(task, self._denial_code(task))
+            self._block(task, self._denial_code(task), request)
         timeout = min(task.scope.limits["timeout_seconds"], task.deadline - time.time())
         if timeout <= 0:
-            self._block(task, "deadline_exceeded")
+            self._block(task, "deadline_exceeded", request)
         try:
             self._audit.collect_admitted(
                 task.audit_run_id,
@@ -357,9 +357,11 @@ class TaskService:
             pass
         return "grant_unavailable"
 
-    def _block(self, task: AuditTask, code: str):
+    def _block(self, task: AuditTask, code: str, request: AuditTaskRequest):
         self._audit.block_admitted(
             task.audit_run_id,
             "deadline_exceeded" if code == "deadline_exceeded" else "authority_denied",
+            task=task.id,
+            owner=(request.principal, request.project, request.revision),
         )
         raise DelegationBlocked(code, task)

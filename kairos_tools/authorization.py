@@ -178,8 +178,12 @@ def _has_delegations(db) -> bool:
     return delegations_enabled(db)
 
 
-def _delegated_grant(db, now, principal, project, revision, *, ref):
-    """Grant delegado vigente só com o ancestral vigente, na mesma geração e escopo."""
+def _delegated_grant(db, now, principal, project, revision, *, ref, allow_closed=False):
+    """Grant delegado vigente só com o ancestral vigente, na mesma geração e escopo.
+
+    Um grant fechado com o término da tarefa não captura mais; ``allow_closed``
+    serve só à conferência da entrega do resultado já gravado.
+    """
     if not _has_delegations(db):
         return None
     row = db.execute(
@@ -191,7 +195,7 @@ def _delegated_grant(db, now, principal, project, revision, *, ref):
             AND a.project=d.project AND a.revision=d.revision AND a.epoch=d.epoch AND a.revoked=0
         JOIN projects p ON p.id=d.project JOIN exports e ON e.project=p.id AND e.revision=d.revision
         WHERE d.id=? AND d.principal=? AND d.project=? AND d.revision=? AND d.action=?
-            AND d.adapter=? AND d.revoked=0""",
+            AND d.adapter=? AND d.revoked=0 AND (d.closed=0 OR ?)""",
         (
             DELEGATE_SNAPSHOT_AUDIT,
             ref,
@@ -200,6 +204,7 @@ def _delegated_grant(db, now, principal, project, revision, *, ref):
             revision,
             READ_SNAPSHOT,
             AUDIT_COLLECTOR_ADAPTER,
+            int(allow_closed),
         ),
     ).fetchone()
     if row is None or not (
@@ -448,9 +453,40 @@ class AuditAuthority(AuthorityStore):
             if row is None:
                 return False
             current = _delegated_grant(
-                db, Clock.read(), principal, project, revision, ref=row["id"]
+                db, Clock.read(), principal, project, revision, ref=row["id"], allow_closed=True
             )
             return current is not None and current["task_id"] == task_id
+
+    def close_delegated(self, *, task_id, principal, project, revision, scope=None) -> None:
+        """Fecha o grant da tarefa antes do registro terminal da coleta.
+
+        Com ``scope``, a mesma transação revalida o grant vigente e o escopo
+        (entrega do resultado); sem ele, o fechamento é incondicional (falha,
+        cancelamento, interrupção). Sem grant emitido, não há o que fechar.
+        """
+        with self.connection(write=True) as db:
+            if not _has_delegations(db):
+                require(scope is None)
+                return
+            row = db.execute(
+                "SELECT id FROM delegated_grants WHERE task_id=? AND adapter=? AND action=?",
+                (task_id, AUDIT_COLLECTOR_ADAPTER, READ_SNAPSHOT),
+            ).fetchone()
+            if scope is not None:
+                require(row is not None)
+                current = _delegated_grant(
+                    db, Clock.read(), principal, project, revision, ref=row["id"]
+                )
+                require(
+                    current is not None
+                    and current["task_id"] == task_id
+                    and SnapshotAccess(
+                        current["root_identity"], current["fingerprint"], current["epoch"]
+                    )
+                    == scope
+                )
+            if row is not None:
+                db.execute("UPDATE delegated_grants SET closed=1 WHERE id=?", (row["id"],))
 
     def retire(self, project: str):
         """Retira o cadastro e seus grants; recadastro no mesmo catálogo recebe outro UUID."""

@@ -91,7 +91,8 @@ CREATE TABLE delegated_grants (
     scope_digest TEXT NOT NULL, effective_digest TEXT NOT NULL, ancestor TEXT NOT NULL,
     epoch INTEGER NOT NULL, issued REAL NOT NULL, issued_boot_ns INTEGER NOT NULL,
     boot_id TEXT NOT NULL, expires REAL NOT NULL, deadline INTEGER NOT NULL,
-    revoked INTEGER NOT NULL DEFAULT 0, UNIQUE(task_id, adapter, action));
+    revoked INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(task_id, adapter, action));
 PRAGMA user_version=3;
 """
 #: Versões que servem as operações comuns; a delegação exige ``SCHEMA_VERSION``.

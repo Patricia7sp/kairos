@@ -237,3 +237,61 @@ def test_runtime_deadline_sweep_ignores_expired_audit_children(delegation):
         )
         assert repo.get_turn(delegation.parent.turn_id)["state"] == "queued"
     assert _run(delegation, child.audit_run_id)["execution_state"] in {"completed", "partial"}
+
+
+# -- 2ª revisão do PR #171: o grant delegado fecha com a tarefa ---------------
+
+
+def _delegated_ref(delegation, task):
+    (row,) = [row for row in delegation.delegated_grants() if row["task_id"] == task.id]
+    return row["id"]
+
+
+def _assert_grant_closed(delegation, task, delegated):
+    import queue
+
+    from kairos_tools.authorization import AuthorityDenied
+
+    selectors = (PRINCIPAL, delegation.project, delegation.revision, delegated)
+    with pytest.raises(AuthorityDenied):
+        delegation.authority.capture(*selectors, queue.Queue(maxsize=1), task=task.id)
+    with (
+        pytest.raises(AuthorityDenied),
+        delegation.authority.snapshot_access(*selectors, task=task.id),
+    ):
+        pass
+
+
+def test_delegated_grant_closes_when_collection_completes(delegation):
+    task = delegation.delegate()
+    _assert_grant_closed(delegation, task, _delegated_ref(delegation, task))
+    assert delegation.service.deliver_result(task.id, principal=PRINCIPAL).trusted is False
+
+
+def test_delegated_grant_closes_when_collection_fails(delegation, monkeypatch):
+    def broken(_snapshot):
+        raise RuntimeError("detector quebrado")
+
+    monkeypatch.setattr(scanner, "audit_snapshot", broken)
+    with pytest.raises(Exception, match="audit_execution_failed"):
+        delegation.delegate()
+    (row,) = delegation.delegated_grants()
+    task = type("T", (), {"id": row["task_id"]})
+    _assert_grant_closed(delegation, task, row["id"])
+
+
+def test_delegated_grant_closes_when_reconciliation_interrupts(delegation, monkeypatch):
+    def crash(*_args, **_kwargs):
+        raise _Crash()
+
+    with monkeypatch.context() as dying:
+        dying.setattr(delegation.service._audit, "_run_snapshot", crash)
+        with pytest.raises(_Crash):
+            delegation.delegate("chave-interrompida")
+    task = delegation.delegate("chave-interrompida")
+    delegated = _delegated_ref(delegation, task)
+    status = delegation.service.status(
+        task.id, principal=PRINCIPAL, grant=delegation.selectors["grant"]
+    )
+    assert status.state == "interrupted"
+    _assert_grant_closed(delegation, task, delegated)

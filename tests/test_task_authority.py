@@ -656,10 +656,11 @@ def test_delegated_grant_is_refused_by_web_submit_get_and_cancel(delegation):
 
 
 def test_delegated_grant_captures_only_for_its_own_task(delegation):
-    child = delegation.delegate()
+    # Grant aberto: o de uma tarefa já concluída fecha com o término da coleta.
+    child = type("Aberta", (), {"id": "tarefa-aberta"})
     other = delegation.delegate()
-    delegated = _delegated_ref(delegation, child)
     selectors = delegation.selectors
+    delegated = _issue(delegation.authority, selectors, delegation.ancestor, task=child.id)
     for task in (None, other.id, "tarefa-inventada"):
         inbox = queue.Queue(maxsize=1)
         with pytest.raises(AuthorityDenied):
