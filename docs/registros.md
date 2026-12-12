@@ -105,6 +105,14 @@ A recusa no registro de ferramentas preserva o identificador da chamada
 apenas nos formatos de chamada com prefixo `call_`, `call-`, `toolu_` ou `fc_`
 aceitos pelo diário. Os demais recebem uma referência opaca por chamada. A recusa de acesso continua valendo se o diário falhar.
 
+O monitor de auditoria do cron (E1.7, `docs/agendamentos.md`) emite
+`audit.collection_failed` em falha de coleta (motivos `detector_failed` e
+`target_unavailable`) e em perda de cobertura (`coverage_lost`), e
+`audit.findings_changed` para achados novos, agravados ou reincidentes (um
+evento por motivo, com `count`). Os dois são vinculados ao projeto do job e à
+tarefa `cron-<job>`; não são negações, então não usam `denial_scope` nem a cota
+por minuto, e o volume fica limitado a um alerta por tick devido do job.
+
 Tráfego sem credencial não esgota o diário: suas negações usam no máximo 20%
 do teto e 60 por minuto por tipo/alvo; o excedente é resumido em
 `security_journal.suppressed` com a contagem (até 5% do teto, no máximo um
