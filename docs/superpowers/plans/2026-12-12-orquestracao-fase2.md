@@ -58,10 +58,10 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
 | E4.1 | TaskRecord tipo `runtime` | Codex | em execução | E4-D, E2-L | `plans/2026-12-10-tarefas-runtime-e41.md` |
 | E1.5 | AuditRun persistido e supervisionado | Codex | em execução | E4-D | testes `test_audit_{service,persistence,recovery,restore,limits}` |
-| E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | corrigindo as ressalvas do Fable: 2 altas de falso pass em dependências (manifesto não suportado e lock não correlacionado), 13 mutações sobreviventes | — | nenhum `not_applicable` ou pass sem condição verificável; mutações mortas |
+| E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | rodada final: Fable aprovou com ressalvas (2ª rodada), 1 média (`setup.py` reconhecido pelo nome prende o próprio Kairos em inconclusivo) | — | auditoria do Kairos coerente; mutações mortas |
 | E1.3-int | Ligar os perfis ao runtime (inspeção do worker vivo), à Web e ao `AuditService` | Opus | aguarda | merge de E1.3 e E1.5 | perfis anunciados como ativos só quando ligados |
 | E1.3-ext | Consulta externa de advisories | — | bloqueado | decisão da usuária sobre o serviço e o egress | — |
-| E1.6 | Eventos de segurança, retenção e investigação | Opus (`claude-agent/opus`) | corrigindo as ressalvas do Fable: 1 alta (tráfego anônimo enche o teto em ~66 min e cega o diário), 5 médias, conflito com #153 | — | evento vinculado continua `written` sob inundação anônima |
+| E1.6 | Eventos de segurança, retenção e investigação | Opus (`claude-agent/opus`) | rodada final: Fable aprovou com ressalvas (2ª rodada), 1 média (resumos de supressão travam a retenção após ~35 h de inundação); suíte completa no `17b9c0a` com 4744 aprovados e só os 4 problemas de ENV-3 | — | retenção volta a descartar depois de inundação longa |
 | E1.6-ctx | Abrir `security_context` por turno e passar `tool_call_id` no `InteractionService` (sem isso, as recusas de ferramenta e de workspace ficam `unbound`) | Opus | aguarda | merge de E1.6; `interaction_service.py` sem outro escritor | evento `tool.denied` gravado num turno real |
 | E1.6-int | Emissão na autenticação HTTP (`server.py`) | — | aguarda | merge de E2-L | evento em 401/403 real |
 | E1.7 | Monitor cron de auditorias | Opus | aguarda | E1.5 | `tests/test_cron_security_monitor.py` |
@@ -77,6 +77,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | V0-ganchos | Ganchos de produção para os 8 cenários indisponíveis | Opus | aguarda | E4.1–E4.3, E1.5 | novo baseline com os cenários executados |
 | ENV-1 | `uv run pytest` falhava na coleta (4 módulos importam `scripts`) | Orquestrador | PR #152 em rascunho | — | coleta de 4.720 testes; os 4 módulos com 39 aprovados |
 | ENV-2 | Falhas de ambiente na suíte local: Codex de outra versão no PATH e fixtures v8/v10 ausentes em worktree nova | Orquestrador | PR #155 em rascunho (os testes do Codex pulam com motivo quando a versão diverge; nota no `AGENTS.md`) | — | 0.177.3: pulo explícito; 0.154.0: os 2 testes passam |
+| ENV-3 | 4 problemas locais que passam no CI: teardown `KeyError: runtime_client` (o monkeypatch apaga um atributo que o lifespan já removeu), `runtime_e2e`, descritores na publicação de skills | Luna (`openai/gpt-6-luna`) | em execução (`fix/isolamento-testes-locais`) | — | os 4 passam isolados, em ordem invertida e na suíte completa |
 | SEC-1 | Callback de aprovação do Telegram ignorava allowlist e canal desabilitado (alta) | Orquestrador | PR #153 em rascunho | — | 3 testes RED→GREEN; 78 testes de Telegram e inbound |
 | SEC-2 | A aprovação no Telegram fica vinculada ao chat, não ao usuário que pediu | — | bloqueado | decisão de produto | — |
 | REV | Revisão independente de E1.3, E1.6, QA-1 e UI-1 | Fable | QA-1/UI-1 aprovadas com ressalvas; E1.3/E1.6 aguardam | entregas | parecer sem achados bloqueantes |
