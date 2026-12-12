@@ -447,6 +447,10 @@ class TelegramInbound:
                 # O teclado inline fica visível a todos no chat (grupos): o botão
                 # passa pela mesma allowlist que a mensagem, antes de decidir.
                 if not authorized:
+                    if self._inbound_enabled:
+                        _record_inbound_denial(
+                            self.home, "inbound.sender_denied", "sender_not_allowed"
+                        )
                     if update.callback_query_id is not None:
                         await self._channel.answer_callback(
                             update.callback_query_id, "Não autorizado."

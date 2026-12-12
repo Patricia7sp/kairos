@@ -302,5 +302,93 @@ class InboundDenialTests(_Home):
         self.assertNotIn(WRONG_TOKEN, text)
 
 
+class TelegramWhatsAppDenialTests(_Home):
+    def _telegram(self):
+        import httpx
+        from test_telegram_inbound import AUTH_USER, FAKE_ACCOUNT, make_handler
+
+        from kairos_gateway.inbound import TelegramChannel, TelegramInbound
+
+        save_config(
+            self.home,
+            {
+                "telegram": {
+                    "enabled": True,
+                    "chat_id_default": "",
+                    "inbound": {
+                        "enabled": True,
+                        "allowed_user_ids": [AUTH_USER],
+                        "poll_interval_seconds": 1.0,
+                        "experiences": False,
+                        "mode": "poll",
+                    },
+                }
+            },
+        )
+        channel = TelegramChannel(
+            FAKE_ACCOUNT,
+            client=httpx.AsyncClient(transport=httpx.MockTransport(make_handler())),
+        )
+        return TelegramInbound(self.home, object(), token=FAKE_ACCOUNT, channel=channel)
+
+    def test_telegram_message_and_button_from_stranger_are_recorded(self):
+        from test_telegram_inbound import CHAT, STRANGER
+
+        from kairos_gateway.inbound import TelegramUpdate
+
+        inbound = self._telegram()
+        message = TelegramUpdate(
+            update_id=1, message_id=1, chat_id=CHAT, user_id=STRANGER, text="oi"
+        )
+        button = TelegramUpdate(
+            update_id=2,
+            callback_data="ka:ap1:allow",
+            callback_query_id="cq1",
+            callback_chat_id=CHAT,
+            user_id=STRANGER,
+        )
+        asyncio.run(inbound._dispatch(message))
+        asyncio.run(inbound._dispatch(button))
+        events = self.events()
+        self.assertEqual(len(events), 2)
+        for event in events:
+            self.assertEqual(
+                (event["code"], event["target_ref"]),
+                ("inbound.sender_denied", "channel:telegram"),
+            )
+        self.assertNotIn(str(STRANGER), _journal_text(self.home))
+
+    def test_whatsapp_signature_and_sender_refusals_are_recorded(self):
+        from test_whatsapp_inbound import APP_SECRET, VERIFY_TOKEN, _headers, _payload
+
+        from kairos_gateway.whatsapp_inbound import WhatsAppInbound, WhatsAppSignatureError
+
+        save_config(
+            self.home,
+            {
+                "whatsapp": {
+                    "enabled": True,
+                    "phone_number_id": "22222222222222",
+                    "number_default": "",
+                    "inbound": {
+                        "enabled": True,
+                        "allowed_phone_numbers": ["+5511000000000"],
+                        "experiences": False,
+                    },
+                }
+            },
+        )
+        inbound = WhatsAppInbound(
+            self.home, object(), app_secret=APP_SECRET, verify_token=VERIFY_TOKEN, adapter=None
+        )
+        raw = _payload(sender="+5511999888777")
+        with self.assertRaises(WhatsAppSignatureError):
+            inbound.accept(raw, "sha256=00")
+        self.assertEqual(inbound.accept(raw, _headers(APP_SECRET, raw)["X-Hub-Signature-256"]), 0)
+        reasons = sorted(event["reason"] for event in self.events())
+        self.assertEqual(reasons, ["sender_not_allowed", "signature_invalid"])
+        self.assertNotIn("5511999888777", _journal_text(self.home))
+
+
 if __name__ == "__main__":
     unittest.main()
