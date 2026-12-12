@@ -672,6 +672,110 @@ class InboundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake.decisions, [])
         self.assertEqual(self._respostas(log, "cq43"), ["Aprovação expirada ou desconhecida."])
 
+    def _pedido_simples(self) -> FakeRouter:
+        return FakeRouter(
+            events=[
+                FakeEvent(
+                    "tool_approval_request",
+                    tool_approval_id="ap7",
+                    tool_call=FakeCall(name="bash", arguments="x"),
+                )
+            ]
+        )
+
+    async def test_falha_no_envio_do_teclado_nao_deixa_vinculo(self):
+        log: list[tuple[str, str, dict]] = []
+        base = make_handler(log)
+
+        def teclado_falha(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content or b"{}")
+            if request.url.path.endswith("/sendMessage") and payload.get("reply_markup"):
+                return httpx.Response(500, json={"ok": False, "description": "boom"})
+            return base(request)
+
+        chan = TelegramChannel(
+            FAKE_ACCOUNT, client=httpx.AsyncClient(transport=httpx.MockTransport(teclado_falha))
+        )
+        fake = self._pedido_simples()
+        inbound, _ = self._make(fake, chan)
+        await inbound._dispatch(
+            TelegramUpdate(update_id=44, message_id=1, chat_id=CHAT, user_id=AUTH_USER, text="x")
+        )
+        self.assertEqual(inbound._approval_owners, {})
+        await inbound._dispatch(_callback(45, "ka:ap7:allow", AUTH_USER, chat_id=CHAT))
+        self.assertEqual(fake.decisions, [])
+        self.assertEqual(self._respostas(log, "cq45"), ["Aprovação expirada ou desconhecida."])
+
+    async def test_cancelamento_durante_o_envio_do_teclado_nao_deixa_vinculo(self):
+        enviando = asyncio.Event()
+
+        class Channel:
+            async def send_typing(self, chat_id):
+                return None
+
+            async def send_text(self, chat_id, text, *, reply_markup=None):
+                if reply_markup is not None:
+                    enviando.set()
+                    await asyncio.Event().wait()
+
+        inbound, _ = self._make(self._pedido_simples())
+        inbound._channel = Channel()
+        turno = asyncio.create_task(
+            inbound._dispatch(
+                TelegramUpdate(
+                    update_id=46, message_id=1, chat_id=CHAT, user_id=AUTH_USER, text="x"
+                )
+            )
+        )
+        await asyncio.wait_for(enviando.wait(), 5)
+        turno.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await turno
+        self.assertEqual(inbound._approval_owners, {})
+
+    async def test_cliques_simultaneos_resultam_numa_unica_decisao(self):
+        router = ApprovalRouter()
+        chan, log = self._logged()
+        inbound, _ = self._make(router, chan, allowed=(AUTH_USER, OTHER_USER))
+        turno = await _abre_pedido(inbound, router, user_id=AUTH_USER)
+        await asyncio.gather(
+            inbound._dispatch(_callback(47, "ka:ap1:allow", AUTH_USER)),
+            inbound._dispatch(_callback(48, "ka:ap1:deny", AUTH_USER)),
+            inbound._dispatch(_callback(49, "ka:ap1:allow", OTHER_USER)),
+        )
+        await asyncio.wait_for(turno, 5)
+        self.assertEqual(len(router.decisions), 1)
+        self.assertEqual(router.decisions[0][:2], ("ap1", f"telegram:{GROUP}"))
+        self.assertEqual(router.outcomes, [router.decisions[0][2]])
+        self.assertEqual(inbound._approval_owners, {})
+        # Os perdedores são recusados sem decidir — com o vínculo já consumido
+        # ou não, nenhum deles chega ao router.
+        recusas = {"Somente quem fez o pedido pode decidir.", "Aprovação expirada ou desconhecida."}
+        perdedores = [cq for cq in ("cq47", "cq48") if self._respostas(log, cq)[0] in recusas]
+        self.assertEqual(len(perdedores), 1)
+        self.assertIn(self._respostas(log, "cq49")[0], recusas)
+
+    async def test_excecao_do_router_na_decisao_remove_o_vinculo(self):
+        class FalhaAoDecidir(ApprovalRouter):
+            def decide_tool_approval(self, *, approval_id, session_id, decision):
+                self.decisions.append((approval_id, session_id, decision))
+                raise RuntimeError("serviço indisponível")
+
+        router = FalhaAoDecidir()
+        chan, log = self._logged()
+        inbound, _ = self._make(router, chan, allowed=(AUTH_USER, OTHER_USER))
+        turno = await _abre_pedido(inbound, router, user_id=AUTH_USER)
+        try:
+            await inbound._dispatch(_callback(50, "ka:ap1:allow", AUTH_USER))
+            self.assertEqual(self._respostas(log, "cq50"), ["serviço indisponível"])
+            self.assertEqual(inbound._approval_owners, {})
+            await inbound._dispatch(_callback(51, "ka:ap1:allow", AUTH_USER))
+            self.assertEqual(len(router.decisions), 1)
+            self.assertEqual(self._respostas(log, "cq51"), ["Aprovação expirada ou desconhecida."])
+        finally:
+            turno.cancel()
+            await asyncio.gather(turno, return_exceptions=True)
+
     async def test_webhook_aplica_o_mesmo_vinculo(self):
         router = ApprovalRouter()
         chan, log = self._logged()

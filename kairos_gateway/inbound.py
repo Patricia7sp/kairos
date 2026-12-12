@@ -576,11 +576,9 @@ class TelegramInbound:
                 elif kind == "turn_end":
                     break
                 elif kind == "tool_approval_request":
-                    approval_id = await self._handle_approval_event(
-                        chat_id, conversation_id, event, requester
+                    await self._handle_approval_event(
+                        chat_id, conversation_id, event, requester, opened
                     )
-                    if approval_id is not None:
-                        opened.append(approval_id)
                 elif kind == "turn_error":
                     return None, getattr(event, "error", "falha desconhecida")
         except asyncio.CancelledError:
@@ -595,15 +593,22 @@ class TelegramInbound:
         return (text or None), None
 
     async def _handle_approval_event(
-        self, chat_id: int, conversation_id: str, event: Any, requester: TelegramUpdate
-    ) -> str | None:
+        self,
+        chat_id: int,
+        conversation_id: str,
+        event: Any,
+        requester: TelegramUpdate,
+        opened: list[str],
+    ) -> None:
         approval_id = getattr(event, "tool_approval_id", None)
         tool_call = getattr(event, "tool_call", None)
         if not approval_id or tool_call is None or requester.user_id is None:
-            return None
-        # Registra antes de mostrar o teclado: o clique pode chegar antes do
-        # retorno do sendMessage.
+            return
+        # Registra antes de mostrar o teclado (o clique pode chegar antes do
+        # retorno do sendMessage) e entra em ``opened`` no mesmo passo: se o envio
+        # falhar ou for cancelado, o ``finally`` do turno ainda remove o vínculo.
         self._approval_owners[approval_id] = (conversation_id, requester.user_id)
+        opened.append(approval_id)
         tool_name = getattr(tool_call, "name", "?")
         args = getattr(tool_call, "arguments", "")
         preview = args[:200] if isinstance(args, str) else ""
@@ -621,7 +626,6 @@ class TelegramInbound:
             ]
         }
         await self._channel.send_text(chat_id, text, reply_markup=markup)
-        return approval_id
 
     async def _handle_callback(self, update: TelegramUpdate) -> None:
         data = update.callback_data or ""
