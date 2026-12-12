@@ -173,6 +173,64 @@ def _audit_authority():
     return authority
 
 
+GRANT_ENV = "KAIROS_AUDIT_GRANT"
+
+
+def read_grant(args) -> str:
+    """Grant de leitura por stdin, arquivo ``0600`` ou ambiente — nunca por argv.
+
+    Exatamente uma fonte; sem nenhuma e com terminal, pergunta sem eco.
+    """
+    import os
+    import re
+    import stat
+    import sys
+
+    if getattr(args, "grant", None) is not None:
+        raise ValueError(
+            "grant recusado na linha de comando (fica visível em `ps`): "
+            f"use --grant-stdin, --grant-file ou {GRANT_ENV}"
+        )
+    from_stdin = bool(getattr(args, "grant_stdin", False))
+    path = getattr(args, "grant_file", None)
+    env = os.environ.get(GRANT_ENV)
+    if sum((from_stdin, path is not None, bool(env))) > 1:
+        raise ValueError(f"informe o grant por uma fonte só (stdin, arquivo ou {GRANT_ENV})")
+    if from_stdin:
+        value = sys.stdin.read(256)
+    elif path is not None:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+        try:
+            descriptor = os.open(path, flags)
+        except OSError as exc:
+            raise ValueError("arquivo do grant ilegível ou link simbólico") from exc
+        try:
+            observed = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(observed.st_mode)
+                or observed.st_uid != os.geteuid()
+                or stat.S_IMODE(observed.st_mode) & 0o077
+            ):
+                raise ValueError(
+                    "arquivo do grant deve ser regular, do próprio usuário e com modo 0600"
+                )
+            value = os.read(descriptor, 256).decode("ascii", "replace")
+        finally:
+            os.close(descriptor)
+    elif env:
+        value = env
+    elif sys.stdin.isatty():
+        import getpass
+
+        value = getpass.getpass("Grant de leitura: ")
+    else:
+        raise ValueError(f"informe o grant por --grant-stdin, --grant-file ou {GRANT_ENV}")
+    value = value.strip()
+    if not re.fullmatch(r"gr_[a-f0-9]{64}", value):
+        raise ValueError("grant de leitura em formato inválido")
+    return value
+
+
 def cmd_audit(sub: str, args, store) -> dict:
     """Monitor de auditoria (E1.7): criação desativada, ativação autorizada, estado."""
     from kairos_cron.security_monitor import (
@@ -186,7 +244,7 @@ def cmd_audit(sub: str, args, store) -> dict:
         return security_status(store.get(args.job_id))
     authority = _audit_authority()
     if sub == "audit-activate":
-        return activate_security_audit_job(store, authority, args.job_id, grant=args.grant)
+        return activate_security_audit_job(store, authority, args.job_id, grant=read_grant(args))
     from kairos_tools.authorization import WEB_PROJECT_OPERATOR
 
     if args.every:
@@ -201,7 +259,7 @@ def cmd_audit(sub: str, args, store) -> dict:
         principal=args.principal or WEB_PROJECT_OPERATOR,
         project=args.project,
         revision=args.revision,
-        grant=args.grant,
+        grant=read_grant(args),
         name=args.name,
         prompt=args.prompt or DEFAULT_PROMPT,
         schedule=schedule,

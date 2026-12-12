@@ -130,11 +130,17 @@ quando a auditoria **muda**; coletar não depende do modelo.
 
 ```bash
 # Cria DESATIVADO; exige o grant de leitura vigente (autoridade E1.4a).
-kairos cron audit-create --name 'Auditoria diária' --proposal diaria-leve \
-  --project UUID --revision SHA --grant gr_...
-kairos cron audit-activate ID --grant gr_...   # revalida o grant e ativa
+# O grant nunca vai na linha de comando: stdin, arquivo 0600 ou ambiente.
+printf '%s' "$GRANT" | kairos cron audit-create --name 'Auditoria diária' \
+  --proposal diaria-leve --project UUID --revision SHA --grant-stdin
+kairos cron audit-activate ID --grant-file ~/.kairos-grant   # revalida e ativa
 kairos cron audit-status ID --json             # último estado, motivos, atraso
 ```
+
+O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
+(arquivo regular do próprio usuário, modo `0600`, sem link simbólico) ou
+`KAIROS_AUDIT_GRANT`; sem nenhuma, num terminal, a CLI pergunta sem eco.
+`--grant VALOR` é recusado, porque o valor apareceria em `ps`.
 
 - **Criação desativada.** O job nasce `paused` numa única escrita. Retomar pela
   CLI/API genérica (`kairos cron resume`, `PATCH /api/cron/jobs/{id}`) é recusado
@@ -146,7 +152,6 @@ kairos cron audit-status ID --json             # último estado, motivos, atraso
 - **Sem credencial no job.** O monitor guarda só `principal`, `project`,
   `revision` e `profile`. O grant de leitura é resolvido a cada tick; sem grant
   vigente (expirado, revogado, outro boot), a coleta é falha `authority_denied`.
-  A CLI recebe o grant por argumento (visível na lista de processos local).
 - **Coleta supervisionada.** Cada ocorrência tem uma chave idempotente derivada
   de `(job, horário devido)`. Uma admissão existente nunca reinicia a coleta: um
   tick que morreu no meio é retomado pela mesma chave, e a execução interrompida

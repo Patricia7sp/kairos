@@ -491,12 +491,8 @@ def test_execucao_interrompida_e_consultada_pela_mesma_chave(audit, monkeypatch)
     assert len(llm.envelopes) == 1
 
 
-def test_cli_cria_desativado_e_mostra_estado(audit, monkeypatch, capsys):
-    from kairos_cli.main import main
-
-    monkeypatch.setenv("KAIROS_HOME", str(audit.home))
-    monkeypatch.setenv("KAIROS_PROJECT_AUTHORITY_HOME", str(audit.authority.home))
-    argv = [
+def _audit_create_argv(audit, *extra):
+    return [
         "cron",
         "audit-create",
         "--name",
@@ -505,20 +501,77 @@ def test_cli_cria_desativado_e_mostra_estado(audit, monkeypatch, capsys):
         audit.selectors["project"],
         "--revision",
         audit.selectors["revision"],
-        "--grant",
-        audit.selectors["grant"],
         "--proposal",
         "diaria-leve",
         "--json",
+        *extra,
     ]
-    assert main(argv) == 0
+
+
+@pytest.fixture
+def cli(audit, monkeypatch):
+    monkeypatch.setenv("KAIROS_HOME", str(audit.home))
+    monkeypatch.setenv("KAIROS_PROJECT_AUTHORITY_HOME", str(audit.authority.home))
+    monkeypatch.delenv("KAIROS_AUDIT_GRANT", raising=False)
+    return audit
+
+
+def test_cli_cria_desativado_com_grant_por_stdin_e_mostra_estado(cli, monkeypatch, capsys):
+    import io
+
+    from kairos_cli.main import main
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(cli.selectors["grant"] + "\n"))
+    assert main(_audit_create_argv(cli, "--grant-stdin")) == 0
     created = json.loads(capsys.readouterr().out)
     assert created["paused"] and created["monitor"]["type"] == "security_audit"
     assert main(["cron", "audit-status", created["id"], "--json"]) == 0
     status = json.loads(capsys.readouterr().out)
     assert status["enabled"] is False and status["summary"] is None
     assert main(["cron", "resume", created["id"]]) == 1
-    assert JobStore(audit.home).get(created["id"])["paused"]
+    assert JobStore(cli.home).get(created["id"])["paused"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(cli.selectors["grant"]))
+    assert main(["cron", "audit-activate", created["id"], "--grant-stdin"]) == 0
+    assert not JobStore(cli.home).get(created["id"])["paused"]
+
+
+def test_cli_recusa_grant_na_linha_de_comando(cli, capsys):
+    from kairos_cli.main import main
+
+    assert main(_audit_create_argv(cli, "--grant", cli.selectors["grant"])) == 1
+    assert "linha de comando" in capsys.readouterr().err
+    assert JobStore(cli.home).list() == []
+
+
+def test_cli_le_grant_de_arquivo_privado_e_recusa_arquivo_aberto(cli, tmp_path, capsys):
+    from kairos_cli.main import main
+
+    secret = tmp_path / "grant"
+    secret.write_text(cli.selectors["grant"] + "\n")
+    secret.chmod(0o644)
+    assert main(_audit_create_argv(cli, "--grant-file", str(secret))) == 1
+    assert "0600" in capsys.readouterr().err
+    link = tmp_path / "grant-link"
+    link.symlink_to(secret)
+    secret.chmod(0o600)
+    assert main(_audit_create_argv(cli, "--grant-file", str(link))) == 1
+    capsys.readouterr()
+    assert JobStore(cli.home).list() == []
+    assert main(_audit_create_argv(cli, "--grant-file", str(secret))) == 0
+    assert len(JobStore(cli.home).list()) == 1
+
+
+def test_cli_le_grant_do_ambiente_e_recusa_duas_fontes(cli, monkeypatch, tmp_path, capsys):
+    from kairos_cli.main import main
+
+    monkeypatch.setenv("KAIROS_AUDIT_GRANT", cli.selectors["grant"])
+    secret = tmp_path / "grant"
+    secret.write_text(cli.selectors["grant"])
+    secret.chmod(0o600)
+    assert main(_audit_create_argv(cli, "--grant-file", str(secret))) == 1
+    assert "uma fonte" in capsys.readouterr().err
+    assert main(_audit_create_argv(cli)) == 0
+    assert len(JobStore(cli.home).list()) == 1
 
 
 def test_api_mostra_estado_e_recusa_retomar_sem_autorizacao(audit, app_state_patcher):

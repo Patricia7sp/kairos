@@ -88,6 +88,20 @@ def build_parser():
     return parser
 
 
+def _audit_grant_args(parser) -> None:
+    """Fontes do grant de leitura que não aparecem na lista de processos."""
+    parser.add_argument(
+        "--grant",
+        help="Recusado: o valor na linha de comando aparece em `ps`; use uma das opções abaixo",
+    )
+    parser.add_argument(
+        "--grant-stdin", action="store_true", help="Lê o grant de leitura da entrada padrão"
+    )
+    parser.add_argument(
+        "--grant-file", help="Lê o grant de um arquivo regular do próprio usuário, modo 0600"
+    )
+
+
 def _cron_audit_args(subcommand: str, parser) -> bool:
     """Argumentos do monitor de auditoria (E1.7); ``True`` quando tratou."""
     if subcommand == "audit-create":
@@ -97,9 +111,7 @@ def _cron_audit_args(subcommand: str, parser) -> bool:
         parser.add_argument("--prompt", help="Instrução do alerta (padrão: resumo da mudança)")
         parser.add_argument("--project", required=True, help="Projeto cadastrado na autoridade")
         parser.add_argument("--revision", required=True, help="Revisão exportada do projeto")
-        parser.add_argument(
-            "--grant", required=True, help="Grant de leitura vigente (não é gravado)"
-        )
+        _audit_grant_args(parser)
         parser.add_argument(
             "--principal",
             help="Principal do grant (padrão: o operador local da autoridade)",
@@ -115,9 +127,7 @@ def _cron_audit_args(subcommand: str, parser) -> bool:
         )
     elif subcommand == "audit-activate":
         parser.add_argument("job_id")
-        parser.add_argument(
-            "--grant", required=True, help="Grant de leitura vigente (não é gravado)"
-        )
+        _audit_grant_args(parser)
     elif subcommand == "audit-status":
         parser.add_argument("job_id")
     else:
