@@ -963,3 +963,42 @@ def test_audit_run_reference_is_limited_to_siblings(delegation):
     assert delegation.delegate(references=(TaskReference("audit_run", sibling.audit_run_id),))
     for foreign in (cousin.audit_run_id, web_run):
         _refused(delegation, "reference_denied", references=(TaskReference("audit_run", foreign),))
+
+
+@pytest.mark.parametrize("version", [1, 4])
+def test_authority_with_unknown_version_serves_nothing(authority_setup, version):
+    authority, _selectors, _state, _ancestor = authority_setup
+    with _authority_file(authority) as db, db:
+        db.execute(f"PRAGMA user_version={version}")
+    with pytest.raises(AuthorityDenied):
+        authority.generation()
+    with pytest.raises(AuthorityDenied):
+        authority.delegation_available()
+
+
+def _delegated_rows(authority):
+    with _authority_file(authority) as db:
+        return db.execute("SELECT COUNT(*) FROM delegated_grants").fetchone()[0]
+
+
+def test_restore_reset_clears_delegated_grants(authority_setup):
+    import os
+    import shutil
+
+    authority, selectors, _state, ancestor = authority_setup
+    _issue(authority, selectors, ancestor)
+    assert _delegated_rows(authority) == 1
+    path = authority.home / "audit-authority.sqlite3"
+    copy = authority.home / "restaurada.sqlite3"
+    shutil.copy2(path, copy)
+    os.replace(copy, path)
+    authority.reset_after_restore()
+    assert _delegated_rows(authority) == 0 and _user_version(authority) == 3
+
+
+def test_retiring_a_project_clears_its_delegated_grants(authority_setup):
+    authority, selectors, _state, ancestor = authority_setup
+    _issue(authority, selectors, ancestor)
+    assert _delegated_rows(authority) == 1
+    authority.retire(selectors["project"])
+    assert _delegated_rows(authority) == 0
