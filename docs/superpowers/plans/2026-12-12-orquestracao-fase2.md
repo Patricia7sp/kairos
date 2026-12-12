@@ -66,11 +66,12 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E4.2 | Autoridade pai/filho e grant delegado | Opus | aguarda | E4.1, E1.5 | AG-01..AG-09 parciais |
 | E4.3 | Fila, orçamento, cancelamento, kill switch | Opus | aguarda | E4.2 | testes de admissão pesada e crash |
 | E4.4 | Cenário auditor→executor→analista | Opus + Luna | aguarda | E4.3 | cenário ponta a ponta |
-| QA-1 | Harness Playwright e baseline de UI | Astra | em execução | — | `qa/`; `reports/2026-12-12-qa-ui-baseline.md` |
-| UI-1 | Correções de UI fora dos arquivos do Codex | Astra | em execução | QA-1 | harness verde nas três larguras |
-| UI-2 | Correções em `app.js`, `api.js`, `views/{assistant,runtime}.js` | Astra | aguarda | merge de E2-L | harness verde |
+| QA-1 | Harness Playwright e baseline de UI | Astra | em revisão (`feat/qa-playwright-ui` até `c4b98f4`) | — | `qa/`; `reports/2026-12-12-qa-ui-baseline.md`; vitest 227/227 e tsc verificados pelo orquestrador |
+| UI-1 | Correções de UI fora dos arquivos do Codex | Astra | em revisão (mesma branch) | QA-1 | 39 telas sem overflow nem violação axe séria ou crítica; harness ainda vermelho só por UI-3 |
+| UI-2 | Menu com `aria-expanded` preso em `app.js` (390 e 900 px) | Astra | aguarda | merge de E2-L | harness verde |
+| UI-3 | Tela Runtime consulta `/api/runtime/account` (503) com o runtime desabilitado | Astra ou Codex | aguarda | merge de E2-L (`views/runtime.js`, `runtime_api.py`) | `npm test --prefix qa` verde |
 | V0 | Harness de avaliação (12 cenários) | Terra | pronto | — | manifesto fixado e baseline executado |
-| REV | Revisão independente de E1.3, E1.6, QA-1 e UI-1 | Fable | aguarda | entregas | parecer sem achados bloqueantes |
+| REV | Revisão independente de E1.3, E1.6, QA-1 e UI-1 | Fable | QA-1/UI-1 em execução; E1.3/E1.6 aguardam | entregas | parecer sem achados bloqueantes |
 | HYG | Triagem de 73 branches e de cerca de 30 worktrees antigas | Orquestrador | pronto | — | lista com destino de cada uma; nada é apagado sem confirmação |
 | E3 | Voz | — | fora da fase mínima | autorização própria | — |
 | E5/E6/S | Evolução, extensões, testes ativos | — | fora da fase mínima | autorização própria | — |
