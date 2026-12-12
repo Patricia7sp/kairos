@@ -178,7 +178,7 @@ aguarda as verificações obrigatórias antes de disparar o DeployStack no Komod
 
 ```bash
 scripts/ci.sh          # tudo
-scripts/ci.sh --fast   # pula o que exige Docker
+scripts/ci.sh --fast   # pula Playwright e o que exige Docker
 ```
 
 Cada passo é pulado com aviso, não silenciosamente, quando a ferramenta falta.
@@ -192,7 +192,7 @@ Para reproduzir com Node 22 e Python 3.11:
 uv sync --python 3.11 --extra dev
 npm ci --prefix qa
 npx --prefix qa playwright install --with-deps chromium
-npm test --prefix qa
+CI=true npm test --prefix qa
 npm run resumo --prefix qa
 ```
 

@@ -748,19 +748,23 @@ um worker e sem retries, passaram nas 42 combinações de rota e largura por
 rodada (de 4min04s a 5min30s). Como uma regressão nessa integração pode passar
 pelos testes isolados, `qa` entra em `deploy.needs`. O job tem limite de 20
 minutos, com até 15 para os testes e margem para instalação e diagnóstico.
+No [runner do PR #165](https://github.com/Patricia7sp/kairos/actions/runs/48992811003/job/150691026638),
+o job passou em 1min57s, dos quais 1min16s foram de testes.
 
 Reprovam o job as falhas de interação ou montagem, erros de console e de rede,
 HTTP a partir de 400, overflow horizontal do documento e violações `serious`
 ou `critical` do axe. Candidatos a corte e sobreposição são pistas de revisão:
 uma tabela pode rolar dentro do próprio contêiner. O resumo lista os achados;
-o resultado dos testes é o do Playwright.
+o resultado dos testes é o do Playwright. Com `CI=true`, o Playwright também
+reprova `test.only` para impedir que a seleção de um caso reduza o gate.
 
 Para reproduzir, siga [UI ponta a ponta](../README.md#ui-ponta-a-ponta-playwright).
-`scripts/ci.sh` inclui `npm test --prefix qa` mesmo com `--fast`; pula com aviso
-se faltarem npm ou `qa/node_modules`. No CI, a instalação do Chromium sempre
+`scripts/ci.sh` inclui `npm test --prefix qa` no modo completo; pula com aviso
+em `--fast` ou se faltarem npm ou `qa/node_modules`. No CI, a instalação do Chromium sempre
 verifica as dependências do sistema, inclusive com o navegador em cache.
 
-Em falhas, o GitHub Actions preserva `qa/test-results/` por sete dias no artefato
+Se o passo de testes falhar ou for cancelado, inclusive por timeout, o upload
+preserva os arquivos disponíveis em `qa/test-results/` por sete dias no artefato
 `qa-playwright-<tentativa>`. Baixe e extraia o arquivo na seção **Artifacts** da
 execução. Cada largura tem capturas PNG e diagnósticos JSON por rota. Abra o
 trace do teste com `npx --prefix qa playwright show-trace caminho/trace.zip`.
