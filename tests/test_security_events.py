@@ -1,0 +1,420 @@
+"""Catálogo versionado de eventos de segurança: contrato de campos, correlação e falhas."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import tempfile
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from kairos_observability.security_journal import RetentionPolicy
+from kairos_observability.service_events import read_service_events, record_service_event
+from kairos_security import events as security_events
+from kairos_security.events import (
+    CATALOG,
+    SecurityContext,
+    config_revision,
+    degradation_snapshot,
+    emit_security_event,
+    read_security_events,
+    security_context,
+)
+
+NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+
+
+def clock(value: datetime = NOW):
+    return lambda: value
+
+
+def context(home: Path, **overrides) -> SecurityContext:
+    values = {
+        "home": home,
+        "session_id": "sess-1",
+        "project_id": "proj-a",
+        "task_id": "task-1",
+        "parent_task_id": None,
+        "policy_revision": "pol-7",
+        "config_revision": "cfg-3",
+    }
+    values.update(overrides)
+    return SecurityContext(**values)
+
+
+def segment_files(home: Path) -> list[Path]:
+    directory = home / "logs" / "security"
+    if not directory.exists():
+        return []
+    return sorted(directory.glob("events-*.jsonl"))
+
+
+def journal_bytes(home: Path) -> bytes:
+    return b"".join(path.read_bytes() for path in segment_files(home))
+
+
+class SecurityEventContractTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_bound_event_carries_every_canonical_field(self):
+        with security_context(context(self.home)):
+            outcome = emit_security_event(
+                "workspace.denied",
+                result="denied",
+                reason="outside_root",
+                target_ref="workspace",
+                clock=clock(),
+            )
+        self.assertEqual(outcome.status, "written")
+        result = read_security_events(self.home)
+        self.assertEqual(result["state"], "ready")
+        (event,) = result["events"]
+        self.assertEqual(event["event_id"], outcome.event_id)
+        self.assertEqual(event["schema_version"], security_events.SCHEMA_VERSION)
+        self.assertEqual(event["timestamp"], "2026-12-01T12:00:00.000000Z")
+        spec = CATALOG["workspace.denied"]
+        self.assertEqual((event["component"], event["action"]), (spec.component, spec.action))
+        self.assertEqual(event["session_id"], "sess-1")
+        self.assertEqual(event["project_id"], "proj-a")
+        self.assertEqual(event["task_id"], "task-1")
+        self.assertIsNone(event["parent_task_id"])
+        self.assertEqual(event["policy_decision"], "deny")
+        self.assertEqual(event["result"], "denied")
+        self.assertEqual(event["reason"], "outside_root")
+        self.assertEqual(event["target_ref"], "workspace")
+        # Versão do schema e revisões aplicadas são grandezas distintas.
+        self.assertEqual(event["policy_revision"], "pol-7")
+        self.assertEqual(event["config_revision"], "cfg-3")
+        self.assertNotEqual(str(event["schema_version"]), event["policy_revision"])
+
+    def test_event_ids_are_unique_and_child_tasks_point_to_parent(self):
+        parent = context(self.home)
+        ids = set()
+        with security_context(parent):
+            for _ in range(20):
+                ids.add(
+                    emit_security_event(
+                        "workspace.denied",
+                        result="denied",
+                        reason="outside_root",
+                        target_ref="workspace",
+                    ).event_id
+                )
+        child = parent.child("task-2")
+        with security_context(child):
+            emit_security_event(
+                "workspace.denied",
+                result="denied",
+                reason="protected_location",
+                target_ref="workspace",
+            )
+        events = read_security_events(self.home, limit=200)["events"]
+        self.assertEqual(len(ids), 20)
+        self.assertEqual(len({event["event_id"] for event in events}), 21)
+        (child_event,) = [event for event in events if event["task_id"] == "task-2"]
+        self.assertEqual(child_event["parent_task_id"], "task-1")
+        self.assertEqual(child_event["session_id"], parent.session_id)
+        self.assertEqual(child_event["project_id"], parent.project_id)
+
+    def test_bound_event_without_correlation_is_explicit_and_not_written(self):
+        before = degradation_snapshot()["unbound"]
+        outcome = emit_security_event(
+            "workspace.denied",
+            result="denied",
+            reason="outside_root",
+            target_ref="workspace",
+            home=self.home,
+        )
+        self.assertEqual(outcome.status, "unbound")
+        self.assertFalse(outcome.ok)
+        self.assertEqual(segment_files(self.home), [])
+        self.assertEqual(degradation_snapshot()["unbound"], before + 1)
+
+    def test_global_event_declares_null_correlation(self):
+        spec = CATALOG["inbound.sender_denied"]
+        self.assertEqual(spec.correlation, "global")
+        outcome = emit_security_event(
+            "inbound.sender_denied",
+            result="denied",
+            reason="sender_not_allowed",
+            target_ref="channel:slack",
+            home=self.home,
+            clock=clock(),
+        )
+        self.assertEqual(outcome.status, "written")
+        (event,) = read_security_events(self.home)["events"]
+        for field in ("session_id", "project_id", "task_id", "parent_task_id"):
+            self.assertIsNone(event[field])
+        # O canal mede a configuração aplicada; não há política declarada.
+        self.assertEqual(event["policy_revision"], "not_applicable")
+        self.assertEqual(event["config_revision"], config_revision(self.home))
+
+    def test_inapplicable_decision_is_declared_by_the_event_type(self):
+        outcome = emit_security_event(
+            "credential.changed",
+            result="changed",
+            reason="rotated",
+            target_ref="credential:openrouter",
+            home=self.home,
+        )
+        self.assertEqual(outcome.status, "written")
+        (event,) = read_security_events(self.home)["events"]
+        self.assertEqual(event["policy_decision"], "not_applicable")
+
+    def test_invalid_inputs_are_rejected_without_writing(self):
+        cases = [
+            ("unknown.code", {"result": "denied", "reason": "outside_root", "target_ref": "x"}),
+            (
+                "workspace.denied",
+                {"result": "allowed", "reason": "outside_root", "target_ref": "w"},
+            ),
+            ("workspace.denied", {"result": "denied", "reason": "free text", "target_ref": "w"}),
+            (
+                "workspace.denied",
+                {"result": "denied", "reason": "not_in_catalog", "target_ref": "w"},
+            ),
+            (
+                "workspace.denied",
+                {"result": "denied", "reason": "outside_root", "target_ref": "/etc"},
+            ),
+        ]
+        before = degradation_snapshot()["rejected"]
+        with security_context(context(self.home)):
+            for code, fields in cases:
+                with self.subTest(code=code, fields=fields):
+                    outcome = emit_security_event(code, **fields)
+                    self.assertEqual(outcome.status, "rejected")
+                    self.assertIsNone(outcome.event_id)
+        self.assertEqual(segment_files(self.home), [])
+        self.assertEqual(degradation_snapshot()["rejected"], before + len(cases))
+
+    def test_bound_context_requires_explicit_revisions(self):
+        with self.assertRaises(TypeError):
+            SecurityContext(home=self.home, session_id="s", project_id="p", task_id="t")
+        with self.assertRaises(ValueError):
+            context(self.home, policy_revision=None)
+        # "unknown" é declaração explícita, aceita e preservada.
+        with security_context(context(self.home, policy_revision="unknown")):
+            emit_security_event(
+                "workspace.denied", result="denied", reason="outside_root", target_ref="workspace"
+            )
+        self.assertEqual(read_security_events(self.home)["events"][0]["policy_revision"], "unknown")
+
+    def test_tool_events_keep_call_id_and_a_bounded_reference_only(self):
+        secret_argument = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" * 2
+        with security_context(context(self.home)):
+            missing = emit_security_event(
+                "tool.denied",
+                result="denied",
+                reason="workspace_isolation_unproven",
+                target_ref="tool:terminal",
+                tool_name="terminal",
+                tool_arguments={"command": secret_argument},
+            )
+            written = emit_security_event(
+                "tool.denied",
+                result="denied",
+                reason="workspace_isolation_unproven",
+                target_ref="tool:terminal",
+                tool_call_id="call_01",
+                tool_name="terminal",
+                tool_arguments={"command": secret_argument, "cwd": "/srv/private"},
+            )
+        self.assertEqual(missing.status, "rejected")
+        self.assertEqual(written.status, "written")
+        raw = journal_bytes(self.home)
+        self.assertNotIn(secret_argument.encode(), raw)
+        self.assertNotIn(b"/srv/private", raw)
+        (event,) = read_security_events(self.home)["events"]
+        self.assertEqual(event["tool_call_id"], "call_01")
+        reference = event["tool_ref"]
+        self.assertEqual(reference["tool"], "terminal")
+        self.assertEqual(reference["arg_keys"], ["command", "cwd"])
+        self.assertLessEqual(len(reference["args_digest"]), 64)
+        # Mesmos argumentos → mesma referência; argumentos diferentes → outra.
+        with security_context(context(self.home)):
+            emit_security_event(
+                "tool.denied",
+                result="denied",
+                reason="workspace_isolation_unproven",
+                target_ref="tool:terminal",
+                tool_call_id="call_02",
+                tool_name="terminal",
+                tool_arguments={"cwd": "/srv/private", "command": secret_argument},
+            )
+            emit_security_event(
+                "tool.denied",
+                result="denied",
+                reason="workspace_isolation_unproven",
+                target_ref="tool:terminal",
+                tool_call_id="call_03",
+                tool_name="terminal",
+                tool_arguments={"command": "ls"},
+            )
+        digests = {
+            item["tool_call_id"]: item["tool_ref"]["args_digest"]
+            for item in read_security_events(self.home)["events"]
+        }
+        self.assertEqual(digests["call_01"], digests["call_02"])
+        self.assertNotEqual(digests["call_01"], digests["call_03"])
+
+    def test_write_failure_is_an_explicit_degradation_result(self):
+        (self.home / "logs").write_text("not a directory")
+        before = degradation_snapshot()["failed"]
+        with security_context(context(self.home)):
+            outcome = emit_security_event(
+                "workspace.denied", result="denied", reason="outside_root", target_ref="workspace"
+            )
+        self.assertEqual(outcome.status, "failed")
+        self.assertFalse(outcome.ok)
+        snapshot = degradation_snapshot()
+        self.assertEqual(snapshot["failed"], before + 1)
+        self.assertEqual(snapshot["last_failure"], "failed")
+
+    def test_storage_ceiling_refuses_explicitly(self):
+        policy = RetentionPolicy(max_bytes=64 * 1024)
+        with security_context(context(self.home)):
+            statuses = [
+                emit_security_event(
+                    "workspace.denied",
+                    result="denied",
+                    reason="outside_root",
+                    target_ref="workspace",
+                    policy=policy,
+                ).status
+                for _ in range(400)
+            ]
+        self.assertIn("storage_full", statuses)
+        self.assertNotIn("failed", statuses)
+        self.assertLessEqual(len(journal_bytes(self.home)), policy.max_bytes)
+
+    def test_journal_is_private(self):
+        with security_context(context(self.home)):
+            emit_security_event(
+                "workspace.denied", result="denied", reason="outside_root", target_ref="workspace"
+            )
+        directory = self.home / "logs" / "security"
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+        for path in segment_files(self.home):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+
+class SecurityEventReaderTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write_one(self, when=NOW):
+        with security_context(context(self.home)):
+            return emit_security_event(
+                "workspace.denied",
+                result="denied",
+                reason="outside_root",
+                target_ref="workspace",
+                clock=clock(when),
+            )
+
+    def _tamper(self, transform):
+        (path,) = segment_files(self.home)
+        lines = path.read_bytes().splitlines(keepends=True)
+        path.write_bytes(transform(lines))
+
+    def test_absence_is_distinct_from_empty_and_error(self):
+        self.assertEqual(read_security_events(self.home)["state"], "unavailable")
+        self.assertFalse((self.home / "logs").exists(), "leitura não cria estado")
+        self._write_one()
+        self.assertEqual(read_security_events(self.home, project_id="outro")["events"], [])
+        self.assertEqual(read_security_events(self.home, project_id="outro")["state"], "ready")
+
+    def test_corruption_unknown_version_and_duplicate_ids_are_errors(self):
+        self._write_one()
+
+        def corrupt(lines):
+            return lines[0][:-5] + b"\n"
+
+        def future(lines):
+            record = json.loads(lines[0])
+            record["schema_version"] = security_events.SCHEMA_VERSION + 1
+            return (json.dumps(record) + "\n").encode()
+
+        def duplicate(lines):
+            return lines[0] + lines[0]
+
+        def fabricated(lines):
+            record = json.loads(lines[0])
+            del record["event_id"]
+            return (json.dumps(record) + "\n").encode()
+
+        original = segment_files(self.home)[0].read_bytes()
+        for transform in (corrupt, future, duplicate, fabricated):
+            with self.subTest(transform=transform.__name__):
+                segment_files(self.home)[0].write_bytes(original)
+                self._tamper(transform)
+                result = read_security_events(self.home)
+                self.assertEqual(result["state"], "error")
+                self.assertEqual(result["events"], [])
+
+    def test_filters_by_project_and_period_newest_first(self):
+        self._write_one(NOW - timedelta(hours=2))
+        self._write_one(NOW)
+        result = read_security_events(
+            self.home, project_id="proj-a", since=NOW - timedelta(hours=1)
+        )
+        self.assertEqual(
+            [event["timestamp"] for event in result["events"]], ["2026-12-01T12:00:00.000000Z"]
+        )
+        both = read_security_events(self.home, project_id="proj-a")["events"]
+        self.assertGreater(both[0]["timestamp"], both[1]["timestamp"])
+
+    def test_events_span_days_into_separate_segments(self):
+        self._write_one(NOW - timedelta(days=1))
+        self._write_one(NOW)
+        self.assertEqual(len(segment_files(self.home)), 2)
+        self.assertEqual(len(read_security_events(self.home)["events"]), 2)
+
+    def test_legacy_operational_journal_is_untouched(self):
+        self.assertTrue(record_service_event(self.home, "chat.completed", api_calls=1))
+        legacy_path = self.home / "logs" / "service-events.jsonl"
+        legacy = legacy_path.read_bytes()
+        self._write_one()
+        self.assertEqual(legacy_path.read_bytes(), legacy)
+        result = read_service_events(self.home)
+        self.assertEqual(result["state"], "ready")
+        self.assertEqual(
+            set(result["events"][0]) - {"meta"},
+            {"timestamp", "code", "service", "level", "message", "counters"},
+        )
+        self.assertEqual(result["events"][0]["meta"], {})
+
+
+class ConfigRevisionTests(unittest.TestCase):
+    def test_revision_tracks_the_applied_configuration(self):
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            self.assertEqual(config_revision(home), "absent")
+            (home / "config.yaml").write_text("a: 1\n")
+            first = config_revision(home)
+            (home / "config.yaml").write_text("a: 2\n")
+            second = config_revision(home)
+            self.assertNotEqual(first, second)
+            self.assertNotIn("a: 2", second)
+            os.chmod(home / "config.yaml", 0o000)
+            try:
+                if os.geteuid() != 0:
+                    self.assertEqual(config_revision(home), "unknown")
+            finally:
+                os.chmod(home / "config.yaml", 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()

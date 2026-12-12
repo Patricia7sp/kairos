@@ -2820,3 +2820,28 @@ Conversa ativa e pedido cobrem RF-02 parcialmente. Diretórios/URLs, edição,
 curadoria, workflows e hub permanecem pendentes. Snapshots antigos não são
 ampliados pela criação. Não se afirma proteção contra outro processo do mesmo
 UID nem aceite externo com credenciais reais.
+
+## D-E1.6.EVENTS — eventos de segurança em diário próprio, ao lado do operacional
+
+Referência: plano-mestre da Fase 2, "Eventos e evidências" e E1.6.
+
+O plano pede estender o diário operacional com campos versionados. O diário
+existente (`logs/service-events.jsonl`) guarda só códigos e contadores fixos e
+gira por tamanho, descartando sem aviso — incompatível com retenção por idade,
+teto, aviso antes do descarte e hold de incidente. Os eventos de segurança
+ficam por isso em `logs/security/`, com um segmento por dia UTC, reutilizando
+as mesmas primitivas (diretório privado sem links, `flock`, `fsync`). O diário
+operacional, seu formato e seus leitores (`kairos logs`, `/api/logs`)
+permanecem inalterados; nenhum campo histórico é fabricado para registros
+antigos.
+
+`kairos_security/events.py` é o catálogo: cada tipo declara componente, ação,
+correlação (`global`, `session`, `task`), decisão (`deny` ou
+`not_applicable`), resultados, códigos de justificativa e revisões aplicáveis.
+Não há campo de texto livre: justificativa é código do catálogo, alvo é
+referência estrutural sem barras e ferramenta guarda `tool_call_id` e um digest
+HMAC com chave local dos argumentos. Revisão não coletada é `unknown`
+explícito; `not_applicable` só vem do tipo do evento. Evento vinculado sem
+contexto de correlação não é gravado (`unbound`), e toda emissão devolve um
+resultado explícito contado em `degradation_snapshot()`; nada levanta para o
+chamador.
