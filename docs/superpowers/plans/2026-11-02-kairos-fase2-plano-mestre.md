@@ -345,7 +345,7 @@ Files: kairos_observability/service_events.py; novo kairos_security/events.py e 
 
 Verificação: tests/test_operational_logs.py, test_security_events.py, test_security_retention.py e test_security_investigation.py. Commit: feat(observability): correlaciona seguranca e evidencia limitada.
 
-Estado (branch `feat/e16-eventos-seguranca`, ainda sem revisão independente nem CI): diário próprio em `logs/security/` (decisão D-E1.6.EVENTS), catálogo em `kairos_security/events.py`, retenção em `kairos_observability/security_retention.py`, investigação em `kairos_security/investigation.py` e CLI `kairos security-events`; uso em [registros](../../registros.md). Testes: `test_security_events.py`, `test_security_event_emitters.py`, `test_security_retention.py`, `test_security_investigation.py` e `test_security_events_cli.py`; `test_operational_logs.py` segue como regressão do diário operacional, inalterado.
+Estado (branch `feat/e16-eventos-seguranca`; revisão independente aprovou com ressalvas; correções na branch aguardam conferência e CI): diário próprio em `logs/security/` (decisão D-E1.6.EVENTS), catálogo em `kairos_security/events.py`, retenção em `kairos_observability/security_retention.py`, investigação em `kairos_security/investigation.py` e CLI `kairos security-events`; uso em [registros](../../registros.md). Orçamento anônimo (≤25% do teto), agregação por chamada de ferramenta e `kairos security-events status` vieram da revisão. Testes: `test_security_events.py`, `test_security_event_emitters.py`, `test_security_retention.py`, `test_security_investigation.py` e `test_security_events_cli.py`; `test_operational_logs.py` segue como regressão do diário operacional, inalterado.
 
 Integração pendente (arquivos de outras frentes, interface já disponível):
 

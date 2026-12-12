@@ -47,6 +47,7 @@ Negações e mudanças relevantes para segurança ficam em um diário separado,
 um segmento por dia UTC). O diário operacional acima não muda.
 
 ```bash
+kairos security-events status               # uso do teto e degradação acumulada
 kairos security-events list --project meu-projeto --limit 20
 kairos security-events timeline --project meu-projeto --since 2026-12-01T00:00:00Z
 kairos security-events investigate --hours 24
@@ -57,7 +58,9 @@ kairos security-events release --id inc-1
 ```
 
 `--json` vale para todos. Leitura não cria estado; retorno 1 indica diário
-ausente ou ilegível, 2 indica argumento recusado.
+ausente ou ilegível, 2 indica argumento recusado. `list`, `timeline` e
+`investigate` aceitam `--tolerate-corruption`, que isola linhas inválidas e
+declara a limitação em vez de recusar a leitura.
 
 Cada evento tem `schema_version`, `event_id`, horário UTC, componente, ação,
 decisão, resultado, código de justificativa, alvo estrutural, revisões de
@@ -70,12 +73,17 @@ não são gravados, e valores com forma de segredo são recusados.
 Hoje emitem eventos: recusa de ferramenta no registry, recusa do workspace
 (fora da raiz, local protegido, link), recusas do Chat protegido (cookie,
 transporte, origem, sessão desconhecida, troca de sessão, aprovação recusada,
-escopo do catálogo) e recusas dos canais Telegram, Slack, WhatsApp e Webhook
-(assinatura/token e remetente fora da lista). Recusas de ferramenta e de
-workspace só são gravadas quando o turno abre um contexto de segurança; sem
-ele a negação continua valendo e a emissão aparece como `unbound` na
-degradação do processo. Negações globais não autenticadas são limitadas a 60
-por minuto por tipo/alvo para não esgotar o teto.
+escopo do catálogo) e recusas dos canais Telegram (inclusive botão de
+aprovação), Slack, WhatsApp e Webhook (assinatura/token e remetente fora da
+lista). Recusas de ferramenta e de workspace só são gravadas quando o turno
+abre um contexto de segurança; sem ele a negação continua valendo e a emissão
+aparece como `unbound` na degradação. Dentro de uma chamada de ferramenta, as
+recusas do workspace viram um evento por motivo com `count`.
+
+Tráfego sem credencial não esgota o diário: suas negações usam no máximo 25%
+do teto e 60 por minuto por tipo/alvo; o excedente é resumido em
+`security_journal.suppressed` com a contagem. `status` mostra o uso, o
+orçamento anônimo e a degradação acumulada entre processos.
 
 Retenção (`config.yaml`):
 
@@ -86,7 +94,8 @@ security_events:
   warn_lead_hours: 24     # aviso mínimo antes do descarte
 ```
 
-Configuração inválida não descarta nada. Nenhum segmento sai sem um aviso
+Configuração inválida não descarta nada; a gravação continua com os padrões e
+registra `retention.config_invalid`. Nenhum segmento sai sem um aviso
 (`retention.discard_scheduled`) registrado com a antecedência configurada;
 acima de 80% do teto os segmentos mais antigos — nunca o do dia — são
 avisados. Um hold de incidente impede o descarte do período coberto, e a

@@ -2851,12 +2851,37 @@ Complementos da mesma entrega:
 - **Identificadores sem prosa.** `project_id`, sessão e tarefa aceitam só
   `[A-Za-z0-9_.:-]`; rótulos exibíveis com espaço viram `label-<digest>` por
   `project_ref`. Um rótulo livre cabia uma frase de raciocínio inteira.
-- **Cota de negações globais.** Negações sem autenticação (cookie, assinatura,
-  remetente) são limitadas a 60 por minuto por tipo/motivo/alvo; o excedente
-  é `suppressed`, contado na degradação. Sem cota, tráfego anônimo esgotaria o
-  teto e as negações vinculadas legítimas passariam a ser recusadas.
+- **Orçamento anônimo e agregação** (revisão independente). Negações
+  disparáveis sem credencial (cookie, assinatura/token de canal, remetente,
+  ingresso do Chat protegido) vão para arquivos `.anon` e não passam de 25% do
+  teto; os demais eventos usam o teto inteiro, então ao menos 75% fica
+  reservado a eventos vinculados e operacionais. Além disso há cota de 60 por
+  minuto por tipo/motivo/alvo, medida pelo relógio do evento. O excedente vira
+  `suppressed` e é agregado em `security_journal.suppressed` com `count`, no
+  máximo um resumo por tipo/causa por minuto; contagem que não pôde ser gravada
+  continua pendente. Avisos de retenção e resumos têm folga fixa de 64 KiB
+  acima do teto, para que o diário cheio ainda consiga avisar antes de
+  descartar.
+- **Agregação por operação.** Recusas do workspace dentro de uma chamada de
+  ferramenta (`registry.dispatch` abre `denial_batch`) viram um evento por
+  motivo com `count`; uma busca que encontra 300 links não é rajada.
+- **Campos opcionais explícitos.** `tool_call_id` ausente é gravado como nulo
+  (o chamador não correlacionou a chamada), não recusado. `arg_keys` só lista
+  nomes declarados no schema da ferramenta; os demais entram em `arg_count`.
+  Identificadores são validados pelo formato (e prefixo de credencial no
+  início), não pela heurística de entropia, que recusava ids legítimos.
+- **Falhas de armazenamento.** `config.yaml` inválido não silencia a emissão:
+  grava com os padrões e registra `retention.config_invalid` uma vez por
+  processo (a retenção continua recusando descartar). Linha final sem `\n`
+  (gravação interrompida) vai para `quarantine-AAAAMMDD.partial` antes do
+  próximo append; leitura estrita continua recusando diário inválido e a
+  leitura tolerante isola linhas com limitação explícita. Exceção inesperada
+  na emissão vira `failed`. Degradação não-`written` é acumulada em
+  `degradation.json` e exposta por `kairos security-events status`.
 - **Retenção.** Padrão de 30 dias, teto de 8 MiB, aviso mínimo de 24 h,
   configuráveis em `security_events`. Configuração inválida não descarta.
+  Sem o evento de aviso gravado não há agendamento; o descarte apaga todos os
+  arquivos do dia (eventos, `.anon` e quarentena).
   Pressão começa em 80% do teto e nunca toca o segmento do dia. No teto, a
   gravação é recusada (`storage_full`) em vez de sobrescrever. Hold de
   incidente bloqueia o descarte e zera o aviso anterior.
