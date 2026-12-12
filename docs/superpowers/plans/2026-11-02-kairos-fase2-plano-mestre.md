@@ -331,12 +331,21 @@ Primeiro corte interno, sem rede e sem dependência nova (ver
     `requirements*.txt`, `package.json` e `package-lock.json`, e
     `AdvisorySource` injetável com a base local `LocalAdvisoryDatabase`, em
     `dependencies.py`.
-  - Novos códigos sanitizados: `lock_missing`, `not_configured` e
-    `source_unavailable`.
-  - Os testes cobrem: lock ausente, fonte ausente, não aprovada, indisponível
-    ou inválida, backend divergente ou sem coletor, observação ausente ou
-    incompleta, inferência por nome e detector que falha. A captura passa pela
-    `AuditAuthority` real.
+  - Novos códigos sanitizados: `lock_missing`, `lock_divergent`,
+    `unsupported_manifest`, `not_configured` e `source_unavailable`.
+  - Os testes cobrem:
+    - dependências: lock ausente, divergente ou de ancestral sem workspace;
+      manifesto conhecido sem suporte; fonte ausente, sem egress, não
+      aprovada, indisponível, inválida ou sem proveniência; igualdade
+      PEP 440; alias npm;
+    - runtime: backend divergente nos dois sentidos ou sem coletor;
+      observação ausente, incompleta ou de outro alvo; inferência por nome;
+    - contrato: saída fora do contrato do detector.
+
+    A captura passa pela `AuditAuthority` real.
+  - Revisão independente: os achados 1 a 11 foram corrigidos. As mutações
+    apontadas, somadas às dos comportamentos novos (32 no total), são mortas
+    pelos testes de perfil.
 - **Pendente.**
   - Escolher o serviço de advisories (decisão da operadora) e implementar a
     `AdvisorySource` de rede depois da autorização de egress.
@@ -346,6 +355,8 @@ Primeiro corte interno, sem rede e sem dependência nova (ver
   - Ligar os perfis à CLI, à Web, ao `AuditService` de E1.5 e ao cron.
   - Criar um coletor de isolamento para o backend `local`.
   - Interpretar faixas de versão.
+  - Analisar os manifestos hoje marcados como `unsupported_manifest`
+    (`poetry.lock`, `yarn.lock`, `pnpm-lock.yaml` e outros).
 
 Até lá, nenhum dos dois perfis é anunciado como ativo.
 
