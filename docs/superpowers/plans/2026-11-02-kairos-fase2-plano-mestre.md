@@ -346,9 +346,19 @@ Primeiro corte interno, sem rede e sem dependência nova (ver
   - Revisão independente: os achados 1 a 11 foram corrigidos. As mutações
     apontadas, somadas às dos comportamentos novos (32 no total), são mortas
     pelos testes de perfil.
+  - Segunda revisão (R1–R6) também corrigida:
+    - `setup.py` só conta como manifesto com evidência; os dois scripts
+      homônimos do Kairos entram nos testes como fixtures;
+    - versões com rótulo local PEP 440;
+    - nomes sem diferenciar maiúsculas, pdm e hatch;
+    - `generated_at` como data real e não futura;
+    - negação em `workspaces` do npm.
+
+    A bateria de mutações chega a 48 alterações, todas mortas.
 - **Pendente.**
-  - Escolher o serviço de advisories (decisão da operadora) e implementar a
-    `AdvisorySource` de rede depois da autorização de egress.
+  - Escolher o serviço de advisories e a idade máxima aceitável da base
+    (decisões da operadora) e implementar a `AdvisorySource` de rede depois
+    da autorização de egress.
   - Coletar a inspeção Docker do worker vivo e montar `RuntimeDeclaration`
     a partir da configuração `agent_runtime`. Isso fica fora deste corte e
     toca `kairos_runtime`.

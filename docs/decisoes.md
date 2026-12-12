@@ -2761,11 +2761,24 @@ mas ficam fora da correlação. Os códigos de cobertura são:
 
 `not_applicable` exige que não haja nenhum arquivo dessa lista conhecida.
 Ecossistemas fora dela não são reconhecidos, e isso aparece no escopo do
-relatório.
+relatório. Os nomes de manifesto são comparados sem diferenciar maiúsculas.
+`requirements/*.in`, `[tool.pdm.dev-dependencies]` e `[tool.hatch.envs.*]`
+(`dependencies`/`extra-dependencies`) também são reconhecidos. Em
+`workspaces` do npm, um padrão com `!` exclui o diretório.
+
+`setup.py` só conta como manifesto com evidência, e o arquivo nunca é
+executado. Quando um `pyproject.toml` irmão traz `[project]` com dependências
+estáticas, o `setup.py` é shim e não conta. Fora isso, conta se houver
+`setup.cfg` ou `pyproject.toml` irmão, ou se o texto importar `setuptools` ou
+`distutils`. Assim, scripts homônimos (o comando `kairos setup`, o OAuth do
+Google Workspace) não derrubam a auditoria para `unknown`. O risco residual é
+um `setup.py` de pacote sem nenhuma dessas evidências.
 
 Versões PyPI são comparadas na forma canônica PEP 440, com implementação
-própria e sem dependência nova. Alias npm consulta o pacote real indicado pelo
-campo `name` do lock.
+própria e sem dependência nova. Uma versão com rótulo local
+(`2.1.0+cpu`) consulta também a versão pública (`2.1.0`). Advisory que cita
+o rótulo local exato continua exato. Alias npm consulta o pacote real
+indicado pelo campo `name` do lock.
 
 A consulta passa por `AdvisorySource`, cujo `egress` é obrigatório: `None`
 para fonte local ou uma origem aprovada no contexto. Sem fonte, sem `egress`
@@ -2778,7 +2791,9 @@ O relatório sempre registra a proveniência da base consultada (id, versão,
 data de geração e digest), mesmo sem achados. A base local
 `kairos-advisories/1` exige `generated_at` e `database_version`, valida cada
 entrada mesmo com `versions: []`, compara versões exatas e não interpreta
-faixas.
+faixas. `generated_at` precisa ser uma data real e não futura; caso
+contrário, o resultado é `invalid_result`. A idade máxima aceitável da base
+fica para a decisão da operadora junto com a escolha da fonte.
 
 Nenhum dos dois perfis está ligado à CLI, à Web ou ao cron. Eles só aparecem
 quando um chamador fornece a observação ou o snapshot.
