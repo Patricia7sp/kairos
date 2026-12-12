@@ -73,7 +73,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E1.6-ctx | Abrir `security_context` por turno e passar `tool_call_id` no `InteractionService` | **sessão Codex** (worktree `.worktrees/codex-eventos`) | **PR #168** (rascunho, aberto pela sessão Codex em 12/12 16:56) | — | evento `tool.denied` gravado num turno real |
 | E1.6-int | Emissão na autenticação HTTP (`server.py`) | — | aguarda | merge de E2-L | evento em 401/403 real |
 | E4.1-prazo | Prazo de tarefa consultado só para a sessão ativa | **sessão Codex** (worktree `.worktrees/codex-prazos`) | **PR #167** (rascunho, aberto pela sessão Codex em 12/12 16:54) | — | — |
-| E1.7 | Monitor cron de auditorias | Opus (`claude-agent/opus`), **reservado pelo orquestrador** | em execução (`feat/e17-monitor-auditorias`) | E1.5 (na `main`) | `tests/test_cron_security_monitor.py` |
+| E1.7 | Monitor cron de auditorias | Opus (`claude-agent/opus`), reservado pelo orquestrador | `feat/e17-monitor-auditorias` (`c412d38`, `2896654`, local): comparação sem horário e duração; falha não resolve achado; coleta pelo `AuditService` com chave idempotente; criação desativada com grant vigente; CLI, API e tela. **Devolvido antes da revisão:** sem montagem do `AuditService` no tick, nada é coletado em produção (`audit_unavailable`); comparação só por contagem de severidade; `--grant` visível em `ps`. O Opus corrige | E1.5 | `tests/test_cron_security_monitor.py` + tick real coletando |
 | E4.2 | Autoridade pai/filho e grant delegado | Opus (`claude-agent/opus`), **reservado pelo orquestrador** | em execução (`feat/e42-autoridade-delegada`) | E4.1, E1.5 (na `main`) | AG-01..AG-09 parciais |
 | E4.3 | Fila, orçamento, cancelamento, kill switch | Opus | aguarda | E4.2 | testes de admissão pesada e crash |
 | E4.4 | Cenário auditor→executor→analista | Opus + Luna | aguarda | E4.3 | cenário ponta a ponta |
@@ -371,6 +371,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
   trabalho.
 
 - **12/12 16:58 UTC:** a `main` está em `bffe2e2` (#166), com CI em execução. Detectada a sessão Codex (#167, #168). E4.2 e E1.7 reservados e despachados, porque o E1.5 e a E4.1 já estão na `main`.
+
+- **Falhas da suíte completa também na base `bffe2e2`:** `test_skill_adoption_state`, `test_skill_publication_processes` e `test_skill_publication_writers` falham com `--basetemp=/dev/shm` (relatado pelo E1.7). Provável relação com o orçamento de descritores do FD-1; o Fable confere na revisão do FD-1.
 
 ## Como retomar
 
