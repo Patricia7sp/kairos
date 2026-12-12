@@ -109,3 +109,14 @@ def test_external_channel_approval_status_is_not_served(session_id, app_state_pa
         response = client.post(f"/api/chat/sessions/{session_id}/tool-approvals/a1/status")
     assert response.status_code == 404
     assert service.decisions == []
+
+
+def test_external_channel_refusal_does_not_depend_on_the_service(app_state_patcher):
+    # Serviço sem decisão: a recusa do canal externo vem antes do 503.
+    app_state_patcher.set(server.app.state, "interaction_service", object())
+    with TestClient(app, headers={TOKEN_HEADER: SESSION_TOKEN}) as client:
+        response = client.post(
+            "/api/chat/sessions/telegram:123456/tool-approvals/a1", json={"decision": "allow"}
+        )
+    assert response.status_code == 404
+    assert response.json() == {"error": "approval_not_found"}
