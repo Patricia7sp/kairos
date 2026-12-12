@@ -9,6 +9,7 @@ import logging
 import os
 import socket
 import stat
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,53 @@ def _socket_session(details: dict) -> dict:
     return {**details, "requested_cwd": None, "canonical_cwd": None}
 
 
+class MutationFence:
+    """Cerca de mutações do broker, com leitores e um escritor.
+
+    Operações de sessão e turno entram em modo compartilhado: a ordem entre
+    elas é do serviço (`_lock(session_id)`), e uma delas esperando a trava da
+    autoridade de projeto não para as demais. Conta e recuperação do processo
+    filho entram em modo exclusivo, com preferência sobre novos leitores.
+
+    Ordem de travas: cerca → sessão → autoridade (com prazo) → transação do
+    `state.db`. Nenhum caminho pega a autoridade e depois a sessão.
+    """
+
+    def __init__(self) -> None:
+        self._changed = asyncio.Condition()
+        self._readers = 0
+        self._writer = False
+        self._writers_waiting = 0
+
+    @asynccontextmanager
+    async def shared(self):
+        async with self._changed:
+            await self._changed.wait_for(lambda: not self._writer and not self._writers_waiting)
+            self._readers += 1
+        try:
+            yield
+        finally:
+            async with self._changed:
+                self._readers -= 1
+                self._changed.notify_all()
+
+    @asynccontextmanager
+    async def exclusive(self):
+        async with self._changed:
+            self._writers_waiting += 1
+            try:
+                await self._changed.wait_for(lambda: not self._writer and not self._readers)
+            finally:
+                self._writers_waiting -= 1
+            self._writer = True
+        try:
+            yield
+        finally:
+            async with self._changed:
+                self._writer = False
+                self._changed.notify_all()
+
+
 class _Host:
     def __init__(
         self,
@@ -104,7 +152,7 @@ class _Host:
         self.project_authority = project_authority
         self.accepting = True
         self.running = True
-        self.mutations = asyncio.Lock()
+        self.mutations = MutationFence()
         self._assistant_slots = asyncio.Semaphore(_ASSISTANT_READER_LIMIT)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -168,7 +216,7 @@ class _Host:
         # Fail immediately while recovery owns the mutation fence, then verify
         # readiness again after acquiring it to close the child-exit race.
         self._available_service()
-        async with self.mutations:
+        async with self.mutations.shared():
             service = self._available_service()
             if method == "session.create":
                 return await service.create(
@@ -256,7 +304,7 @@ class _Host:
 
     async def _dispatch_account(self, method: str, params: dict[str, Any]) -> Any:
         self._available_service()
-        async with self.mutations:
+        async with self.mutations.exclusive():
             service = self._available_service()
             auth = self._available_auth()
             if method == "account.status":
@@ -537,7 +585,7 @@ async def _monitor_docker(host, supervisor, service):
         await process.wait()
     if host.running:
         host.accepting = False
-        async with host.mutations:
+        async with host.mutations.exclusive():
             await service.pause_runtime(service.runtime.generation)
             await service.runtime.aclose()
 
@@ -561,7 +609,7 @@ async def _monitor_runtime(host: _Host, supervisor, service) -> None:
             return
         host.accepting = False
         try:
-            async with host.mutations:
+            async with host.mutations.exclusive():
                 await service.pause_runtime(generation)
                 await supervisor.restart()
                 if host.auth is not None:

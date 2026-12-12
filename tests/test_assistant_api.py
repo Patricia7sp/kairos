@@ -569,3 +569,96 @@ def test_web_read_denial_emits_global_security_event(projects, bound_project_ses
     assert all(event["project_id"] is None and event["session_id"] is None for event in events)
     journal = "".join(path.read_text() for path in (tmp_path / "logs").rglob("*") if path.is_file())
     assert second not in journal and str(roots[1]) not in journal
+
+
+def _legacy_session(roots, tmp_path, name):
+    with closing(connect(tmp_path / "state.db")) as db:
+        migrate(db)
+        repo = RuntimeRepository(db)
+        repo.create_session(
+            RuntimeSession(name, "codex", str(roots[1]), "read_only"),
+            "web",
+            allowed_directories=(str(roots[1]),),
+        )
+        repo.bind_thread(name, f"thread-{name}", capabilities("text"))
+
+
+def test_busy_authority_lock_never_stalls_legacy_sessions(
+    projects, assistant_broker, tmp_path, monkeypatch
+):
+    import fcntl
+    import os
+
+    from kairos_runtime import RuntimeErrorInfo
+    from kairos_runtime import store as runtime_store
+    from kairos_tools.audit_store import LOCK
+
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    for name in ("legacy-a", "legacy-b"):
+        _legacy_session(roots, tmp_path, name)
+    monkeypatch.setattr(runtime_store, "AUTHORITY_LOCK_TIMEOUT", 1.5)
+    broker, _ = assistant_broker
+
+    async def quickly(operation):
+        started = time.monotonic()
+        async with asyncio.timeout(5):
+            result = await operation
+        return result, time.monotonic() - started
+
+    async def scenario():
+        bound_submit = asyncio.create_task(broker.submit("bound", "conteúdo", "busy-submit"))
+        bound_create = asyncio.create_task(broker.create_project(first, REV))
+        await asyncio.sleep(0.2)
+        turn, submit_delay = await quickly(broker.submit("legacy-a", "conteúdo", "legacy"))
+        _, get_delay = await quickly(broker.get("legacy-a"))
+        _, cancel_delay = await quickly(broker.cancel("legacy-a", turn))
+        _, end_delay = await quickly(broker.end("legacy-b"))
+        outcomes = []
+        for task in (bound_submit, bound_create):
+            started = time.monotonic()
+            with pytest.raises(RuntimeErrorInfo) as busy:
+                async with asyncio.timeout(5):
+                    await task
+            outcomes.append((busy.value.code, busy.value.retryable, time.monotonic() - started))
+        return [submit_delay, get_delay, cancel_delay, end_delay], outcomes
+
+    holder = os.open(authority.home / LOCK, os.O_RDWR)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with start_blocking_portal() as portal:
+            delays, outcomes = portal.call(scenario)
+    finally:
+        os.close(holder)
+    assert max(delays) < 1.0, delays
+    assert [(code, retryable) for code, retryable, _ in outcomes] == [
+        ("unavailable", True),
+        ("unavailable", True),
+    ]
+
+
+def test_concurrent_bound_creation_and_admission_do_not_deadlock(
+    projects, assistant_broker, tmp_path
+):
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    names = [f"bound-{index}" for index in range(4)]
+    for name in names:
+        _bound_session(authority, roots, first, tmp_path, name=name)
+    broker, _ = assistant_broker
+
+    async def scenario():
+        async with asyncio.timeout(20):
+            return await asyncio.gather(
+                *(broker.submit(name, "conteúdo", "parallel") for name in names),
+                *(broker.create_project(first, REV) for _ in range(4)),
+            )
+
+    with start_blocking_portal() as portal:
+        results = portal.call(scenario)
+    assert len(results) == 8 and all(results)

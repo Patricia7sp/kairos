@@ -24,6 +24,10 @@ _T = TypeVar("_T")
 AUTHORITY_LOCK_TIMEOUT = 5.0
 
 
+def _authority_busy() -> RuntimeErrorInfo:
+    return RuntimeErrorInfo("unavailable", "autoridade de projeto ocupada; tente novamente", True)
+
+
 def _emit_binding_denial(session_id: str, bound, reason: str) -> None:
     """Evento E1.6 da recusa, correlacionado à sessão e ao projeto do vínculo."""
     from kairos_security.events import (
@@ -71,9 +75,7 @@ def _authority_guard(project_authority, session_id: str, bound, lock_timeout: fl
             _emit_binding_denial(session_id, bound, "grant_unavailable")
             raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
         except BlockingIOError:
-            raise RuntimeErrorInfo(
-                "unavailable", "autoridade de projeto ocupada; tente novamente", True
-            ) from None
+            raise _authority_busy() from None
         except (OSError, FilesystemError, sqlite3.Error):
             raise RuntimeErrorInfo(
                 "unavailable", "autoridade de projeto indisponível", False
@@ -88,7 +90,7 @@ class RuntimeStore:
         self._db_path = Path(db_path)
         self._lock_timeout = authority_lock_timeout
 
-    def _authority_lock_timeout(self) -> float:
+    def authority_lock_timeout(self) -> float:
         if self._lock_timeout is not None:
             return self._lock_timeout
         return AUTHORITY_LOCK_TIMEOUT
@@ -153,9 +155,18 @@ class RuntimeStore:
             from kairos_tools.audit_store import require
 
             require(project_authority is not None and project.grant_ref)
-            with project_authority.runtime_project_guard(
-                project.principal, project.project, project.revision, grant=project.grant_ref
-            ) as current:
+            guard = project_authority.runtime_project_guard(
+                project.principal,
+                project.project,
+                project.revision,
+                grant=project.grant_ref,
+                lock_timeout=self.authority_lock_timeout(),
+            )
+            with ExitStack() as stack:
+                try:
+                    current = stack.enter_context(guard)
+                except BlockingIOError:
+                    raise _authority_busy() from None
                 require(current == project)
                 return create(repo, current)
 
@@ -193,7 +204,7 @@ class RuntimeStore:
             if project_authority is None:
                 raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
             with _authority_guard(
-                project_authority, session_id, bound, self._authority_lock_timeout()
+                project_authority, session_id, bound, self.authority_lock_timeout()
             ) as current:
                 if current != bound:
                     _emit_binding_denial(session_id, bound, "export_changed")

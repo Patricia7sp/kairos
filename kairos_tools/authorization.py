@@ -239,8 +239,12 @@ class AuditAuthority(AuthorityStore):
             )
             return tuple(sorted({row["revision"] for row in grants}))
 
-    def runtime_project(self, principal, project, revision, *, grant=None) -> RuntimeProject:
-        with self.runtime_project_guard(principal, project, revision, grant=grant) as bound:
+    def runtime_project(
+        self, principal, project, revision, *, grant=None, lock_timeout=None
+    ) -> RuntimeProject:
+        with self.runtime_project_guard(
+            principal, project, revision, grant=grant, lock_timeout=lock_timeout
+        ) as bound:
             return bound
 
     @contextmanager

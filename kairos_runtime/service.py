@@ -123,7 +123,12 @@ class AgentRuntimeService:
                 WEB_PROJECT_OPERATOR,
                 project_id,
                 revision,
+                lock_timeout=self.store.authority_lock_timeout(),
             )
+        except BlockingIOError:
+            raise RuntimeErrorInfo(
+                "unavailable", "autoridade de projeto ocupada; tente novamente", True
+            ) from None
         except AuthorityDenied:
             _emit_creation_denial()
             raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None

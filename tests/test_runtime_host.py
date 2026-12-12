@@ -776,19 +776,63 @@ async def test_changes_ipc_roundtrip_waits_for_host_mutation_fence(tmp_path):
     socket_path = tmp_path / "changes.sock"
     server = await asyncio.start_unix_server(host.handle, path=str(socket_path))
     client = RuntimeClient(socket_path)
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    async def recovery():
+        async with host.mutations.exclusive():
+            held.set()
+            await release.wait()
+
+    owner = asyncio.create_task(recovery())
     try:
-        await host.mutations.acquire()
+        await held.wait()
         pending = asyncio.create_task(client.changes("session-1"))
         await asyncio.sleep(0.02)
         assert not called.is_set()
-        host.mutations.release()
+        release.set()
         assert await asyncio.wait_for(pending, 2) == {
             "session_id": "session-1",
             "review_id": "review",
         }
     finally:
-        if host.mutations.locked():
-            host.mutations.release()
+        release.set()
+        await owner
         await client.aclose()
         server.close()
         await server.wait_closed()
+
+
+@async_test
+async def test_mutation_fence_shares_sessions_and_isolates_recovery():
+    from kairos_runtime.host import MutationFence
+
+    fence = MutationFence()
+    order = []
+    release_reader = asyncio.Event()
+
+    async def reader(name, gate=None):
+        async with fence.shared():
+            order.append(f"{name}:in")
+            if gate is not None:
+                await gate.wait()
+            order.append(f"{name}:out")
+
+    async def writer():
+        async with fence.exclusive():
+            order.append("writer:in")
+            await asyncio.sleep(0)
+            order.append("writer:out")
+
+    slow = asyncio.create_task(reader("slow", release_reader))
+    await asyncio.sleep(0)
+    await asyncio.wait_for(reader("other"), 1)  # leitores não se bloqueiam
+    recovery = asyncio.create_task(writer())
+    await asyncio.sleep(0)
+    late = asyncio.create_task(reader("late"))
+    await asyncio.sleep(0.05)
+    assert "writer:in" not in order and "late:in" not in order
+    release_reader.set()
+    await asyncio.wait_for(asyncio.gather(slow, recovery, late), 1)
+    assert order.index("slow:out") < order.index("writer:in")
+    assert order.index("writer:out") < order.index("late:in")
