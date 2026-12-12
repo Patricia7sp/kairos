@@ -1089,3 +1089,26 @@ def test_findings_inconsistent_with_counts_are_refused_even_though_filtered(dele
     with pytest.raises(DelegationDenied) as refused:
         delegation.service.deliver_result(child.id, principal=PRINCIPAL)
     assert refused.value.code == "output_invalid"
+
+
+def test_delivery_tolerates_missing_findings_but_requires_current_versions(delegation):
+    from kairos_integration.task_scope import DelegationDenied
+    from kairos_security.policy import AUDIT_POLICY_VERSION
+
+    assert AUDIT_POLICY_VERSION > 1, "o teste precisa de uma versão anterior válida"
+    child = delegation.delegate()
+    _tamper_result(
+        delegation,
+        child.audit_run_id,
+        lambda data: (
+            {key: value for key, value in data.items() if key != "findings"}
+            | {"policy_version": AUDIT_POLICY_VERSION - 1}
+        ),
+    )
+    with pytest.raises(DelegationDenied) as refused:
+        delegation.service.deliver_result(child.id, principal=PRINCIPAL)
+    assert refused.value.code == "output_invalid"
+    _tamper_result(
+        delegation, child.audit_run_id, lambda data: data | {"policy_version": AUDIT_POLICY_VERSION}
+    )
+    assert delegation.service.deliver_result(child.id, principal=PRINCIPAL).data["counts"]

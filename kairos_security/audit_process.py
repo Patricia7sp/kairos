@@ -86,9 +86,10 @@ def worker_environment(environ) -> dict[str, str]:
 def validate_report(execution_state, policy_outcome, result) -> tuple[str, str, dict]:
     """Confere um relatório **persistido** contra o contrato da saída do filho.
 
-    Usa o modo legado de ``validate_audit_result``: um resultado gravado antes
-    dos achados identificados (E1.7) continua legível; com ``findings``, a
-    lista é validada contra as contagens como na saída nova.
+    Tolera só a ausência de ``findings``: um resultado gravado antes dos
+    achados identificados (E1.7) continua entregável, mas perfil, política e
+    detectores precisam estar nas versões vigentes. Com ``findings``, a lista
+    é validada contra as contagens como na saída nova.
     """
     return _validated_report(
         {
@@ -97,7 +98,7 @@ def validate_report(execution_state, policy_outcome, result) -> tuple[str, str, 
             "policy_outcome": policy_outcome,
             "result": result,
         },
-        legacy=True,
+        findings_optional=True,
     )
 
 
@@ -136,16 +137,19 @@ def _is_count(value) -> bool:
     return type(value) is int and 0 <= value < 2**31
 
 
-def validate_audit_result(result, *, legacy: bool = False) -> dict:
+def validate_audit_result(result, *, legacy: bool = False, findings_optional: bool = False) -> dict:
     """Contrato do resultado sanitizado; ``AuditProcessFailed("invalid_result")``.
 
     ``legacy=True`` é para **ler** resultados persistidos: aceita a ausência
     de ``findings`` (o consumidor compara por contagem) e versões anteriores
-    de perfil, política e detector (o consumidor compara a base). Resultado
-    novo do coletor é validado estrito: campo presente e versões vigentes.
+    de perfil, política e detector (o consumidor compara a base).
+    ``findings_optional=True`` aceita só a ausência de ``findings`` e mantém as
+    versões vigentes. Resultado novo do coletor é validado estrito: campo
+    presente e versões vigentes.
     """
     keys = set(result) if type(result) is dict else None
-    if keys != _RESULT_KEYS and not (legacy and keys == _RESULT_KEYS - {"findings"}):
+    missing_allowed = legacy or findings_optional
+    if keys != _RESULT_KEYS and not (missing_allowed and keys == _RESULT_KEYS - {"findings"}):
         raise _invalid()
 
     def version_ok(value, current):
@@ -261,7 +265,7 @@ def _interpret(returncode: int, stdout: bytes) -> tuple[str, str, dict]:
     return _validated_report(payload)
 
 
-def _validated_report(payload, *, legacy=False):
+def _validated_report(payload, *, findings_optional=False):
     if set(payload) != {"status", "execution_state", "policy_outcome", "result"}:
         raise _invalid()
     state, outcome = payload["execution_state"], payload["policy_outcome"]
@@ -273,7 +277,7 @@ def _validated_report(payload, *, legacy=False):
         raise _invalid()
     if type(outcome) is not str or outcome not in {o.value for o in PolicyOutcome}:
         raise _invalid()
-    result = validate_audit_result(payload["result"], legacy=legacy)
+    result = validate_audit_result(payload["result"], findings_optional=findings_optional)
     if outcome == PolicyOutcome.PASS and (
         state != ExecutionState.COMPLETED or not result["coverage_complete"]
     ):
