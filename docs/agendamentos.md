@@ -153,7 +153,12 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
   o digest do grant revalidado e o horário, na mesma escrita que libera a
   agenda; pausar apaga o registro. Um job ativo sem esse registro (por exemplo,
   `enabled`/`paused` editados à mão em `cron/jobs.json`) não coleta: o tick
-  registra a falha `audit_activation_missing`. **Limite do modelo de ameaça:**
+  registra a falha `audit_activation_missing`. A ativação fica presa ao grant
+  autorizado: cada coleta usa o grant vigente cujo digest bate com o registro.
+  Se esse grant foi trocado (revogado, expirado ou outro boot) e há outro grant
+  vigente, o tick não coleta com ele e registra `audit_activation_stale`, com
+  um alerta, até uma nova `audit-activate`; sem grant vigente nenhum, a falha
+  continua `authority_denied`. **Limite do modelo de ameaça:**
   quem escreve em `KAIROS_HOME` também pode forjar esse registro e já tem
   acesso ao `state.db`; a barreira efetiva contra esse acesso é o grant de
   leitura vigente na autoridade, exigido em cada coleta. O registro pega o

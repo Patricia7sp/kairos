@@ -26,6 +26,7 @@ achado assim que nenhum achado aberto ficar sem identificação.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import re
 from collections.abc import Mapping
@@ -647,10 +648,16 @@ def default_security_state() -> dict:
     }
 
 
+def _grant_digest(grant: str) -> str:
+    return hashlib.sha256(f"kairos-cron-audit-activation\0{grant}".encode()).hexdigest()
+
+
 def activation_record(grant: str, now: datetime) -> dict:
-    """Registro da ativação autorizada: digest do grant revalidado, nunca o grant."""
-    digest = hashlib.sha256(f"kairos-cron-audit-activation\0{grant}".encode()).hexdigest()
-    return {"grant_digest": digest, "activated_at": now.isoformat()}
+    """Registro da ativação autorizada: digest do grant revalidado, nunca o grant.
+
+    O tick só coleta com o grant vigente cujo digest bate com este registro.
+    """
+    return {"grant_digest": _grant_digest(grant), "activated_at": now.isoformat()}
 
 
 def _validate_activation(activation: object) -> None:
@@ -805,24 +812,39 @@ def configured_audit_backend(
     return AuditBackend(authority=authority, service=service)
 
 
-def _current_read_grant(authority, principal: str, project: str, revision: str) -> str | None:
+def _activated_read_grant(
+    authority, principal: str, project: str, revision: str, activation_digest: str
+) -> tuple[str | None, bool]:
+    """O grant de leitura vigente **que foi ativado**, pelo digest do registro.
+
+    Devolve ``(grant, havia_outro)``: ``grant`` é ``None`` quando o ativado não
+    está mais vigente; ``havia_outro`` diz se existe algum grant vigente — a
+    troca de grant exige nova ativação (``audit_activation_stale``), em vez de
+    coletar com uma permissão que ninguém revalidou para este job.
+    """
     from kairos_tools.audit_store import Clock
     from kairos_tools.authorization import READ_SNAPSHOT, current_grants
 
+    other = False
     with authority.connection() as db:
-        row = next(
-            current_grants(db, Clock.read(), principal, project, revision, action=READ_SNAPSHOT),
-            None,
-        )
-        return None if row is None else row["id"]
+        for row in current_grants(
+            db, Clock.read(), principal, project, revision, action=READ_SNAPSHOT
+        ):
+            if hmac.compare_digest(_grant_digest(row["id"]), activation_digest):
+                return row["id"], True
+            other = True
+    return None, other
 
 
 #: Contenção da vaga única do coletor: não é evidência de falha.
 _WAIT_CODES = frozenset({"audit_capacity_unavailable", "audit_storage_busy"})
 
 
-def collect_audit(backend: AuditBackend | None, monitor: dict, key: str):
+def collect_audit(backend: AuditBackend | None, monitor: dict, key: str, *, activation_digest: str):
     """Submete pela chave da ocorrência e consulta o resultado.
+
+    Só coleta com o grant ativado (``activation_digest``): grant trocado ⇒
+    ``audit_activation_stale``; nenhum grant vigente ⇒ ``authority_denied``.
 
     Devolve ``(run_id | None, observação)``; a observação é um ``AuditRun``
     terminal, ``AuditFailure`` ou ``None`` (ainda em execução noutro detentor).
@@ -838,9 +860,13 @@ def collect_audit(backend: AuditBackend | None, monitor: dict, key: str):
     principal, project, revision = monitor["principal"], monitor["project"], monitor["revision"]
     run_id = None
     try:
-        grant = _current_read_grant(backend.authority, principal, project, revision)
+        grant, any_current = _activated_read_grant(
+            backend.authority, principal, project, revision, activation_digest
+        )
         if grant is None:
-            return None, AuditFailure("authority_denied")
+            return None, AuditFailure(
+                "audit_activation_stale" if any_current else "authority_denied"
+            )
         selectors = {"principal": principal, "project": project, "revision": revision}
         # Falha na coleta (``AuditRunFailed``) já traz o código seguro; não há
         # nova tentativa no mesmo tick — reenviar poderia coletar duas vezes

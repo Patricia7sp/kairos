@@ -7,6 +7,7 @@ import logging
 import os
 from contextlib import aclosing, contextmanager
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from kairos_cron.dispatch import is_job_runnable
@@ -371,7 +372,15 @@ class Scheduler:
             backend = self.audit_backend
             if backend is _CONFIGURED:
                 backend = configured_audit_backend(self.home, process=self.audit_process)
-            run_id, observed = await asyncio.to_thread(collect_audit, backend, job["monitor"], key)
+            run_id, observed = await asyncio.to_thread(
+                partial(
+                    collect_audit,
+                    backend,
+                    job["monitor"],
+                    key,
+                    activation_digest=state["activation"]["grant_digest"],
+                )
+            )
         state.update(
             last_checked_at=now.isoformat(),
             last_run_id=run_id,
@@ -447,7 +456,8 @@ class Scheduler:
         elif change.failure is not None:
             reason = (
                 "target_unavailable"
-                if change.failure in ("authority_denied", "audit_activation_missing")
+                if change.failure
+                in ("authority_denied", "audit_activation_missing", "audit_activation_stale")
                 or change.failure.startswith("audit_unavailable")
                 else "detector_failed"
             )

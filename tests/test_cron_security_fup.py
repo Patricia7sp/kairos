@@ -2,10 +2,12 @@
 corrompido isolado, início da espera e mutações sobreviventes."""
 
 import json
+import time
 from datetime import timedelta
 
 import pytest
 import test_cron_security_monitor as base
+from test_audit_service import PRINCIPAL
 from test_cron_security_monitor import NOW, Service, create_job, make_due, tick
 
 from kairos_cron.security_monitor import (
@@ -58,6 +60,51 @@ def corrupt(store, job_id, **fields):
 def test_teto_da_espera_tem_minimo_e_maximo(schedule, expected):
     assert MAX_STALL_SECONDS == 86400
     assert stall_after_seconds(schedule, NOW) == expected
+
+
+# -- 2. ativação presa ao grant autorizado -----------------------------------
+
+
+def test_troca_de_grant_exige_nova_ativacao(audit):
+    store, job = activated(audit)
+    llm = Service()
+    make_due(store, job["id"], NOW)
+    tick(audit, llm, NOW)
+    assert security_status(store.get(job["id"]))["summary"]["failure"] is None
+    submits = len(audit.service.submits)
+    audit.authority.revoke(audit.selectors["grant"])
+    renewed = audit.authority.grant(
+        PRINCIPAL,
+        audit.selectors["project"],
+        audit.selectors["revision"],
+        expires=int(time.time()) + 120,
+    )
+    for hour in (1, 2):
+        moment = NOW + timedelta(hours=hour)
+        make_due(store, job["id"], moment)
+        tick(audit, llm, moment)
+    status = security_status(store.get(job["id"]))
+    assert status["summary"]["failure"] == "audit_activation_stale"
+    assert len(audit.service.submits) == submits  # nada coletado com o grant novo
+    assert len(llm.envelopes) == 1  # alerta uma vez
+    activate_security_audit_job(store, audit.authority, job["id"], grant=renewed)
+    later = NOW + timedelta(hours=3)
+    make_due(store, job["id"], later)
+    tick(audit, llm, later)
+    assert security_status(store.get(job["id"]))["summary"]["failure"] is None
+
+
+def test_grant_ativado_vigente_vence_um_grant_mais_novo(audit):
+    store, job = activated(audit)
+    audit.authority.grant(
+        PRINCIPAL,
+        audit.selectors["project"],
+        audit.selectors["revision"],
+        expires=int(time.time()) + 600,  # expira depois do ativado: viria primeiro
+    )
+    make_due(store, job["id"], NOW)
+    tick(audit, Service(), NOW)
+    assert security_status(store.get(job["id"]))["summary"]["failure"] is None
 
 
 # -- 4. a espera conta desde a primeira ocorrência sem coleta ----------------
