@@ -310,11 +310,11 @@ describe("DOM e controles do runtime", () => {
     expect(sessionStorage.length).toBe(0);
   });
 
-  it("carrega transcript persistido quando account falha e o host está unavailable", async () => {
+  it("carrega transcript persistido sem consultar a conta quando o host está indisponível", async () => {
     location.hash = "#/runtime?session=runtime-1";
     vi.spyOn(api, "runtimeStatus").mockResolvedValue({ enabled: true, state: "unavailable",
       authorized_projects: ["/work"], sandbox_profiles: ["read_only"] });
-    vi.spyOn(api, "runtimeAccount").mockRejectedValue(new Error("host offline"));
+    const account = vi.spyOn(api, "runtimeAccount");
     const sessionLoad = vi.spyOn(api, "sessao").mockResolvedValue({ id: "runtime-1",
       execution_kind: "agent_runtime", runtime_kind: "codex", canonical_cwd: "/work",
       sandbox: "read_only", runtime_state: "interrupted",
@@ -327,6 +327,7 @@ describe("DOM e controles do runtime", () => {
     const cleanup = await runtimeView(root);
 
     expect(sessionLoad).toHaveBeenCalledOnce();
+    expect(account).not.toHaveBeenCalled();
     expect(root.textContent).toContain("Resposta persistida");
     expect(root.querySelector<HTMLTextAreaElement>("[name=content]")!.disabled).toBe(true);
     cleanup();
