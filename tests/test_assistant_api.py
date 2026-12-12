@@ -463,3 +463,49 @@ def test_bound_admission_gives_up_on_busy_authority_lock(
             assert portal.call(submit, "bound", "after-release")
     finally:
         os.close(holder)
+
+
+def test_bound_admission_with_missing_authority_home_is_unavailable(
+    projects, assistant_broker, tmp_path
+):
+    import shutil
+
+    from kairos_runtime import RuntimeErrorInfo
+
+    authority, roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    _bound_session(authority, roots, first, tmp_path)
+    moved = authority.home.with_name("authority-moved")
+    shutil.move(authority.home, moved)
+    broker, _ = assistant_broker
+
+    async def submit():
+        async with asyncio.timeout(5):
+            return await broker.submit("bound", "conteúdo interno", "missing-home")
+
+    with start_blocking_portal() as portal, pytest.raises(RuntimeErrorInfo) as failure:
+        portal.call(submit)
+    assert failure.value.code == "unavailable"
+
+
+def test_bound_creation_with_missing_authority_home_is_unavailable(projects, assistant_broker):
+    import shutil
+
+    from kairos_runtime import RuntimeErrorInfo
+
+    authority, _roots, (first, _) = projects
+    authority.grant(
+        OPERATOR, first, REV, expires=int(time.time()) + 120, action="bind_runtime_project"
+    )
+    shutil.move(authority.home, authority.home.with_name("authority-moved"))
+    broker, _ = assistant_broker
+
+    async def create():
+        async with asyncio.timeout(5):
+            return await broker.create_project(first, REV)
+
+    with start_blocking_portal() as portal, pytest.raises(RuntimeErrorInfo) as failure:
+        portal.call(create)
+    assert failure.value.code == "unavailable"

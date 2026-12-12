@@ -101,6 +101,10 @@ class AgentRuntimeService:
 
         if self._project_authority is None:
             raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
+        import sqlite3
+
+        from kairos_filesystem.contract import FilesystemError
+
         try:
             project = await asyncio.to_thread(
                 self._project_authority.runtime_project,
@@ -108,6 +112,13 @@ class AgentRuntimeService:
                 project_id,
                 revision,
             )
+        except AuthorityDenied:
+            raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
+        except (OSError, FilesystemError, sqlite3.Error):
+            raise RuntimeErrorInfo(
+                "unavailable", "autoridade de projeto indisponível", False
+            ) from None
+        try:
             return await self._create(
                 project.cwd, "read_only", source="web", session_id=session_id, project=project
             )

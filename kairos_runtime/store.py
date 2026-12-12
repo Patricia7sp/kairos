@@ -27,6 +27,9 @@ AUTHORITY_LOCK_TIMEOUT = 5.0
 @contextmanager
 def _authority_guard(project_authority, bound, lock_timeout: float):
     """Entra na guarda do vínculo traduzindo só as falhas da autoridade."""
+    import sqlite3
+
+    from kairos_filesystem.contract import FilesystemError
     from kairos_tools.audit_store import AuthorityDenied
 
     guard = project_authority.runtime_project_guard(
@@ -40,6 +43,10 @@ def _authority_guard(project_authority, bound, lock_timeout: float):
         except BlockingIOError:
             raise RuntimeErrorInfo(
                 "unavailable", "autoridade de projeto ocupada; tente novamente", True
+            ) from None
+        except (OSError, FilesystemError, sqlite3.Error):
+            raise RuntimeErrorInfo(
+                "unavailable", "autoridade de projeto indisponível", False
             ) from None
         yield current
 
