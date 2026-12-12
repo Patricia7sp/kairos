@@ -1366,6 +1366,11 @@ async def shared_session_view(share_token: str, request: Request) -> Response:
         conn.close()
 
 
+#: Conversas de canais externos (`kairos_gateway`). A aprovação de ferramenta
+#: nelas pertence ao remetente do pedido, nunca à Web.
+_EXTERNAL_CHANNEL_PREFIXES = ("telegram:", "slack:", "whatsapp:", "webhook:")
+
+
 @app.post("/api/chat/sessions/{session_id}/tool-approvals/{approval_id}")
 async def chat_tool_approval(
     session_id: str, approval_id: str, payload: dict[str, Any], request: Request
@@ -1375,7 +1380,9 @@ async def chat_tool_approval(
     Só existe enquanto o turno aguarda a decisão; depois de decidida ou
     expirada, responde 404 para que o SPA reaja a uma execução já consumida.
     """
-    if session_id.startswith("protected_"):
+    # Sessões protegidas e de canais externos só são decididas no próprio canal,
+    # por quem fez o pedido. A recusa é a mesma de um pedido inexistente.
+    if session_id.startswith(("protected_", *_EXTERNAL_CHANNEL_PREFIXES)):
         return JSONResponse({"error": "approval_not_found"}, status_code=404)
     service = getattr(request.app.state, "interaction_service", None)
     decide = getattr(service, "decide_tool_approval", None)

@@ -9,6 +9,7 @@ import logging
 import os
 import socket
 import stat
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,68 @@ def _socket_session(details: dict) -> dict:
     return {**details, "requested_cwd": None, "canonical_cwd": None}
 
 
+class MutationFence:
+    """Cerca de mutações do broker, com leitores e um escritor.
+
+    Operações de sessão e turno entram em modo compartilhado: a ordem entre
+    elas é do serviço (`_lock(session_id)`), e uma delas esperando a trava da
+    autoridade de projeto não para as demais. Conta e recuperação do processo
+    filho entram em modo exclusivo, com preferência sobre novos leitores;
+    `account.status`, que só lê a conta, entra compartilhado.
+
+    Ordem de travas: cerca → sessão → autoridade (com prazo) → transação do
+    `state.db`. Nenhum caminho pega a autoridade e depois a sessão.
+
+    Os contadores mudam sem `await` entre a checagem e a atualização, e a
+    liberação é síncrona: um cancelamento na saída não deixa leitor nem
+    escritor presos. Um escritor que desiste da espera devolve a vez aos
+    leitores bloqueados pela preferência dele.
+    """
+
+    def __init__(self) -> None:
+        self._readers = 0
+        self._writer = False
+        self._writers_waiting = 0
+        self._signal = asyncio.Event()
+
+    def _notify(self) -> None:
+        # Acorda todos os que esperam a mudança atual; cada um volta a checar.
+        signal, self._signal = self._signal, asyncio.Event()
+        signal.set()
+
+    async def _changed(self) -> None:
+        await self._signal.wait()
+
+    @asynccontextmanager
+    async def shared(self):
+        while self._writer or self._writers_waiting:
+            await self._changed()
+        self._readers += 1
+        try:
+            yield
+        finally:
+            self._readers -= 1
+            self._notify()
+
+    @asynccontextmanager
+    async def exclusive(self):
+        self._writers_waiting += 1
+        try:
+            while self._writer or self._readers:
+                await self._changed()
+        except BaseException:
+            self._writers_waiting -= 1
+            self._notify()
+            raise
+        self._writers_waiting -= 1
+        self._writer = True
+        try:
+            yield
+        finally:
+            self._writer = False
+            self._notify()
+
+
 class _Host:
     def __init__(
         self,
@@ -104,7 +167,7 @@ class _Host:
         self.project_authority = project_authority
         self.accepting = True
         self.running = True
-        self.mutations = asyncio.Lock()
+        self.mutations = MutationFence()
         self._assistant_slots = asyncio.Semaphore(_ASSISTANT_READER_LIMIT)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -168,7 +231,7 @@ class _Host:
         # Fail immediately while recovery owns the mutation fence, then verify
         # readiness again after acquiring it to close the child-exit race.
         self._available_service()
-        async with self.mutations:
+        async with self.mutations.shared():
             service = self._available_service()
             if method == "session.create":
                 return await service.create(
@@ -256,11 +319,15 @@ class _Host:
 
     async def _dispatch_account(self, method: str, params: dict[str, Any]) -> Any:
         self._available_service()
-        async with self.mutations:
+        if method == "account.status":
+            # Só lê a conta: compartilha a cerca e não espera operações de
+            # sessão em curso. Troca de conta e recuperação seguem exclusivas.
+            async with self.mutations.shared():
+                self._available_service()
+                return await self._available_auth().status(**_exact(params, set()))
+        async with self.mutations.exclusive():
             service = self._available_service()
             auth = self._available_auth()
-            if method == "account.status":
-                return await auth.status(**_exact(params, set()))
             if method == "account.login":
                 if self.config is not None and getattr(self.config, "backend", "local") == "docker":
                     await service.ensure_account_idle()
@@ -537,7 +604,7 @@ async def _monitor_docker(host, supervisor, service):
         await process.wait()
     if host.running:
         host.accepting = False
-        async with host.mutations:
+        async with host.mutations.exclusive():
             await service.pause_runtime(service.runtime.generation)
             await service.runtime.aclose()
 
@@ -561,7 +628,7 @@ async def _monitor_runtime(host: _Host, supervisor, service) -> None:
             return
         host.accepting = False
         try:
-            async with host.mutations:
+            async with host.mutations.exclusive():
                 await service.pause_runtime(generation)
                 await supervisor.restart()
                 if host.auth is not None:
