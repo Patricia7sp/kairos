@@ -584,6 +584,37 @@ class PublicationBackupTests(PublicationServiceFixture):
             ],
         )
 
+    def test_real_descriptor_exhaustion_is_journaled_with_emfile(self):
+        from skill_publication_fixtures import exhausted_descriptors_backup_worker
+
+        from kairos_observability.service_events import read_service_events
+
+        self.stopped("retire")
+        archive = self.root / "backup.tar.gz"
+        context = multiprocessing.get_context("spawn")
+        parent, child = context.Pipe()
+        process = context.Process(
+            target=exhausted_descriptors_backup_worker, args=(self.home, archive, child)
+        )
+        process.start()
+        try:
+            self.assertTrue(parent.poll(120), "Backup não concluiu no subprocesso.")
+            self.assertNotEqual(parent.recv(), 0)
+            process.join(10)
+            self.assertEqual(process.exitcode, 0)
+        finally:
+            if process.is_alive():
+                process.kill()
+                process.join(5)
+            parent.close()
+            child.close()
+        self.assertFalse(archive.exists())
+        events = read_service_events(self.home, service="backup")["events"]
+        self.assertEqual(
+            [event["meta"] for event in events],
+            [{"status": "io", "stage": "inventory", "check": "os_error", "errno": "EMFILE"}],
+        )
+
     def test_restore_new_inodes_has_no_new_authority(self):
         from kairos_skills.publication_backup import validate_restored_publication
 
