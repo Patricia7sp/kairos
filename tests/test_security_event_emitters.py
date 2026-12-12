@@ -427,6 +427,62 @@ class TelegramWhatsAppDenialTests(_Home):
             )
         self.assertNotIn(str(STRANGER), _journal_text(self.home))
 
+    def test_telegram_button_from_other_authorized_user_is_recorded(self):
+        import httpx
+        from test_telegram_inbound import (
+            AUTH_USER,
+            FAKE_ACCOUNT,
+            GROUP,
+            OTHER_USER,
+            ApprovalRouter,
+            _abre_pedido,
+            _callback,
+            make_handler,
+        )
+
+        from kairos_gateway.inbound import TelegramChannel, TelegramInbound
+
+        save_config(
+            self.home,
+            {
+                "telegram": {
+                    "enabled": True,
+                    "chat_id_default": "",
+                    "inbound": {
+                        "enabled": True,
+                        "allowed_user_ids": [AUTH_USER, OTHER_USER],
+                        "poll_interval_seconds": 1.0,
+                        "experiences": False,
+                        "mode": "poll",
+                    },
+                }
+            },
+        )
+
+        async def scenario():
+            router = ApprovalRouter()
+            channel = TelegramChannel(
+                FAKE_ACCOUNT,
+                client=httpx.AsyncClient(transport=httpx.MockTransport(make_handler())),
+            )
+            inbound = TelegramInbound(self.home, router, token=FAKE_ACCOUNT, channel=channel)
+            turn = await _abre_pedido(inbound, router, user_id=AUTH_USER)
+            await inbound._dispatch(_callback(2, "ka:ap1:allow", OTHER_USER))
+            await inbound._dispatch(_callback(3, "ka:ap1:deny", AUTH_USER))
+            await asyncio.wait_for(turn, 5)
+            return router
+
+        router = asyncio.run(scenario())
+        self.assertEqual(router.outcomes, ["deny"])
+        events = self.events()
+        self.assertEqual(
+            [(e["code"], e["reason"], e["target_ref"]) for e in events],
+            [("inbound.sender_denied", "approval_requester_mismatch", "channel:telegram")],
+        )
+        text = _journal_text(self.home)
+        for identifier in (OTHER_USER, AUTH_USER, GROUP):
+            self.assertNotIn(str(identifier), text)
+
     def test_whatsapp_signature_and_sender_refusals_are_recorded(self):
         from test_whatsapp_inbound import APP_SECRET, VERIFY_TOKEN, _headers, _payload
 
