@@ -910,3 +910,49 @@ async def test_mutation_fence_release_survives_repeated_cancellation():
                 return True
 
         assert await asyncio.wait_for(writer(), 0.5)
+
+
+@async_test
+async def test_docker_monitor_recovers_with_exclusive_fence():
+    from kairos_runtime.host import _monitor_docker
+
+    class Process:
+        def __init__(self):
+            self.exited = asyncio.Event()
+
+        async def wait(self):
+            await self.exited.wait()
+
+    class Runtime:
+        generation = "process-1"
+
+        async def aclose(self):
+            calls.append("aclose")
+
+    calls = []
+
+    class Service:
+        runtime = Runtime()
+
+        async def pause_runtime(self, generation):
+            calls.append(("pause", generation))
+
+    process = Process()
+    supervisor = SimpleNamespace(process=process)
+    host = _Host(config=_Config(True, "codex", (), False), service=Service(), supervisor=supervisor)
+    release = asyncio.Event()
+
+    async def session_operation():
+        async with host.mutations.shared():
+            await release.wait()
+
+    operation = asyncio.create_task(session_operation())
+    await _settle()
+    monitor = asyncio.create_task(_monitor_docker(host, supervisor, host.service))
+    process.exited.set()
+    await _settle()
+    assert calls == []  # a recuperação espera a operação de sessão em curso
+    assert not host.accepting
+    release.set()
+    await asyncio.wait_for(asyncio.gather(operation, monitor), 1)
+    assert calls == [("pause", "process-1"), "aclose"]
