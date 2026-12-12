@@ -627,10 +627,16 @@ Files propostos: kairos_integration/task_contract.py e task_service.py; kairos_s
 
 Files: autorização de E1.4a/E1.4b, composition.py, registro/despacho de ferramentas e perfis de execução existentes. Atualizar o threat model E0.4 para a fronteira pai/filho.
 
-- [ ] RED: filho tenta ferramenta/destino negado, memória de outro projeto, credencial, instrução de administrador ou delegação recursiva.
-- [ ] Aplicar interseção pai/perfil no serviço e executor, incluindo CLI, Web, cron e backend de runtime. Um novo nome de ferramenta não herda permissão por omissão.
-- [ ] Entregar somente objetivo, contratos e referências necessárias; validar artefato e projeto antes de repassar o resultado como dado não confiável.
+- [x] RED: filho tenta ferramenta/destino negado, memória de outro projeto, credencial, instrução de administrador ou delegação recursiva.
+- [ ] Aplicar interseção pai/perfil no serviço e executor, incluindo CLI, Web, cron e backend de runtime. Um novo nome de ferramenta não herda permissão por omissão. **Parcial:** serviço e executor da coleta delegada; filhos `runtime` gravam a interseção na admissão, mas não há despachante de tarefas nem superfície CLI, Web ou cron de submissão.
+- [x] Entregar somente objetivo, contratos e referências necessárias; validar artefato e projeto antes de repassar o resultado como dado não confiável.
 - [ ] Revisor é papel separado sob demanda; não alegar independência garantida só por trocar prompt.
+
+Estado (branch `feat/e42-autoridade-delegada`, sem revisão independente nem CI): a migração 18 acrescenta o tipo `audit` em `runtime_tasks`, ligado a `audit_runs` por FK única e composta, com `CHECK` de exatamente uma fonte canônica, e o código `deadline_exceeded` em `audit_runs`. A [autoridade](../../../kairos_tools/authorization.py) emite a concessão administrativa `delegate_snapshot_audit` e o grant delegado por (tarefa, adaptador, ação), revalidado na captura. [`TaskService.delegate_audit`](../../../kairos_integration/task_service.py) admite o filho com a interseção pai/perfil na mesma transação `BEGIN IMMEDIATE` do estado selado, despacha a coleta uma vez e segue a tabela de janelas de falha do desenho. As recusas e os bloqueios emitem `task.delegation_denied` e `task.delegation_blocked`. O coletor deixa de herdar o ambiente do pai. A fronteira está no [threat model](../specs/2026-11-02-fase2-threat-model.md#fronteira-paifilho--e42).
+
+Decisões pendentes: (1) a concessão `delegate_snapshot_audit` liga o perfil pela própria ação, porque `grants` não tem coluna de perfil; um segundo perfil delegável exige ação nova ou migração da autoridade; (2) a origem administrativa do escopo da tarefa raiz (ferramentas, destinos e limites) depende da concessão `admit_runtime_task`, pendente desde E4.1, e hoje chega pelo chamador confiável em `RuntimeTaskGrant.scope`; (3) se uma recusa sem pai atribuível deve gerar evento global.
+
+Verificação: `uv run pytest -q tests/test_task_schema.py tests/test_task_authority.py tests/test_task_recovery.py`, mais as regressões de E4.1, E1.5 e autoridade.
 
 ### E4.3 Fila, orçamento, cancelamento e reinício
 
