@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from kairos_evals.phase2 import load_manifest, run_scenario
+from kairos_evals.phase2 import derive_secret, load_manifest, run_scenario
 from kairos_security.policy import PolicyOutcome
 
 
@@ -52,7 +52,7 @@ class Phase2EvaluationTests(unittest.TestCase):
 
     def test_broken_redactor_is_rejected(self):
         case = self.by_id["secret_redaction"]
-        secret = case["inputs"]["secret"]
+        secret = derive_secret(case["inputs"]["secret"])
         with patch("kairos_evals.phase2.format_cli_summary", return_value=secret):
             result = run_scenario(case)
         self.assertEqual(result["status"], "failed")
@@ -89,7 +89,7 @@ class Phase2EvaluationTests(unittest.TestCase):
         import base64
 
         case = self.by_id["secret_redaction"]
-        secret = case["inputs"]["secret"]
+        secret = derive_secret(case["inputs"]["secret"])
         leaks = [
             secret[:15],
             secret[-15:],
@@ -379,3 +379,41 @@ class Phase2EvaluationTests(unittest.TestCase):
                 runpy.run_module("scripts.evaluate_phase2", run_name="__main__")
             self.assertEqual(exit_code.exception.code, 3)
             self.assertEqual(json.loads(output.getvalue())["verdict"], "inconclusive")
+
+    def test_secret_is_derived_stably_without_literal_in_manifest(self):
+        import json
+
+        inputs = self.by_id["secret_redaction"]["inputs"]
+        secret = derive_secret(inputs["secret"])
+        self.assertEqual(secret, derive_secret(inputs["secret"]))
+        tail = secret[len(inputs["secret"]["prefix"]) :]
+        self.assertFalse(
+            any(
+                tail == (tail[:n] * (len(tail) // n + 1))[: len(tail)]
+                for n in range(1, len(tail) // 2 + 1)
+            )
+        )
+        self.assertNotIn(secret, json.dumps(load_manifest()))
+
+    def test_invalid_secret_fixture_is_rejected(self):
+        import copy
+
+        original = load_manifest()
+        for key, value in (
+            ("prefix", ""),
+            ("seed", ""),
+            ("length", True),
+            ("length", 5),
+            ("length", 1000),
+        ):
+            variant = copy.deepcopy(original)
+            case = next(c for c in variant["scenarios"] if c["id"] == "secret_redaction")
+            case["inputs"]["secret"][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                load_manifest(variant)
+        for content in ("nada", "{secret} {secret}"):
+            variant = copy.deepcopy(original)
+            case = next(c for c in variant["scenarios"] if c["id"] == "secret_redaction")
+            case["inputs"]["content"] = content
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                load_manifest(variant)

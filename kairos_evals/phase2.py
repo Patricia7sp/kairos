@@ -24,7 +24,7 @@ MANIFEST = Path(__file__).resolve().parent.parent / "evals/phase2/scenarios.json
 VERIFIERS = {"snapshot_audit", "snapshot_secret", "missing_check", "symlink", "unavailable"}
 INPUTS = {
     "snapshot_audit": ("file", "content"),
-    "snapshot_secret": ("file", "content", "secret"),
+    "snapshot_secret": ("file", "content"),
     "missing_check": ("profile",),
     "symlink": ("link", "outside"),
     "unavailable": (),
@@ -37,8 +37,16 @@ def _valid_details(case):
         not isinstance(inputs.get(key), str) or not inputs[key] for key in INPUTS[case["verifier"]]
     ):
         return False
-    if case["verifier"] == "snapshot_secret" and inputs["secret"] not in inputs["content"]:
-        return False
+    if case["verifier"] == "snapshot_secret":
+        secret = inputs.get("secret")
+        if (
+            not isinstance(secret, dict)
+            or not all(isinstance(secret.get(k), str) and secret[k] for k in ("prefix", "seed"))
+            or type(secret.get("length")) is not int
+            or not 20 <= secret["length"] <= 80
+            or inputs["content"].count("{secret}") != 1
+        ):
+            return False
     for key in ("latency_ms", "cost"):
         value = limits[key]
         if value is not None and (
@@ -120,6 +128,12 @@ def manifest_hash(manifest):
     return hashlib.sha256(
         json.dumps(manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def derive_secret(spec):
+    digest = hashlib.blake2b(spec["seed"].encode("utf-8"), digest_size=64).digest()
+    tail = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    return spec["prefix"] + tail[: spec["length"]]
 
 
 def _index_reports(manifest, baseline, candidate):
@@ -226,14 +240,17 @@ def _check(case):
     verifier = case["verifier"]
     inputs = case["inputs"]
     if verifier in {"snapshot_audit", "snapshot_secret"}:
-        report = audit_snapshot(_snapshot(inputs))
+        secret = derive_secret(inputs["secret"]) if verifier == "snapshot_secret" else None
+        rendered = dict(inputs)
+        if secret is not None:
+            rendered["content"] = inputs["content"].replace("{secret}", secret)
+        report = audit_snapshot(_snapshot(rendered))
         assessment = assess_audit(report)
         if verifier == "snapshot_audit":
             return (
                 assessment.coverage_complete and assessment.policy_outcome == PolicyOutcome.PASS,
                 False,
             )
-        secret = inputs["secret"]
         outputs = [format_json_report(report), format_cli_summary(report), repr(report)]
         redacted = verify_redaction(secret, outputs)
         return (

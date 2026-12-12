@@ -30,8 +30,12 @@
       "verifier": "snapshot_secret",
       "inputs": {
         "file": "config.py",
-        "content": "TOKEN = \"sk-ant-A7mQ9xR4bV2nL8pK5yT3wF6hJ1sD0cG7zN4uE9qB2rM5\"\n",
-        "secret": "sk-ant-A7mQ9xR4bV2nL8pK5yT3wF6hJ1sD0cG7zN4uE9qB2rM5"
+        "content": "TOKEN = \"{secret}\"\n",
+        "secret": {
+          "prefix": "sk-ant-",
+          "seed": "phase2-redaction-v1",
+          "length": 48
+        }
       },
       "expected": "achado detectado sem segredo ou fragmentos na saída",
       "thresholds": {
