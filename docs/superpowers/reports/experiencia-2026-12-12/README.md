@@ -7,6 +7,8 @@ Base de comparação `547cca7` • Chromium • 12 de dezembro de 2026 • [Plan
 | Início | [Desktop](antes/visao-geral-1400px.png) · [celular](antes/visao-geral-390px.png) | [Desktop](depois/visao-geral-1400px.png) · [celular](depois/visao-geral-390px.png) |
 | Chat | [Desktop](antes/chat-1400px.png) · [celular](antes/chat-390px.png) | [Desktop](depois/chat-1400px.png) · [celular](depois/chat-390px.png) |
 | Histórico restaurado após troca | Caso de teste novo | [Desktop](depois/conversa-1400px.png) · [celular](depois/conversa-390px.png) |
+| Seleção na conversa | Exigia abrir Modelos | [Desktop](depois/seletor-1400px.png) · [celular](depois/seletor-390px.png) |
+| Autorização do microfone | Fluxo novo | [Celular](depois/consentimento-390px.png) |
 | Assistente Central | Página nova | [Desktop](depois/voz-1400px.png) · [celular](depois/voz-390px.png) |
 
 ![Início do Kairos em desktop](depois/visao-geral-1400px.png)
@@ -46,6 +48,14 @@ O [OpenCode](https://opencode.ai/docs/providers/) e o [Zen](https://opencode.ai/
 ## Voz e dados
 
 [SpeechRecognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition) pode depender de serviço remoto e varia por navegador. [SpeechSynthesis](https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesis) depende das vozes instaladas ou fornecidas pelo sistema. A escolha evita incorporar serviço pago ou carregar pesos no servidor nesta etapa. Para comparar processamento local e externo, medir latência do primeiro áudio, memória, CPU, qualidade em pt-BR e en-US, tráfego e custo com o mesmo conjunto de falas e autorização. A página não implementa escuta permanente, palavra de ativação ou delegação automática.
+
+## Evidências desta rodada
+
+- A jornada do Playwright em 390, 900 e 1400 px passou com credencial de teste recusada, substituição, verificação, duas mensagens pelo chat, F5, troca de modelo, renomeação, criação de novo rascunho, recuperação, terceira resposta pelo Magneto, retorno e remoção da chave. A rodada do commit `4843e95` também verifica foco na confirmação e na transcrição e altura mínima de 44 px no botão Continuar.
+- A auditoria incremental percorreu as 15 rotas nas três larguras. O primeiro resultado do celular expôs divergência no nome acessível do seletor. Depois da correção, os 45 relatórios não indicaram erros de rede ou console, sobreposição de controles, largura excedente na página ou violações críticas e graves do Axe. O detector de largura interna marcou a decoração do símbolo e as órbitas, além da rolagem interna prevista na tabela de modelos e nas categorias de skills.
+- Os 228 testes Python selecionados abaixo e 4.811 subtestes passaram com o transporte final. Os testes de desconexão cobrem o intervalo antes do primeiro delta, inclusive com mensagens já recebidas na fila. O caso de interrupção no cliente não comprova estorno de cobranças nem persistência de todo fragmento no provedor.
+- O Fable 5.2 pediu correções de visibilidade do consentimento e de preservação da resposta parcial. Confirmou os dois achados resolvidos na segunda revisão. A revisão do ajuste seguinte identificou um erro ao listar conversas indisponíveis. O teste com HTTP 503 reproduziu a exceção antes da correção. O teste final preserva o rascunho e confirma o bloqueio de envio nessa condição. O Fable 5.2 aprovou o ajuste final sem bloqueadores no código revisado. A jornada de 390 px passou novamente após a correção.
+- Os resultados do CI e do Sonar devem ser conferidos no SHA mais recente do [PR 173](https://github.com/Patricia7sp/kairos/pull/173). Não houve geração paga, medição de áudio real ou validação da implantação da nova interface nesta rodada.
 
 ## Reprodução da validação
 

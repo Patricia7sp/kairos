@@ -218,7 +218,7 @@ export async function vozView(root, _route, { signal } = {}) {
         onOpenReject = null;
         openingPromise = null;
       },
-      onClose: () => {
+      onClose: ({ code }) => {
         connected = false;
         clearTimeout(connectTimer);
         connectTimer = null;
@@ -229,13 +229,14 @@ export async function vozView(root, _route, { signal } = {}) {
         openingPromise = null;
         if (!disposed) {
           setState("idle", "Conexão encerrada");
-          status.textContent = "Confira o histórico antes de reenviar.";
+          status.textContent = code === 4401
+            ? "Sessão expirada. Atualize a página para entrar novamente."
+            : "Confira o histórico antes de reenviar.";
           onOpenReject?.(new Error("Conexão encerrada ao abrir o chat."));
         }
         onOpenResolve = null;
         onOpenReject = null;
       },
-      onAuthLost: () => { if (!disposed) status.textContent = "Sessão expirada. Atualize a página para entrar novamente."; },
       onEvent: (event) => {
         if (disposed || event.session_id && event.session_id !== sessionId) return;
         if (event.type === "turn_start") {
@@ -403,6 +404,7 @@ export async function vozView(root, _route, { signal } = {}) {
     sessionLoading = true;
     try {
       const { sessions = [], has_more: hasMore } = await api.sessoes({ status: "abertas", limit: 50 });
+      if (disposed) return dispose;
       const valid = sessions.find((item) => normalSession(item) && item.id === last);
       if (valid || hasMore) {
         const result = await loadHistory(last, ++generation);
@@ -412,12 +414,12 @@ export async function vozView(root, _route, { signal } = {}) {
         forgetSession(last);
       }
     } catch (error) {
-      if (disposed || requestGeneration !== generation) return;
+      if (disposed) return dispose;
       if (error?.status === 404) {
         forgetSession(last);
       } else {
         sessionLoadFailed = true;
-        if (!disposed) status.textContent = "Não foi possível verificar sua última conversa; envio bloqueado.";
+        status.textContent = "Não foi possível verificar sua última conversa. Envio bloqueado.";
       }
     } finally {
       sessionLoading = false;

@@ -72,7 +72,7 @@ describe("central de voz", () => {
     if (failure === "close") Socket.last.close();
     else emit("turn_error");
     expect(document.querySelector("[data-live-reply]")).toBeNull();
-    expect(el("[data-state]").textContent).not.toContain("pensando");
+    expect(el("[data-state]").textContent).toContain(failure === "close" ? "Conexão encerrada" : "Não consegui concluir");
     el<HTMLTextAreaElement>("#voz-input").value = "Continuar";
     el<HTMLFormElement>("[data-form]").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(Socket.last.sent.at(-1)?.content).toBe("Continuar"));
@@ -82,8 +82,12 @@ describe("central de voz", () => {
     expect(el("[data-status]").textContent).toContain("Resposta recebida");
     const answers = document.querySelectorAll(".k-voz__message--assistant");
     expect(Array.from(answers, item => item.textContent)).toEqual(["Trecho anterior", "Segunda resposta"]);
+    if (failure === "close") {
+      Socket.last.listeners.get("close")?.({ code: 4401 });
+      expect(el("[data-status]").textContent).toContain("Sessão expirada");
+    }
     dispose();
-    expect(Socket.last.readyState).toBe(3);
+    if (failure !== "close") expect(Socket.last.readyState).toBe(3);
     localStorage.clear();
   });
 
@@ -185,5 +189,20 @@ describe("central de voz", () => {
     await vozView(el("main"), {}, {});
     expect(localStorage.getItem("kairos.chat.last-session")).toBeNull();
     expect(el(".k-voz__chat-link").getAttribute("href")).toBe("#/chat");
+  });
+
+  it("mantém o envio bloqueado quando a lista de conversas falha", async () => {
+    localStorage.setItem("kairos.chat.last-session", "existing");
+    http.mockImplementation(async () => json({ error: "unavailable" }, 503));
+    const dispose = await vozView(el("main"), {}, {});
+    expect(el("[data-status]").textContent).toMatch(/envio bloqueado/i);
+    el<HTMLTextAreaElement>("#voz-input").value = "Guarde esta pergunta";
+    el<HTMLFormElement>("[data-form]").dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(el("[data-status]").textContent).toContain("Abra o Chat");
+    expect(el<HTMLTextAreaElement>("#voz-input").value).toBe("Guarde esta pergunta");
+    expect(http).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem("kairos.chat.last-session")).toBe("existing");
+    localStorage.removeItem("kairos.chat.last-session");
+    dispose();
   });
 });

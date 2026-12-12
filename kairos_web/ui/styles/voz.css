@@ -38,7 +38,7 @@
 .k-voz__composer textarea:focus-visible { outline:2px solid var(--k-violet); outline-offset:2px; border-radius:6px; }
 .k-voz__send { width:44px; height:44px; min-width:44px; flex:none; border:0; border-radius:12px; color:var(--k-voice-glass); background:var(--k-voice-button); font-size:1.35rem; cursor:pointer; }
 .k-voz__tools { display:flex; align-items:center; flex-wrap:wrap; gap:.65rem; padding:.8rem 0 .3rem; color:var(--k-text-2); font-size:.8rem; }
-.k-voz__tools button,.k-voz__tools select { border:1px solid var(--k-border); border-radius:999px; padding:.45rem .7rem; color:var(--k-text); background:var(--k-surface); font:inherit; }
+.k-voz__tools button,.k-voz__tools select { min-height:44px; border:1px solid var(--k-border); border-radius:999px; padding:.45rem .7rem; color:var(--k-text); background:var(--k-surface); font:inherit; }
 .k-voz__tools button:disabled { opacity:.45; }.k-voz__mic { color:var(--voz-violet)!important; }
 .k-voz__speak { display:flex; align-items:center; gap:.35rem; }.k-voz__unsupported { color:var(--k-text-3); }
 .k-voz__notice { padding:.8rem; border:1px solid var(--voz-violet); border-radius:12px; background:var(--k-surface-2); color:var(--k-text-2); font-size:.82rem; line-height:1.5; }
