@@ -1020,3 +1020,27 @@ def test_references_and_dependencies_have_a_ceiling(delegation):
     _refused(delegation, "invalid_request", references=references)
     dependencies = tuple(f"d{index}" for index in range(MAX_DEPENDENCIES + 1))
     _refused(delegation, "invalid_request", depends_on=dependencies)
+
+
+def test_closing_with_a_result_refuses_a_divergent_scope(authority_setup):
+    from kairos_tools.authorization import SnapshotAccess
+
+    authority, selectors, _state, ancestor = authority_setup
+    delegated = _issue(authority, selectors, ancestor)
+    current = _ancestor(authority, selectors, ancestor).scope
+    owner = {
+        "task_id": "task-1",
+        "principal": PRINCIPAL,
+        "project": selectors["project"],
+        "revision": selectors["revision"],
+    }
+    for divergent in (
+        SnapshotAccess("outra-exportacao", current.fingerprint, current.policy_epoch),
+        SnapshotAccess(current.export_identity, "outro-conteudo", current.policy_epoch),
+    ):
+        with pytest.raises(AuthorityDenied):
+            authority.close_delegated(**owner, scope=divergent)
+        assert _capture(authority, selectors, delegated).fingerprint
+    authority.close_delegated(**owner, scope=current)
+    with pytest.raises(AuthorityDenied):
+        _capture(authority, selectors, delegated)

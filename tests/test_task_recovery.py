@@ -295,3 +295,24 @@ def test_delegated_grant_closes_when_reconciliation_interrupts(delegation, monke
     )
     assert status.state == "interrupted"
     _assert_grant_closed(delegation, task, delegated)
+
+
+def test_delegated_grant_closes_when_collection_is_cancelled(delegation, monkeypatch):
+    from kairos_security.service import AuditService
+
+    audit = AuditService(delegation.authority, delegation.state, anchor=delegation.anchor)
+    capture = delegation.authority.capture
+
+    def cancel_then_capture(*args, **kwargs):
+        with delegation.db() as db:
+            (run_id,) = db.execute(
+                "SELECT id FROM audit_runs WHERE execution_state='running'"
+            ).fetchone()
+        audit.cancel(run_id, principal=PRINCIPAL, grant=delegation.selectors["grant"])
+        return capture(*args, **kwargs)
+
+    monkeypatch.setattr(delegation.authority, "capture", cancel_then_capture)
+    task = delegation.delegate()
+    monkeypatch.setattr(delegation.authority, "capture", capture)
+    assert _run(delegation, task.audit_run_id)["execution_state"] == "cancelled"
+    _assert_grant_closed(delegation, task, _delegated_ref(delegation, task))
