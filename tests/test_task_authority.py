@@ -171,12 +171,12 @@ def delegation(tmp_path):
     return make_delegation(tmp_path)
 
 
-def _refused(delegation, code, **fields):
+def _refused(delegation, code, key=None, **fields):
     from kairos_integration.task_scope import DelegationDenied
 
     before = (delegation.count("runtime_tasks"), delegation.count("audit_runs"))
     with pytest.raises(DelegationDenied) as denied:
-        delegation.delegate(**fields)
+        delegation.delegate(key, **fields)
     assert denied.value.code == code
     assert (delegation.count("runtime_tasks"), delegation.count("audit_runs")) == before
     return denied.value
@@ -881,3 +881,32 @@ def test_collector_environment_keeps_temporary_directory_and_drops_secrets():
         {"TMPDIR": "/var/tmp/kairos", "PATH": "/usr/bin", "OPENAI_API_KEY": "sk-x"}
     )
     assert env == {"TMPDIR": "/var/tmp/kairos", "PATH": "/usr/bin"}
+
+
+# -- 2ª revisão do PR #171 ------------------------------------------------------
+
+
+def _downgrade_to_v2(authority, *, keep_table):
+    with _authority_file(authority) as db, db:
+        if not keep_table:
+            db.execute("DROP TABLE delegated_grants")
+        db.execute("PRAGMA user_version=2")
+
+
+@pytest.mark.parametrize("keep_table", [False, True])
+def test_unmigrated_authority_refuses_delegation_before_recording(delegation, tmp_path, keep_table):
+    home = _with_events(delegation, tmp_path)
+    _downgrade_to_v2(delegation.authority, keep_table=keep_table)
+    key = str(uuid4())
+    _refused(delegation, "authority_not_migrated", key=key)
+    assert [e["reason"] for e in _events(home, "task.delegation_denied")] == [
+        "authority_not_migrated"
+    ]
+    assert not delegation.authority.delegation_available()
+    if keep_table:
+        with _authority_file(delegation.authority) as db, db:
+            db.execute("DROP TABLE delegated_grants")
+    delegation.authority.migrate()
+    assert delegation.authority.delegation_available()
+    task = delegation.delegate(key)
+    assert task.audit_run_id

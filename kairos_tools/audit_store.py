@@ -103,6 +103,15 @@ class AuthorityDenied(PermissionError):
         super().__init__("Auditoria não autorizada.")
 
 
+class AuthorityNotMigrated(AuthorityDenied):
+    """A autoridade ainda não está na versão que guarda grants delegados."""
+
+
+def delegations_enabled(db) -> bool:
+    """A delegação exige a versão atual; uma v2 com a tabela avulsa não delega."""
+    return db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
 class AuditStateUnbound(RuntimeError):
     """A autoridade ainda não ativou o estado operacional de auditoria."""
 

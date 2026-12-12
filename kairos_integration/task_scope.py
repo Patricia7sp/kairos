@@ -29,6 +29,7 @@ __all__ = [
 DENIAL_CODES = frozenset(
     {
         "invalid_request",
+        "authority_not_migrated",
         "tool_denied",
         "destination_denied",
         "limit_denied",

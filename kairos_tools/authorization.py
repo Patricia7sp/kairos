@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import queue
@@ -22,8 +23,17 @@ from kairos_filesystem.descriptors import open_directory, open_fd
 from kairos_filesystem.tree import capture_authorized_root, observed_mount_id, validate_capture
 from kairos_runtime.projects import read_export_manifest
 from kairos_runtime.reviews import fingerprint_files, safe_path
-from kairos_tools.audit_store import AuthorityDenied, AuthorityStore, Clock, boot_id, require
+from kairos_tools.audit_store import (
+    AuthorityDenied,
+    AuthorityNotMigrated,
+    AuthorityStore,
+    Clock,
+    boot_id,
+    delegations_enabled,
+    require,
+)
 
+_LOG = logging.getLogger(__name__)
 LIMITS = TreeLimits(32 << 20, 4 << 20, 4096, 32)
 DIRECTORY = os.O_DIRECTORY | os.O_RDONLY
 READ_SNAPSHOT = "read_snapshot"
@@ -165,12 +175,7 @@ def _scope_grants(db, now, principal, project, revision, *, action, ref=None):
 
 
 def _has_delegations(db) -> bool:
-    return (
-        db.execute(
-            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delegated_grants'"
-        ).fetchone()
-        is not None
-    )
+    return delegations_enabled(db)
 
 
 def _delegated_grant(db, now, principal, project, revision, *, ref):
@@ -299,11 +304,22 @@ class AuditAuthority(AuthorityStore):
         with self.connection() as db:
             return str(db.execute("SELECT epoch FROM policy WHERE singleton=1").fetchone()[0])
 
+    def delegation_available(self) -> bool:
+        """Estado operacional: ``False`` numa autoridade v2, que recusa delegar."""
+        with self.connection() as db:
+            return delegations_enabled(db)
+
     @contextmanager
     def delegation_ancestor(self, principal, project, revision, ref):
         """Concessão administrativa vigente para delegar a coleta da exportação atestada."""
         require(type(ref) is str and _GRANT.fullmatch(ref))
         with self.connection() as db:
+            if not delegations_enabled(db):
+                _LOG.warning(
+                    "Autoridade sem migração para grants delegados",
+                    extra={"authority_state": "delegation_unavailable"},
+                )
+                raise AuthorityNotMigrated()
             row = next(
                 current_grants(
                     db,

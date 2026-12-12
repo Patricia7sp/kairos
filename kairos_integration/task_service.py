@@ -38,6 +38,7 @@ from kairos_tools.authorization import (
     READ_SNAPSHOT,
     AuditAuthority,
     AuthorityDenied,
+    AuthorityNotMigrated,
     DelegationAncestor,
     scope_digest,
 )
@@ -227,6 +228,8 @@ class TaskService:
                 if created:
                     self._dispatch(request, task, ancestor, collector.descriptor)
                 return task
+        except AuthorityNotMigrated:
+            raise DelegationDenied("authority_not_migrated") from None
         except AuthorityDenied:
             raise DelegationDenied("grant_unavailable") from None
 
