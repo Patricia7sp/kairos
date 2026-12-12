@@ -1,6 +1,7 @@
 """3ª revisão do E1.7: teto da espera, ativação presa ao grant, estado
 corrompido isolado, início da espera e mutações sobreviventes."""
 
+import asyncio
 import json
 import time
 from datetime import timedelta
@@ -10,6 +11,7 @@ import test_cron_security_monitor as base
 from test_audit_service import PRINCIPAL
 from test_cron_security_monitor import NOW, Service, create_job, make_due, tick
 
+from kairos_cron.scheduler import Scheduler
 from kairos_cron.security_monitor import (
     MAX_STALL_SECONDS,
     activate_security_audit_job,
@@ -105,6 +107,41 @@ def test_grant_ativado_vigente_vence_um_grant_mais_novo(audit):
     make_due(store, job["id"], NOW)
     tick(audit, Service(), NOW)
     assert security_status(store.get(job["id"]))["summary"]["failure"] is None
+
+
+# -- 3. estado corrompido é erro do job, isolado ------------------------------
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"pending_since": "não é data"}, id="pending_since"),
+        pytest.param({"pending_since": "2026-12-01T06:00:00"}, id="pending_since-sem-fuso"),
+        pytest.param({"last_checked_at": "ontem"}, id="last_checked_at"),
+        pytest.param({"activated_at": "agora"}, id="activated_at"),
+    ],
+)
+def test_estado_corrompido_isola_o_job_e_o_tick_segue(audit, fields):
+    store, broken = activated(audit)
+    _, healthy = activated(audit)
+    corrupt(store, broken["id"], **fields)
+    assert {job["id"] for job in store.list()} == {broken["id"], healthy["id"]}
+    for job_id in (broken["id"], healthy["id"]):
+        make_due(store, job_id, NOW)
+    llm = Service()
+    report = asyncio.run(
+        Scheduler(audit.home, llm, audit_backend=audit.backend).tick(now=NOW)
+    )
+    assert report["source_errors"] == 1 and llm.envelopes == []
+    assert security_status(store.get(healthy["id"]))["summary"]["policy_outcome"] == "pass"
+    status = security_status(store.get(broken["id"]))
+    assert status["state_error"] == "audit_state_invalid"
+    assert len(audit.service.submits) == 1  # só o job são coletou
+    assert codes(audit, "audit.collection_failed") == ["state_invalid"]
+    # A agenda do job corrompido avança: o erro não se repete a cada minuto.
+    assert store.get(broken["id"])["next_run_at"] > NOW.isoformat()
+    store.set_paused(broken["id"], True)  # pausar sempre funciona
+    assert store.get(broken["id"])["paused"]
 
 
 # -- 4. a espera conta desde a primeira ocorrência sem coleta ----------------

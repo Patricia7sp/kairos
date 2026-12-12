@@ -346,8 +346,6 @@ class Scheduler:
             STALLED,
             AuditFailure,
             AuditSummary,
-            collect_audit,
-            configured_audit_backend,
             default_security_state,
             evaluate_audit_change,
             latest_due,
@@ -360,27 +358,14 @@ class Scheduler:
             return None
         due, missed = latest_due(job["schedule"], job["next_run_at"], now)
         key = occurrence_key(job["id"], due.isoformat())
-        state = validate_monitor_state(
-            job.get("monitor_state") or default_security_state(), kind="security_audit"
-        )
-        if state["activation"] is None:
-            # Ativo sem passar pela ativação autorizada (ex.: `jobs.json` editado):
-            # não coleta. Quem escreve em KAIROS_HOME está fora do modelo de
-            # ameaça; isto pega o desvio comum, não um adversário local.
-            run_id, observed = None, AuditFailure("audit_activation_missing")
-        else:
-            backend = self.audit_backend
-            if backend is _CONFIGURED:
-                backend = configured_audit_backend(self.home, process=self.audit_process)
-            run_id, observed = await asyncio.to_thread(
-                partial(
-                    collect_audit,
-                    backend,
-                    job["monitor"],
-                    key,
-                    activation_digest=state["activation"]["grant_digest"],
-                )
+        try:
+            state = validate_monitor_state(
+                job.get("monitor_state") or default_security_state(), kind="security_audit"
             )
+        except ValueError:
+            await self._security_state_invalid(job, now, report)
+            return None
+        run_id, observed = await self._observe_security(job, state, key)
         state.update(
             last_checked_at=now.isoformat(),
             last_run_id=run_id,
@@ -447,6 +432,57 @@ class Scheduler:
             change, delay_seconds=state["delay_seconds"], missed=state["missed_occurrences"]
         )
         return claimed[0], claimed[1], block
+
+    async def _observe_security(self, job: dict, state: dict, key: str):
+        """``(run_id, observação)`` do tick: coleta só com a ativação registrada."""
+        from kairos_cron.security_monitor import (
+            AuditFailure,
+            collect_audit,
+            configured_audit_backend,
+        )
+
+        if state["activation"] is None:
+            # Ativo sem passar pela ativação autorizada (ex.: `jobs.json` editado):
+            # não coleta. Quem escreve em KAIROS_HOME está fora do modelo de
+            # ameaça; isto pega o desvio comum, não um adversário local.
+            return None, AuditFailure("audit_activation_missing")
+        backend = self.audit_backend
+        if backend is _CONFIGURED:
+            backend = configured_audit_backend(self.home, process=self.audit_process)
+        return await asyncio.to_thread(
+            partial(
+                collect_audit,
+                backend,
+                job["monitor"],
+                key,
+                activation_digest=state["activation"]["grant_digest"],
+            )
+        )
+
+    async def _security_state_invalid(self, job: dict, now: datetime, report: dict) -> None:
+        """Estado do monitor ilegível: erro visível e isolado deste job.
+
+        Sem coleta e sem LLM; a agenda avança (sem repetir a cada minuto) e o
+        estado bruto fica preservado para diagnóstico. Os demais jobs seguem.
+        """
+        from kairos_cron.security_monitor import emit_audit_events
+
+        self.store.advance_schedule(job["id"], now=now)
+        report["source_errors"] += 1
+        emit_audit_events(
+            self.home, job, [("audit.collection_failed", "failed", "state_invalid", 1)]
+        )
+        await record_service_event_async(
+            self.home,
+            "cron.monitor_error",
+            results=1,
+            meta={
+                "origin": "cron",
+                "call_type": "monitor",
+                "status": "monitor_error",
+                "conversation_id": "cron-monitor-" + job["id"],
+            },
+        )
 
     def _emit_audit_event(self, job: dict, change) -> None:
         """Catálogo E1.6: falha de coleta, perda de cobertura e mudança de achados."""

@@ -39,6 +39,7 @@ __all__ = [
     "MONITOR_TYPE",
     "PROPOSALS",
     "STALLED",
+    "STATE_INVALID",
     "AuditActivationRequired",
     "AuditBackend",
     "AuditChange",
@@ -80,6 +81,8 @@ _PROJECT = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[
 _REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 #: Fingerprint do SecurityReport (64) ou ``ref`` do AuditRun (32, E1.5).
 _FINGERPRINT = re.compile(r"[a-f0-9]{64}|[a-f0-9]{32}")
+#: Estado persistido do monitor ilegível: erro do job, isolado dos demais.
+STATE_INVALID = "audit_state_invalid"
 #: Espera por vaga/execução em curso acima do teto vira falha com este código.
 STALLED = "audit_collection_stalled"
 #: Teto da espera: ``min(max(2 cadências, MIN_STALL_SECONDS), MAX_STALL_SECONDS)``.
@@ -660,16 +663,30 @@ def activation_record(grant: str, now: datetime) -> dict:
     return {"grant_digest": _grant_digest(grant), "activated_at": now.isoformat()}
 
 
+def _iso_or_none(value: object, what: str) -> None:
+    """Horário persistido: ``None`` ou ISO 8601 **com fuso** (o tick faz contas)."""
+    if value is None:
+        return
+    if not isinstance(value, str) or len(value) > 40:
+        raise ValueError(f"{what} inválido")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{what} inválido") from None
+    if parsed.tzinfo is None:
+        raise ValueError(f"{what} sem fuso")
+
+
 def _validate_activation(activation: object) -> None:
     if activation is not None and (
         not isinstance(activation, dict)
         or set(activation) != {"grant_digest", "activated_at"}
         or not isinstance(activation["grant_digest"], str)
         or not re.fullmatch(r"[a-f0-9]{64}", activation["grant_digest"])
-        or not isinstance(activation["activated_at"], str)
-        or len(activation["activated_at"]) > 40
     ):
         raise ValueError("ativação inválida")
+    if activation is not None:
+        _iso_or_none(activation["activated_at"], "activated_at")
 
 
 def validate_security_state(state: object) -> dict:
@@ -679,15 +696,11 @@ def validate_security_state(state: object) -> dict:
     if set(state) != _STATE_KEYS:
         raise ValueError("estado de monitor de auditoria inválido")
     _validate_activation(state["activation"])
-    pending = state["pending_since"]
-    if pending is not None and (not isinstance(pending, str) or len(pending) > 40):
-        raise ValueError("pending_since inválido")
+    _iso_or_none(state["pending_since"], "pending_since")
     if state["summary"] is not None:
         AuditSummary.from_dict(state["summary"])
     for key in ("last_checked_at", "last_changed_at", "last_due_at"):
-        value = state[key]
-        if value is not None and (not isinstance(value, str) or len(value) > 40):
-            raise ValueError(f"{key} inválido")
+        _iso_or_none(state[key], key)
     run_id = state["last_run_id"]
     if run_id is not None and (
         not isinstance(run_id, str) or not re.fullmatch(r"run_[a-f0-9]{64}", run_id)
@@ -713,7 +726,12 @@ def security_status(job: dict) -> dict:
     """Projeção de leitura para CLI/API: último estado e próxima execução."""
     if (job.get("monitor") or {}).get("type") != MONITOR_TYPE:
         raise KeyError("agendamento sem monitor de auditoria")
-    state = job.get("monitor_state") or default_security_state()
+    try:
+        state = validate_security_state(job.get("monitor_state") or default_security_state())
+        state["state_error"] = None
+    except ValueError:
+        # Estado corrompido: visível, sem expor o conteúdo bruto do arquivo.
+        state = {**default_security_state(), "state_error": STATE_INVALID}
     return {
         "id": job["id"],
         "name": job["name"],

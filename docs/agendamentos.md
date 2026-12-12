@@ -163,6 +163,14 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
   acesso ao `state.db`; a barreira efetiva contra esse acesso é o grant de
   leitura vigente na autoridade, exigido em cada coleta. O registro pega o
   desvio comum (edição manual, ferramenta genérica), não um adversário local.
+- **Estado corrompido isolado.** Os horários do `monitor_state`
+  (`pending_since`, `last_*`, `activation.activated_at`) são ISO 8601 com fuso.
+  Um estado ilegível de um job `security_audit` não invalida o `jobs.json`: o
+  job carrega com o estado bruto preservado, o tick não coleta nem chama o
+  modelo, avança a agenda e registra `cron.monitor_error` e
+  `audit.collection_failed` (`state_invalid`); os demais jobs seguem. O
+  `audit-status`/`GET .../audit` mostra `state_error: "audit_state_invalid"`.
+  Pausar sempre funciona; reativar é recusado: remova e recrie o job.
 - **Monitor fixo.** Trocar ou remover o monitor de um job de auditoria pela
   via genérica (`PUT`/`DELETE /api/cron/jobs/{id}/monitor`, `monitor-set`,
   `monitor-clear`) é recusado. Desligar a vigilância é pausar ou remover o
