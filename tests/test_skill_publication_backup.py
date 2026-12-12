@@ -550,6 +550,20 @@ class PublicationBackupTests(PublicationServiceFixture):
         except SkillMutationError as error:
             self.assertEqual(publication_refusal_diagnosis(error), ("mount_identity", None))
 
+    def test_unknown_stage_is_journaled_as_unknown(self):
+        from kairos_cli.backup import _publication_backup_error
+        from kairos_observability.service_events import read_service_events
+
+        error = SkillMutationError("conflict", "recusa", reason="publication_artifact")
+        error.backup_stage = "/etc/passwd"
+        with redirect_stderr(io.StringIO()):
+            _publication_backup_error(self.home, error)
+        events = read_service_events(self.home, service="backup")["events"]
+        self.assertEqual(
+            [event["meta"] for event in events],
+            [{"status": "conflict", "stage": "unknown", "check": "publication_artifact"}],
+        )
+
     def test_database_refusal_is_attributed_to_its_stage(self):
         from contextlib import contextmanager
 
