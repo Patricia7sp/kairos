@@ -55,6 +55,10 @@ test('auditoria do menu', async ({ painel: { page, erros } }, info) => {
       await abrir(page, id);
       if (id === 'runtime') {
         await expect.soft(page.getByText(/runtime está desabilitado/i)).toBeVisible();
+        await expect.soft(page.locator('[data-runtime-create-form]')).toBeHidden();
+      }
+      if (id === 'assistente') {
+        await expect.soft(page.getByText(/nenhum projeto disponível/i)).toBeVisible();
       }
       await expect.soft(page.locator('main .k-skeleton:visible'), id).toHaveCount(0, { timeout: 30000 });
       await page.evaluate(() => document.fonts.ready);
