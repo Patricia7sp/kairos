@@ -60,7 +60,7 @@ def test_mcp_atravessa_turno_aprovacao_pipe_e_historico(mcp_reg, tmp_path, monke
         connection.close()
 
 
-FAKE_SERVER = Path(__file__).with_name("fake_mcp_server.py")
+FAKE_SERVER = Path(__file__).resolve().with_name("fake_mcp_server.py")
 
 MANIFEST = [
     {
@@ -77,7 +77,7 @@ MANIFEST = [
 
 
 def _write_mcp_config(home, server: str = "fake", **spec):
-    base = {"transport": "stdio", "command": sys.executable, "args": [str(FAKE_SERVER)]}
+    base = {"transport": "stdio", "command": sys.executable, "args": [FAKE_SERVER.name]}
     base.update(spec)
     (home / "config.yaml").write_text(
         yaml.safe_dump({"mcp_servers": {server: base}}, sort_keys=False), encoding="utf-8"
@@ -86,6 +86,9 @@ def _write_mcp_config(home, server: str = "fake", **spec):
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
+    # O processo stdio herda o diretório. O nome da worktree pode conter
+    # marcadores como /c ou -c que a política recusa em argumentos.
+    monkeypatch.chdir(FAKE_SERVER.parent)
     monkeypatch.setenv("KAIROS_HOME", str(tmp_path))
     return tmp_path
 
