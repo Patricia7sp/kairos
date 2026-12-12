@@ -196,3 +196,95 @@ class OverlayAncestorTests(unittest.TestCase):
                 check_chain(chain)
             self.assertEqual(caught.exception.kind, "conflict")
         self.assertEqual(open_descriptors(), before)
+
+
+def handle_stub(*outcomes):
+    """Substitui name_to_handle_at: cada chamada devolve um errno ou (tipo, bytes, montagem)."""
+    import ctypes
+
+    calls = []
+
+    def function(_fd, _path, buffer, mount, flags):
+        calls.append(flags)
+        outcome = outcomes[len(calls) - 1]
+        if isinstance(outcome, int):
+            ctypes.set_errno(outcome)
+            return -1
+        kind, payload, mount_id = outcome
+        ctypes.c_uint.from_buffer(buffer).value = len(payload)
+        ctypes.c_int.from_buffer(buffer, 4).value = kind
+        ctypes.memmove(ctypes.addressof(buffer) + 8, payload, len(payload))
+        mount._obj.value = mount_id
+        return 0
+
+    return function, calls
+
+
+class FileHandleErrorTests(unittest.TestCase):
+    def setUp(self):
+        from kairos_filesystem import descriptors
+
+        self.descriptors = descriptors
+        self.fd = os.open("/", os.O_PATH)
+        self.addCleanup(os.close, self.fd)
+
+    def handle(self, *outcomes):
+        from unittest.mock import patch
+
+        function, calls = handle_stub(*outcomes)
+        with patch.object(self.descriptors, "_HANDLE_FUNCTION", function):
+            return self.descriptors.file_handle(self.fd), calls
+
+    def test_permission_and_unexpected_errors_refuse(self):
+        import errno
+
+        for number in (errno.EPERM, errno.EACCES, errno.EBADF):
+            with self.subTest(errno=errno.errorcode[number]):
+                with self.assertRaises(FilesystemError) as caught:
+                    self.handle(number)
+                self.assertEqual(
+                    (caught.exception.kind, caught.exception.reason),
+                    ("unavailable", "inode_identity"),
+                )
+
+    def test_unsupported_falls_back_to_identity_without_generation(self):
+        import errno
+
+        for number in (errno.EOPNOTSUPP, errno.ENOSYS):
+            with self.subTest(errno=errno.errorcode[number]):
+                self.assertEqual(self.handle(number)[0], None)
+
+    def test_einval_retries_without_handle_fid_once(self):
+        import errno
+
+        empty_path, handle_fid = 0x1000, 0x200
+        result, calls = self.handle(errno.EINVAL, (1, b"\x01\x02\x03\x04", 7))
+        self.assertEqual(calls, [empty_path | handle_fid, empty_path])
+        self.assertEqual(result[1], 7)
+        with self.assertRaises(FilesystemError):
+            self.handle(errno.EINVAL, errno.EINVAL)
+
+    def test_handle_carries_type_and_size(self):
+        payload = b"\x05\x06\x07\x08"
+        first = self.handle((1, payload, 9))[0]
+        other_type = self.handle((0x81, payload, 9))[0]
+        longer = self.handle((1, payload + b"\x00", 9))[0]
+        self.assertEqual(
+            first, (len(payload).to_bytes(4, "little") + bytes([1, 0, 0, 0]) + payload, 9)
+        )
+        self.assertNotEqual(first[0], other_type[0])
+        self.assertNotEqual(first[0], longer[0])
+
+    def test_anchor_identity_is_compared(self):
+        with ExitStack() as stack:
+            _fd, chain = open_directory(stack, Path(tempfile.gettempdir()))
+            (link,) = chain
+            forged = self.descriptors.PathLink(
+                link.anchor,
+                link.parts,
+                ((-1, -1, -1, None), *link.identities[1:]),
+                link.fd,
+            )
+            with self.assertRaises(FilesystemError) as caught:
+                check_chain([forged])
+            self.assertEqual(caught.exception.kind, "conflict")
