@@ -17,6 +17,7 @@ from kairos_runtime.client import RuntimeClient
 from kairos_runtime.host import _Host
 from kairos_runtime.service import AgentRuntimeService
 from kairos_runtime.store import RuntimeStore
+from kairos_security.events import read_security_events
 from kairos_state import connect, migrate
 from kairos_state.repositories.runtime import RuntimeRepository
 from kairos_web import server
@@ -249,6 +250,15 @@ def test_revoked_view_still_allows_owner_to_stop_active_runtime(
         assert client.get("/api/sessions/two/messages").status_code == 404
         assert client.post(f"{control}/cancel", json=payload).status_code == 403
         assert client.post(f"{control}/end").status_code == 403
+        origin_refusals = read_security_events(
+            tmp_path, limit=5000, codes=frozenset({"auth.denied"})
+        )["events"]
+        assert sorted(
+            event["target_ref"] for event in origin_refusals if event["reason"] == "origin_mismatch"
+        ) == [
+            "route:api.runtime.sessions.-session_id.cancel",
+            "route:api.runtime.sessions.-session_id.end",
+        ]
         wrong_turn = client.post(
             f"{control}/cancel", headers=trusted, json={"turn_id": other_task.turn_id}
         )

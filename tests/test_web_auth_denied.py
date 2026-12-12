@@ -315,3 +315,60 @@ def test_preflight_without_credential_records_nothing(web):
     response = client.options("/api/config")
     assert response.status_code == 401
     assert auth_events(home) == []
+
+
+def test_failed_login_keeps_the_serial_attempt_pause(web):
+    import time
+
+    client, _ = web
+    started = time.monotonic()
+    assert client.post("/api/auth/login", json={"token": WRONG_TOKEN}).status_code == 401
+    assert time.monotonic() - started >= 0.35
+
+
+def test_bound_creation_without_browser_cookie_is_recorded(web):
+    client, home = web
+    response = client.post(
+        "/api/runtime/sessions",
+        json={"project_id": "12345678-1234-4123-8123-123456789abc", "revision": "a" * 40},
+        headers={server.TOKEN_HEADER: server.SESSION_TOKEN},
+    )
+    assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+    (event,) = auth_events(home)
+    assert (event["reason"], event["target_ref"]) == (
+        "browser_session_required",
+        "route:api.runtime.sessions",
+    )
+
+
+def test_method_mismatch_still_records_the_route_template(web):
+    client, home = web
+    assert client.delete("/api/config").status_code == 401
+    (event,) = auth_events(home)
+    assert event["target_ref"] == "route:api.config"
+
+
+def test_route_reference_is_sanitized_and_bounded():
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    from kairos_web.auth_events import route_ref
+
+    async def endpoint(request):
+        return None
+
+    long_segment = "segmento" * 12
+    app = Starlette(
+        routes=[
+            Route("/api/a b+c/{item_id:int}/x", endpoint),
+            Route(f"/api/{long_segment}", endpoint),
+        ]
+    )
+
+    def scope(path):
+        return {"type": "http", "path": path, "method": "GET", "root_path": "", "headers": []}
+
+    assert route_ref(app, scope("/api/a b+c/7/x")) == "route:api.a_b_c.-item_id.x"
+    bounded = route_ref(app, scope(f"/api/{long_segment}"))
+    assert bounded.startswith("route:api.segmento")
+    assert len(bounded) == len("route:") + 64
