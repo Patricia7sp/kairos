@@ -153,6 +153,7 @@ class TaskRepository:
                 destinations=request.destinations,
                 limits=dict(request.limits),
             )
+            self._check_budget(db, parent, request.parent_id, scope)
             deadline = min(parent["deadline"], ancestor.expires, now + profile.max_duration)
             if deadline <= now:
                 raise _denied("deadline_exceeded")
@@ -222,6 +223,25 @@ class TaskRepository:
         if parent["deadline"] <= now:
             raise _denied("deadline_exceeded")
         return parent
+
+    @staticmethod
+    def _check_budget(db, parent, parent_id: str, scope) -> None:
+        """Orçamento explícito do pai, contado sobre todos os filhos já admitidos."""
+        from kairos_integration.task_scope import TaskScope
+
+        limits = TaskScope.from_json(parent["scope_json"]).limits
+        if "budget_children" not in limits or "budget_heavy_seconds" not in limits:
+            raise _denied("budget_unavailable")
+        children, seconds = db.execute(
+            "SELECT COUNT(*),COALESCE(SUM(json_extract(scope_json,'$.limits.timeout_seconds')),0) "
+            "FROM runtime_tasks WHERE parent_id=?",
+            (parent_id,),
+        ).fetchone()
+        if (
+            children + 1 > limits["budget_children"]
+            or seconds + scope.limits["timeout_seconds"] > limits["budget_heavy_seconds"]
+        ):
+            raise _denied("budget_exhausted")
 
     @staticmethod
     def _check_dependencies(db, request: AuditTaskRequest) -> None:

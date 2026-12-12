@@ -111,12 +111,18 @@ class Delegation:
             db.execute("UPDATE runtime_turns SET state=? WHERE id=?", (state, task.turn_id))
 
 
-def parent_scope(project, revision, *, tools=PARENT_TOOLS, limits=None) -> TaskScope:
+#: Orçamento explícito do pai nos cenários de teste; o valor padrão de
+#: produção é decisão pendente, e pai sem orçamento não delega.
+TEST_BUDGET = {"budget_children": 32, "budget_heavy_seconds": 32 * 600}
+
+
+def parent_scope(project, revision, *, tools=PARENT_TOOLS, limits=None, budget=True) -> TaskScope:
+    base = limits if limits is not None else {"timeout_seconds": 120}
     return TaskScope(
         "read_only",
         tools,
         {snapshot_destination(project, revision)},
-        limits if limits is not None else {"timeout_seconds": 120},
+        (TEST_BUDGET | base) if budget else base,
     )
 
 

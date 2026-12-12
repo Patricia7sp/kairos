@@ -167,3 +167,41 @@ def test_crash_during_effect_reconciles_and_frees_the_slot_without_redispatch(
     assert _slot(delegation)["source_id"] is None
     assert delegation.delegate().audit_run_id != task.audit_run_id
     assert len(calls) == 1
+
+
+# -- orçamento do pai ---------------------------------------------------------
+
+
+def _parent_with(delegation, key, **limits):
+    from task_support import parent_scope
+
+    scope = parent_scope(
+        delegation.project,
+        delegation.revision,
+        limits={"timeout_seconds": 60, **limits},
+        budget=False,
+    )
+    return delegation.runtime_task("spare", key, scope=scope)
+
+
+def test_parent_without_explicit_budget_does_not_delegate(delegation):
+    parent = _parent_with(delegation, "sem-orcamento")
+    _refused(delegation, "budget_unavailable", parent_id=parent.id)
+
+
+def test_children_budget_is_enforced_and_repetition_does_not_consume_it(delegation):
+    parent = _parent_with(delegation, "dois-filhos", budget_children=2, budget_heavy_seconds=10_000)
+    first = delegation.delegate("primeiro", parent_id=parent.id)
+    delegation.delegate("segundo", parent_id=parent.id)
+    _refused(delegation, "budget_exhausted", parent_id=parent.id)
+    assert delegation.delegate("primeiro", parent_id=parent.id) == first
+
+
+def test_heavy_seconds_budget_counts_each_child_timeout(delegation):
+    parent = _parent_with(delegation, "pouco-tempo", budget_children=10, budget_heavy_seconds=100)
+    child = delegation.delegate(parent_id=parent.id)
+    assert child.scope.limits["timeout_seconds"] == 60
+    _refused(delegation, "budget_exhausted", parent_id=parent.id)
+    smaller = delegation.delegate(parent_id=parent.id, limits=(("timeout_seconds", 40.0),))
+    assert smaller.scope.limits["timeout_seconds"] == 40
+    assert "budget_children" not in smaller.scope.limits
