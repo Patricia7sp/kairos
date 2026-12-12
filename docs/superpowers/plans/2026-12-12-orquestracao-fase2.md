@@ -73,7 +73,8 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | UI-2 | Menu com `aria-expanded` preso em `app.js` (390 e 900 px) | Astra | aguarda | merge de E2-L | harness verde |
 | UI-3 | Tela Runtime consulta `/api/runtime/account` (503) com o runtime desabilitado | Astra ou Codex | aguarda | merge de E2-L (`views/runtime.js`, `runtime_api.py`) | `npm test --prefix qa` verde |
 | QA-CI | Incluir `npm test --prefix qa` no `scripts/ci.sh` e no CI | Orquestrador | aguarda | UI-3 corrigido (a suíte precisa nascer verde; vermelho permanente esconde regressão nova) | job verde no CI |
-| SONAR-JS | Enviar a cobertura do vitest (`kairos_web/ui/js`) ao Sonar; hoje todo PR de SPA reprova `new_coverage` (#148: 66,3%, #151: 0%) | Astra (`openai/gpt-6.3-astra`) | em execução (`fix/sonar-cobertura-js`) | — | lcov no artefato; métrica JS visível no próximo PR |
+| SONAR-JS | Enviar a cobertura do vitest (`kairos_web/ui/js`) ao Sonar; hoje todo PR de SPA reprova `new_coverage` (#148: 66,3%, #151: 0%) | Astra (`openai/gpt-6.3-astra`) | PR #158 em rascunho (`3ff45e3`); conferir o artefato e o gate no CI | — | lcov local com 80,46% das linhas em 25 arquivos; 8 arquivos abaixo de 80% |
+| UI-COV | Testes da SPA para os arquivos com pouca cobertura (`views/dashboard.js` 12,9%, `views/skills.js` 17,1%, `views/login.js` 7,3%, `views/experiencias.js` 6,4%, `views/modelos-protegidos.js` 2,4%, `ui.js` 40%) | Astra | pronto (dashboard, login e experiências; `skills.js` e `modelos-protegidos.js` sem dono concorrente) | #158 | cobertura de linhas ≥ 80% por arquivo |
 | V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | PR #154 em rascunho (`79af032`); duas rodadas do Fable, ressalvas tratadas; baseline inconclusivo (4 aprovados, 8 indisponíveis) | — | proveniência e candidato defeituoso verificados pelo orquestrador |
 | V0-ganchos | Ganchos de produção para os 8 cenários indisponíveis | Opus | aguarda | E4.1–E4.3, E1.5 | novo baseline com os cenários executados |
 | ENV-1 | `uv run pytest` falhava na coleta (4 módulos importam `scripts`) | Orquestrador | PR #152 em rascunho | — | coleta de 4.720 testes; os 4 módulos com 39 aprovados |
@@ -95,7 +96,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | #151 | Harness Playwright e correções de UI | jobs verdes; **Quality Gate do Sonar reprovado** (`new_coverage` 0%: a cobertura JS da SPA não é enviada; ver SONAR-JS) |
 | #152 | `pythonpath` do pytest | verde |
 | #153 | Allowlist no callback do Telegram (segurança alta) | verde |
-| #154 | Harness de avaliação V0 | jobs verdes; **Quality Gate do Sonar reprovado** (`json:S6418`: segredo sintético literal no manifesto; Terra corrige) |
+| #154 | Harness de avaliação V0 | segredo sintético agora derivado de semente (`e280332`); aguarda novo CI e Quality Gate |
 | #155 | Testes do Codex fixado e notas de ambiente | verde |
 | #156 | E1.3 | em execução |
 | #157 | E1.6 (inclui #153) | em execução |
