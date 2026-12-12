@@ -251,6 +251,17 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             frozenset({"detector_failed", "coverage_lost", "target_unavailable"}),
             _BOTH,
         ),
+        # Emissor: monitor de auditoria do cron (kairos_cron/scheduler.py, E1.7).
+        # Achado novo, agravado ou reincidente; a contagem vai em ``count``.
+        "audit.findings_changed": EventSpec(
+            "security",
+            "audit_findings",
+            "task",
+            "not_applicable",
+            frozenset({"changed"}),
+            frozenset({"new_finding", "aggravated_finding", "recurring_finding"}),
+            _BOTH,
+        ),
         # Emissores pendentes: mudança de política/credencial/skill.
         "policy.changed": EventSpec(
             "security",

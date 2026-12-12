@@ -372,6 +372,11 @@ def test_achado_novo_alerta_e_chama_llm_uma_vez(audit, monkeypatch):
     status = security_status(store.get(job["id"]))
     assert status["last_outcome"] == "alert" and "new_finding" in status["last_reasons"]
     assert [e["status"] for e in store.history(job["id"])] == ["completed"]
+    events = load_security_events(audit.home).events
+    assert [(e["code"], e["reason"], e["result"]) for e in events] == [
+        ("audit.findings_changed", "new_finding", "changed")
+    ]
+    assert events[0]["project_id"] == audit.selectors["project"]
 
 
 def test_crash_alerta_evento_e_nao_resolve(audit, monkeypatch):
@@ -404,7 +409,8 @@ def test_crash_alerta_evento_e_nao_resolve(audit, monkeypatch):
     assert status["summary"]["failure"] == "audit_execution_failed"
     events = load_security_events(audit.home).events
     assert [(e["code"], e["reason"]) for e in events] == [
-        ("audit.collection_failed", "detector_failed")
+        ("audit.findings_changed", "new_finding"),
+        ("audit.collection_failed", "detector_failed"),
     ]
     # Volta com o relatório anterior: sem alerta, achado continua aberto.
     monkeypatch.setattr(scanner, "audit_snapshot", with_finding)

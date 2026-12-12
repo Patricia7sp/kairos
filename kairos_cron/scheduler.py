@@ -405,16 +405,25 @@ class Scheduler:
         return claimed[0], claimed[1], block
 
     def _emit_audit_event(self, job: dict, change) -> None:
-        """Catálogo E1.6: falha de coleta e perda de cobertura."""
+        """Catálogo E1.6: falha de coleta, perda de cobertura e mudança de achados."""
+        events = []
         if change.failure is not None:
             reason = (
                 "target_unavailable"
                 if change.failure in ("authority_denied", "audit_unavailable")
                 else "detector_failed"
             )
+            events.append(("audit.collection_failed", "failed", reason, 1))
         elif "coverage_lost" in change.reasons:
-            reason = "coverage_lost"
-        else:
+            events.append(("audit.collection_failed", "failed", "coverage_lost", 1))
+        for reason, counter in (
+            ("new_finding", change.new),
+            ("aggravated_finding", change.aggravated),
+            ("recurring_finding", change.recurring),
+        ):
+            if counter:
+                events.append(("audit.findings_changed", "changed", reason, sum(counter.values())))
+        if not events:
             return
         from kairos_security.events import SecurityContext, config_revision, emit_security_event
 
@@ -431,15 +440,17 @@ class Scheduler:
         except ValueError:
             logger.warning("evento de auditoria sem correlação válida para o job %s", job["id"])
             return
-        outcome = emit_security_event(
-            "audit.collection_failed",
-            result="failed",
-            reason=reason,
-            target_ref="cron_job:" + job["id"],
-            context=context,
-        )
-        if not outcome.ok:
-            logger.warning("evento de auditoria não gravado: %s", outcome.status)
+        for code, result, reason, count in events:
+            outcome = emit_security_event(
+                code,
+                result=result,
+                reason=reason,
+                target_ref="cron_job:" + job["id"],
+                context=context,
+                count=count,
+            )
+            if not outcome.ok:
+                logger.warning("evento de auditoria não gravado: %s", outcome.status)
 
     async def run(self, *, interval: float = 60) -> None:
         while True:
