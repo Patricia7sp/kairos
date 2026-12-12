@@ -45,6 +45,10 @@ build-backend = "setuptools.build_meta"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Raiz no sys.path, como faz o `coverage run -m pytest` do CI: quatro módulos de
+# teste importam `scripts.*`, e sem isto `uv run pytest` (o caminho normal do
+# AGENTS.md) falha na coleta numa worktree limpa.
+pythonpath = ["."]
 addopts = "-m 'not runtime_live'"
 markers = [
     "integration: exige Docker; pulado quando a imagem não foi construída",
