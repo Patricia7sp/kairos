@@ -24,6 +24,7 @@ def same_entry(parent: int, name: str, fd: int) -> None:
         raise FilesystemError(
             "conflict",
             "Entrada alterada durante a operação; arquivos preservados.",
+            reason="entry_identity",
         )
 
 
@@ -43,7 +44,9 @@ def observed_mount_id(fd: int) -> int:
             raise ValueError
         return int(values[0])
     except (OSError, UnicodeError, ValueError):
-        raise FilesystemError("unavailable", "Identidade de montagem indisponível.") from None
+        raise FilesystemError(
+            "unavailable", "Identidade de montagem indisponível.", reason="mount_identity"
+        ) from None
 
 
 def _identity(fd: int) -> tuple[int, int, int]:
@@ -83,6 +86,7 @@ def _changed():
     raise FilesystemError(
         "conflict",
         "Entrada alterada durante a operação; arquivos preservados.",
+        reason="path_identity",
     )
 
 

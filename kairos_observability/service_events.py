@@ -31,6 +31,9 @@ _META_STRING = {
     "tool": 64,
     "integration": 32,
     "error": 96,
+    "stage": 32,
+    "check": 48,
+    "errno": 16,
 }
 _META_INT = {"duration_ms": (0, 86_400_000)}
 _CATALOG = {
@@ -46,6 +49,11 @@ _CATALOG = {
     "cron.unknown": ("cron", "warning", "Resultado da execução agendada desconhecido."),
     "cron.no_change": ("cron", "info", "Fonte do monitor não mudou; o agente não rodou."),
     "cron.monitor_error": ("cron", "error", "Fonte do monitor falhou; o agente não rodou."),
+    "backup.publication_refused": (
+        "backup",
+        "error",
+        "Backup recusado: artefatos de publicação não atestados.",
+    ),
 }
 _SERVICES = frozenset(item[0] for item in _CATALOG.values())
 _LEVELS = frozenset(item[1] for item in _CATALOG.values())

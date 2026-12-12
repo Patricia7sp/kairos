@@ -13,7 +13,7 @@ router = APIRouter(prefix="/api")
 def get_logs(
     request: Request,
     limit: int = Query(50, ge=1, le=200),
-    service: Literal["web", "chat", "search", "cron"] | None = None,
+    service: Literal["web", "chat", "search", "cron", "backup"] | None = None,
     level: Literal["info", "warning", "error"] | None = None,
 ):
     from kairos_web.server import _application_home

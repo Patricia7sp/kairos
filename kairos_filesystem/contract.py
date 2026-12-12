@@ -6,9 +6,12 @@ MAX_COMPONENT_BYTES = 255
 
 
 class FilesystemError(Exception):
-    def __init__(self, kind: str, message: str):
+    """`reason` é um código fixo da verificação que falhou, só para diagnóstico."""
+
+    def __init__(self, kind: str, message: str, *, reason: str | None = None):
         super().__init__(message)
         self.kind = kind
+        self.reason = reason
 
 
 @dataclass(frozen=True)
