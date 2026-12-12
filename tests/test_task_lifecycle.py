@@ -205,3 +205,83 @@ def test_heavy_seconds_budget_counts_each_child_timeout(delegation):
     smaller = delegation.delegate(parent_id=parent.id, limits=(("timeout_seconds", 40.0),))
     assert smaller.scope.limits["timeout_seconds"] == 40
     assert "budget_children" not in smaller.scope.limits
+
+
+# -- cancelamento em árvore ---------------------------------------------------
+
+
+def _tree(delegation, root):
+    return delegation.service.tree_status(
+        root.id, principal=PRINCIPAL, grant=delegation.selectors["grant"]
+    )
+
+
+def _cancel(delegation, root):
+    return delegation.service.cancel_tree(
+        root.id, principal=PRINCIPAL, grant=delegation.selectors["grant"]
+    )
+
+
+def test_tree_cancellation_confirms_only_after_every_member_is_inactive(delegation, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    done = delegation.delegate()
+    entered, release = _hold_collection(delegation, monkeypatch)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(delegation.delegate)
+        assert entered.wait(20)
+        _cancel(delegation, delegation.parent)
+        _cancel(delegation, delegation.parent)
+        tree = _tree(delegation, delegation.parent)
+        assert (tree.state, tree.cancel_requested) == ("running", True)
+        assert tree.members[delegation.parent.id] == "cancelled"
+        assert tree.members[done.id] in {"succeeded", "failed"}
+        _refused(delegation, "parent_cancelling")
+        release.set()
+        held = future.result(20)
+    assert _tree(delegation, delegation.parent).members[held.id] == "cancelled"
+    final = _tree(delegation, delegation.parent)
+    assert (final.state, final.cancel_requested) == ("cancelled", True)
+    with delegation.db() as db:
+        assert db.execute("SELECT COUNT(*) FROM task_cancel_requests").fetchone()[0] == 1
+    assert _slot(delegation)["source_id"] is None
+
+
+def test_cancellation_during_runtime_approval_waits_for_the_runtime(delegation):
+    calls = []
+    delegation.service._runtime_cancel = lambda session, turn: calls.append((session, turn))
+    delegation.set_turn_state(delegation.parent, "waiting_approval")
+    _cancel(delegation, delegation.parent)
+    assert calls == [("parent", delegation.parent.turn_id)]
+    tree = _tree(delegation, delegation.parent)
+    assert (tree.state, tree.cause) == ("running", "cancel_pending")
+    # O runtime canônico confirma o cancelamento com inatividade.
+    delegation.set_turn_state(delegation.parent, "cancelled")
+    assert _tree(delegation, delegation.parent).state == "cancelled"
+
+
+def test_restart_resumes_pending_cancellation_without_new_dispatch(delegation, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered, release = _hold_collection(delegation, monkeypatch)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(delegation.delegate, "filho-pendente")
+        assert entered.wait(20)
+        audit_cancel = delegation.service._audit.cancel
+
+        def die(*_args, **_kwargs):
+            raise _Crash()
+
+        delegation.service._audit.cancel = die
+        with pytest.raises(_Crash):
+            _cancel(delegation, delegation.parent)
+        delegation.service._audit.cancel = audit_cancel
+        # Intenção gravada antes da entrega; o reinício entrega aos alvos ativos.
+        delegation.service.resume_cancellations(
+            principal=PRINCIPAL, grant=delegation.selectors["grant"]
+        )
+        release.set()
+        child = future.result(20)
+    assert _tree(delegation, delegation.parent).members[child.id] == "cancelled"
+    assert delegation.delegate("filho-pendente") == child
+    assert _tree(delegation, delegation.parent).state == "cancelled"

@@ -202,6 +202,60 @@ class TaskRepository:
             row = db.execute("SELECT * FROM runtime_tasks WHERE id=?", (task_id,)).fetchone()
             return self._task(db, row, dependencies), True
 
+    def tree(self, root_id: str, principal: str):
+        """Raiz do operador e seus filhos, com o estado das fontes e a intenção."""
+        with self._state.connection() as db:
+            root = db.execute(
+                "SELECT id FROM runtime_tasks WHERE id=? AND principal_id=? AND parent_id IS NULL",
+                (root_id, principal),
+            ).fetchone()
+            if root is None:
+                raise _denied("reference_denied")
+            members = db.execute(
+                "SELECT t.id,t.kind,t.turn_id,t.session_id,t.audit_run_id,"
+                "u.state AS turn_state,r.execution_state AS run_state "
+                "FROM runtime_tasks t LEFT JOIN runtime_turns u ON u.id=t.turn_id "
+                "LEFT JOIN audit_runs r ON r.id=t.audit_run_id "
+                "WHERE t.id=? OR t.parent_id=? ORDER BY t.rowid",
+                (root_id, root_id),
+            ).fetchall()
+            requested = (
+                db.execute(
+                    "SELECT 1 FROM task_cancel_requests WHERE task_id=?", (root_id,)
+                ).fetchone()
+                is not None
+            )
+            return [dict(row) for row in members], requested
+
+    def precheck_parent(self, request: AuditTaskRequest) -> None:
+        """Leitura antecipada do pai: recusa definitiva antes de disputar a capacidade.
+
+        A checagem que vale é a da transação de admissão.
+        """
+        with self._state.connection() as db:
+            self._parent(db, request, time.time())
+
+    def record_cancel(self, root_id: str, principal: str) -> None:
+        """Intenção idempotente, gravada antes de pedir o cancelamento às fontes."""
+        with self._state.connection(write=True) as db:
+            db.execute(
+                "INSERT OR IGNORE INTO task_cancel_requests(task_id,principal_id,requested_at) "
+                "SELECT id,principal_id,? FROM runtime_tasks "
+                "WHERE id=? AND principal_id=? AND parent_id IS NULL",
+                (time.time(), root_id, principal),
+            )
+
+    def cancel_intents(self, principal: str) -> list[str]:
+        with self._state.connection() as db:
+            return [
+                row[0]
+                for row in db.execute(
+                    "SELECT task_id FROM task_cancel_requests WHERE principal_id=? "
+                    "ORDER BY requested_at",
+                    (principal,),
+                )
+            ]
+
     @staticmethod
     def _parent(db, request: AuditTaskRequest, now: float):
         parent = db.execute(
@@ -216,7 +270,10 @@ class TaskRepository:
             raise _denied("recursive_delegation")
         if not parent["can_delegate"]:
             raise _denied("delegation_not_granted")
-        if parent["turn_state"] == "cancelling":
+        cancelling = db.execute(
+            "SELECT 1 FROM task_cancel_requests WHERE task_id=?", (parent["id"],)
+        ).fetchone()
+        if cancelling is not None or parent["turn_state"] == "cancelling":
             raise _denied("parent_cancelling")
         if parent["turn_state"] not in _PARENT_ACTIVE or parent["scope_json"] is None:
             raise _denied("parent_unavailable")

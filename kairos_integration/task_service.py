@@ -15,7 +15,7 @@ import re
 import secrets
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from types import MappingProxyType
 
@@ -23,18 +23,22 @@ from kairos_integration.task_contract import (
     MAX_DEPENDENCIES,
     MAX_REFERENCES,
     OBJECTIVE_LIMIT,
+    RUNTIME_TERMINAL,
     AuditTask,
     AuditTaskRequest,
     ChildContext,
     ChildResult,
     TaskReference,
     TaskStatus,
+    TreeStatus,
     audit_task_state,
 )
 from kairos_integration.task_limits import AUDIT_COLLECTOR, missing_enforcement
 from kairos_integration.task_scope import SNAPSHOT_STATIC, DelegationDenied
 from kairos_security.audit_process import AuditProcessFailed, validate_report
 from kairos_security.service import AuditRunFailed, AuditService, _storage_errors
+from kairos_state import connect
+from kairos_state.repositories.runtime import RuntimeRepository
 from kairos_state.repositories.tasks import TaskRepository
 from kairos_tools.authorization import (
     AUDIT_COLLECTOR_ADAPTER,
@@ -159,9 +163,14 @@ class TaskService:
         anchor: Path,
         audit: AuditService | None = None,
         events_home: Path | None = None,
+        runtime_cancel=None,
     ):
         self._events_home = events_home
         self._backend = AUDIT_COLLECTOR
+        self._db_path = db_path.absolute()
+        #: Cancelamento canônico de um turno já despachado (o broker, em
+        #: produção). Sem ele, o membro fica pendente e a árvore não conclui.
+        self._runtime_cancel = runtime_cancel
         self._authority = authority
         self._audit = (
             audit if audit is not None else AuditService(authority, db_path, anchor=anchor)
@@ -222,6 +231,7 @@ class TaskService:
                     existing = self._tasks.existing(request)
                     if existing is not None:
                         return existing
+                    self._tasks.precheck_parent(request)
                     collector = collection.enter_context(
                         self._authority.collector_lock(recover=True, descriptor=True)
                     )
@@ -378,6 +388,65 @@ class TaskService:
             usage,
             tuple(sorted(self._backend.unknown)),
         )
+
+    def cancel_tree(self, task_id: str, *, principal: str, grant: str) -> TreeStatus:
+        """Grava a intenção e pede o cancelamento de cada membro ao serviço canônico.
+
+        Não confirma nada por conta própria: a árvore só fica ``cancelled``
+        quando todos os membros estão inativos nas suas fontes. Não disputa a
+        vaga pesada.
+        """
+        with _storage_errors():
+            self._tasks.tree(task_id, principal)
+            self._tasks.record_cancel(task_id, principal)
+        self._deliver_cancel(task_id, principal, grant)
+        return self.tree_status(task_id, principal=principal, grant=grant)
+
+    def resume_cancellations(self, *, principal: str, grant: str) -> list[str]:
+        """No reinício, entrega as intenções gravadas aos membros ainda ativos."""
+        with _storage_errors():
+            roots = self._tasks.cancel_intents(principal)
+        for root in roots:
+            self._deliver_cancel(root, principal, grant)
+        return roots
+
+    def _deliver_cancel(self, root_id: str, principal: str, grant: str) -> None:
+        with _storage_errors():
+            members, _requested = self._tasks.tree(root_id, principal)
+        for member in members:
+            if member["kind"] == "audit":
+                if member["run_state"] == "running":
+                    self._audit.cancel(member["audit_run_id"], principal=principal, grant=grant)
+                continue
+            if member["turn_state"] in RUNTIME_TERMINAL:
+                continue
+            with closing(connect(self._db_path)) as db:
+                settled = RuntimeRepository(db).settle_undispatched_task(
+                    member["turn_id"], time.time, cancel=True
+                )
+            if settled is None and self._runtime_cancel is not None:
+                self._runtime_cancel(member["session_id"], member["turn_id"])
+
+    def tree_status(self, task_id: str, *, principal: str, grant: str) -> TreeStatus:
+        with _storage_errors():
+            members, requested = self._tasks.tree(task_id, principal)
+        states = {}
+        pending_runtime = False
+        for member in members:
+            if member["kind"] == "audit":
+                states[member["id"]] = self.status(
+                    member["id"], principal=principal, grant=grant
+                ).state
+            else:
+                states[member["id"]] = RUNTIME_TERMINAL.get(member["turn_state"], "running")
+                pending_runtime |= states[member["id"]] == "running"
+        active = any(state == "running" for state in states.values())
+        if requested:
+            state = "running" if active else "cancelled"
+            cause = "cancel_pending" if pending_runtime else None
+        else:
+            state, cause = states[task_id], None
+        return TreeStatus(task_id, state, cause, requested, MappingProxyType(states))
 
     def _denial_code(self, task, *, expired: bool = True) -> str:
         if expired and task.deadline <= time.time():

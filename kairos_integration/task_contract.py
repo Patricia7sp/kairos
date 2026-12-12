@@ -170,3 +170,23 @@ def audit_task_state(execution_state, policy_outcome, error_code, coverage_compl
     ):
         return "failed", "audit_inconclusive"
     return "failed", error_code
+
+
+@dataclass(frozen=True, slots=True)
+class TreeStatus:
+    """Árvore pai/filhos. ``cancelled`` só com todos os membros inativos."""
+
+    task_id: str
+    state: str
+    cause: str | None
+    cancel_requested: bool
+    members: Mapping[str, str] = field(default_factory=dict)
+
+
+#: Estado do turno do runtime projetado como estado público de um membro.
+RUNTIME_TERMINAL = {
+    "completed": "succeeded",
+    "failed": "failed",
+    "cancelled": "cancelled",
+    "interrupted": "interrupted",
+}
