@@ -559,3 +559,56 @@ def test_blocked_dispatch_and_invalid_output_emit_events(delegation, tmp_path, m
         [("output_invalid", child.id), ("grant_unavailable", blocked.value.task.id)]
     )
     assert {event["parent_task_id"] for event in events} == {delegation.parent.id}
+
+
+# -- revisão do PR #171: escopos vazios não burlam o pai ----------------------
+
+
+@pytest.mark.parametrize("parent_destinations", [{"https://so-isto"}, set()])
+@pytest.mark.parametrize("asked", [None, (), []])
+def test_child_cannot_escape_parent_destinations_with_empty_or_default_request(
+    delegation, parent_destinations, asked
+):
+    parent = delegation.runtime_task(
+        "spare",
+        "parent-sem-destino-proprio",
+        scope=TaskScope(
+            "read_only", {"snapshot_capture", "static_detectors"}, parent_destinations, {}
+        ),
+    )
+    _refused(delegation, "destination_denied", parent_id=parent.id, destinations=asked)
+    assert delegation.delegated_grants() == []
+
+
+def test_child_must_target_its_own_snapshot_even_with_empty_request(delegation):
+    _refused(delegation, "destination_denied", destinations=())
+
+
+@pytest.mark.parametrize(
+    ("parent_tools", "asked", "code"),
+    [
+        ({"snapshot_capture"}, None, "tool_denied"),
+        (set(), None, "tool_denied"),
+        (set(), (), "profile_unavailable"),
+        ({"snapshot_capture", "static_detectors"}, (), "profile_unavailable"),
+        ({"snapshot_capture", "static_detectors"}, [], "profile_unavailable"),
+    ],
+)
+def test_empty_or_default_tool_request_never_widens_the_parent(
+    delegation, parent_tools, asked, code
+):
+    parent = delegation.runtime_task(
+        "spare",
+        "parent-ferramentas",
+        scope=TaskScope("read_only", parent_tools, {_own(delegation)}, {}),
+    )
+    _refused(delegation, code, parent_id=parent.id, tools=asked)
+
+
+@pytest.mark.parametrize("asked", [(), None])
+def test_empty_limit_request_keeps_parent_and_profile_ceilings(tmp_path, asked):
+    from task_support import make_delegation
+
+    setup = make_delegation(tmp_path, parent_limits={"timeout_seconds": 15})
+    fields = {} if asked is None else {"limits": asked}
+    assert setup.delegate(**fields).scope.limits["timeout_seconds"] == 15

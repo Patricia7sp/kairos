@@ -204,7 +204,9 @@ def delegate_scope(
         raise DelegationDenied("profile_unavailable")
     own = snapshot_destination(project, revision)
     wanted = frozenset({own}) if destinations is None else _names(destinations)
-    if wanted - (parent.destinations & {own}):
+    # O destino próprio é obrigatório, como as ferramentas exigidas: um pedido
+    # vazio não pode virar escopo sem destino que escape à checagem do pai.
+    if own not in wanted or wanted - (parent.destinations & {own}):
         raise DelegationDenied("destination_denied")
     merged = _merge_limits(
         parent.limits, profile.limits, profile.fixed_limits, _limits(limits or {})
