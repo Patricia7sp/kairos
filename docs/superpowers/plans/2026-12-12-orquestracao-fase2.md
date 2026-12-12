@@ -58,7 +58,8 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
 | E4.1 | TaskRecord tipo `runtime` | Codex | em execução | E4-D, E2-L | `plans/2026-12-10-tarefas-runtime-e41.md` |
 | E1.5 | AuditRun persistido e supervisionado | Codex | em execução | E4-D | testes `test_audit_{service,persistence,recovery,restore,limits}` |
-| E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus | em execução | — | `tests/test_security_{runtime,dependency}_profile.py`; sem rede |
+| E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | em revisão (Fable); `feat/e13-perfis-runtime-dependencias` até `1b6ef36`; 73 testes de segurança verificados pelo orquestrador | — | `tests/test_security_{runtime,dependency}_profile.py`; sem rede |
+| E1.3-int | Ligar os perfis ao runtime (inspeção do worker vivo), à Web e ao `AuditService` | Opus | aguarda | merge de E1.3 e E1.5 | perfis anunciados como ativos só quando ligados |
 | E1.3-ext | Consulta externa de advisories | — | bloqueado | decisão da usuária sobre o serviço e o egress | — |
 | E1.6 | Eventos de segurança, retenção e investigação | Opus (`claude-agent/opus`) | corrigindo as ressalvas do Fable: 1 alta (tráfego anônimo enche o teto em ~66 min e cega o diário), 5 médias, conflito com #153 | — | evento vinculado continua `written` sob inundação anônima |
 | E1.6-ctx | Abrir `security_context` por turno e passar `tool_call_id` no `InteractionService` (sem isso, as recusas de ferramenta e de workspace ficam `unbound`) | Opus | aguarda | merge de E1.6; `interaction_service.py` sem outro escritor | evento `tool.denied` gravado num turno real |
@@ -75,7 +76,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | PR #154 em rascunho (`79af032`); duas rodadas do Fable, ressalvas tratadas; baseline inconclusivo (4 aprovados, 8 indisponíveis) | — | proveniência e candidato defeituoso verificados pelo orquestrador |
 | V0-ganchos | Ganchos de produção para os 8 cenários indisponíveis | Opus | aguarda | E4.1–E4.3, E1.5 | novo baseline com os cenários executados |
 | ENV-1 | `uv run pytest` falhava na coleta (4 módulos importam `scripts`) | Orquestrador | PR #152 em rascunho | — | coleta de 4.720 testes; os 4 módulos com 39 aprovados |
-| ENV-2 | A suíte local falha em 5 testes e 3 erros também na `main` limpa: Codex 0.177.3 no PATH ≠ 0.154.0 fixado; fixtures v8/v10 exigem `scripts/prepare-skill-v*.sh`; `KeyError: runtime_client` | Orquestrador | pronto | — | documentar o preparo do ambiente local ou isolar o binário fixado |
+| ENV-2 | Falhas de ambiente na suíte local: Codex de outra versão no PATH e fixtures v8/v10 ausentes em worktree nova | Orquestrador | PR #155 em rascunho (os testes do Codex pulam com motivo quando a versão diverge; nota no `AGENTS.md`) | — | 0.177.3: pulo explícito; 0.154.0: os 2 testes passam |
 | SEC-1 | Callback de aprovação do Telegram ignorava allowlist e canal desabilitado (alta) | Orquestrador | PR #153 em rascunho | — | 3 testes RED→GREEN; 78 testes de Telegram e inbound |
 | SEC-2 | A aprovação no Telegram fica vinculada ao chat, não ao usuário que pediu | — | bloqueado | decisão de produto | — |
 | REV | Revisão independente de E1.3, E1.6, QA-1 e UI-1 | Fable | QA-1/UI-1 aprovadas com ressalvas; E1.3/E1.6 aguardam | entregas | parecer sem achados bloqueantes |
