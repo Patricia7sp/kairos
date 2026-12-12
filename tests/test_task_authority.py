@@ -747,3 +747,29 @@ def test_delivery_after_task_deadline_is_refused(delegation, tmp_path):
         delegation.service.deliver_result(child.id, principal=PRINCIPAL)
     assert refused.value.code == "deadline_exceeded"
     assert [e["reason"] for e in _events(home, "task.delegation_blocked")] == ["deadline_exceeded"]
+
+
+# -- revisão do PR #171: entrada malformada vira invalid_request --------------
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"references": (("task", "x"),)},
+        {"references": "task:x"},
+        {"references": (None,)},
+        {"limits": ("abc",)},
+        {"limits": (("timeout_seconds", "dez"),)},
+        {"limits": (("timeout_seconds", float("nan")),)},
+        {"limits": (("timeout_seconds", 1.0, 2.0),)},
+        {"tools": "snapshot_capture"},
+        {"tools": (1, 2)},
+        {"destinations": "snapshot:x"},
+        {"destinations": (None,)},
+        {"depends_on": "abc"},
+    ],
+)
+def test_malformed_request_fields_are_refused_as_invalid_request(delegation, tmp_path, fields):
+    home = _with_events(delegation, tmp_path)
+    _refused(delegation, "invalid_request", **fields)
+    assert [e["reason"] for e in _events(home, "task.delegation_denied")] == ["invalid_request"]

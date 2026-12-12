@@ -10,6 +10,7 @@ backend autenticado, nunca do texto do modelo.
 from __future__ import annotations
 
 import json
+import math
 import re
 import secrets
 import time
@@ -24,6 +25,7 @@ from kairos_integration.task_contract import (
     AuditTaskRequest,
     ChildContext,
     ChildResult,
+    TaskReference,
     TaskStatus,
     audit_task_state,
 )
@@ -84,9 +86,42 @@ class DelegationBlocked(DelegationDenied):
         self.task = task
 
 
+def _sequence(value) -> bool:
+    return isinstance(value, (tuple, list))
+
+
+def _validate_shape(request: AuditTaskRequest) -> None:
+    """Formato dos campos estruturados antes de qualquer acesso a atributo."""
+    if not _sequence(request.depends_on) or not _sequence(request.references):
+        raise DelegationDenied("invalid_request")
+    for reference in request.references:
+        if not isinstance(reference, TaskReference) or any(
+            type(value) is not str or not _IDENT.fullmatch(value)
+            for value in (reference.kind, reference.id)
+        ):
+            raise DelegationDenied("invalid_request")
+    for names in (request.tools, request.destinations):
+        if names is not None and (
+            not _sequence(names) or any(type(name) is not str or not name for name in names)
+        ):
+            raise DelegationDenied("invalid_request")
+    if not _sequence(request.limits):
+        raise DelegationDenied("invalid_request")
+    for item in request.limits:
+        if (
+            not _sequence(item)
+            or len(item) != 2
+            or type(item[0]) is not str
+            or type(item[1]) not in (int, float)
+            or not math.isfinite(item[1])
+        ):
+            raise DelegationDenied("invalid_request")
+
+
 def _validate(request: AuditTaskRequest) -> None:
     if not isinstance(request, AuditTaskRequest):
         raise DelegationDenied("invalid_request")
+    _validate_shape(request)
     identifiers = (
         request.principal,
         request.project,
