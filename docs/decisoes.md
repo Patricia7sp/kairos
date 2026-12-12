@@ -3079,4 +3079,21 @@ ancestrais em overlay (o caso do container, `/` e `/opt` acima de `/opt/data`);
 248.
 
 Erros de `name_to_handle_at` diferentes de "sem suporte" (`EOPNOTSUPP`,
-`ENOSYS`) recusam (`inode_identity`).
+`ENOSYS`) recusam (`inode_identity`). É decisão, não acidente: um filtro seccomp
+que devolve `EPERM` para a syscall faz toda abertura de cadeia recusar. A
+alternativa seria tratar `EPERM` como "sem suporte" e reter o componente, mas o
+mesmo `EPERM` também vem de LSMs e de políticas que negam o acesso ao inode, e
+rebaixar a identidade em silêncio nesses casos esconde o problema. Quem rodar
+sob um perfil assim precisa liberar `name_to_handle_at`.
+
+A chave da retenção compartilhada é `(dev, ino, handle bruto)`, com o handle
+mesmo quando a geração não é confiável. Em FUSE que não garante números de inode
+únicos, dois inodes distintos com o mesmo `(dev, ino)` só não se confundem se o
+sistema de arquivos oferecer handles distintos; sem handle, a colisão continua
+possível e um componente pode ser dado como preso pelo descritor de outro inode.
+Esse risco é o mesmo que a identidade `(dev, ino)` já tem em todo o resto do
+código nesses sistemas de arquivos, que não são suportados para o home.
+
+Cada cadeia solta o que reteve uma única vez (`PathLink.close`, idempotente sob a
+trava do conjunto retido); uma liberação repetida não toca a retenção de outras
+cadeias.

@@ -405,3 +405,12 @@ class RetentionTests(unittest.TestCase):
         except OSError:
             return False
         return True
+
+    def test_retention_key_includes_an_available_handle(self):
+        a = os.open(self.root, os.O_PATH)
+        b = os.open(self.deep, os.O_PATH)
+        handles = {
+            a: (b"\x08" + b"\x00" * 7 + b"a" * 8, 1),
+            b: (b"\x08" + b"\x00" * 7 + b"b" * 8, 1),
+        }
+        self.assertEqual(self.kept({a: (1, 7), b: (1, 7)}, handles), [True, True])
