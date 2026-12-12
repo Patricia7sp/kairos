@@ -92,8 +92,12 @@ class EventSpec:
     throttled: bool = False
     #: Orçamento no diário: ``auto`` deriva da correlação; ``summary`` debita
     #: da fatia de resumos do orçamento anônimo; ``retention`` (avisos e
-    #: descartes) é o único que pode usar a folga acima do teto.
-    budget: Literal["auto", "summary", "retention"] = "auto"
+    #: descartes) é o único que pode usar a folga acima do teto; ``web_auth``
+    #: tem orçamento próprio, isolado das demais negações anônimas.
+    budget: Literal["auto", "summary", "retention", "web_auth"] = "auto"
+    #: Cota por minuto contada por motivo, sem distinguir o alvo: o espaço de
+    #: alvos (rotas) é grande demais para servir de chave de cota.
+    rate_by_reason: bool = False
 
     @property
     def pool(self) -> str:
@@ -102,6 +106,8 @@ class EventSpec:
             return "operational"
         if self.budget == "summary":
             return "summary"
+        if self.budget == "web_auth":
+            return "web_auth"
         if self.correlation == "global" and self.denial:
             return "anonymous"
         return "bound"
@@ -278,16 +284,31 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             _BOTH,
             denial=True,
         ),
-        # Emissor pendente: autenticação HTTP geral (kairos_web/server.py).
+        # Emissor: kairos_web/auth_events.py (middleware, login, WebSockets,
+        # Assistente e criação de sessão de projeto). Alvo é o template da rota.
         "auth.denied": EventSpec(
             "web",
             "authentication",
             "global",
             "deny",
             _DENIED,
-            frozenset({"session_token_invalid", "origin_mismatch", "csrf_mismatch"}),
+            frozenset(
+                {
+                    "session_token_missing",
+                    "session_token_invalid",
+                    "login_token_invalid",
+                    "browser_session_required",
+                    "websocket_credential_missing",
+                    "websocket_credential_invalid",
+                    "origin_mismatch",
+                    "csrf_mismatch",
+                    "share_token_unknown",
+                }
+            ),
             frozenset({"config"}),
             denial=True,
+            budget="web_auth",
+            rate_by_reason=True,
         ),
         # Emissor pendente: coleta de auditoria (kairos_security/service.py).
         "audit.collection_failed": EventSpec(
@@ -885,6 +906,17 @@ def _applied_policy(home: Path, policy: Any, clock: Callable[[], datetime] | Non
         return fallback
 
 
+def _rate_scope(spec: EventSpec, target_ref: object, bound, denial_scope) -> str:
+    """Chave da cota por minuto (além do tipo e do motivo)."""
+    if spec.rate_by_reason:
+        return "*"
+    if denial_scope:
+        return denial_scope
+    if spec.correlation == "global":
+        return str(target_ref)
+    return f"{target_ref}|{bound.session_id}"
+
+
 def emit_security_event(
     code: str,
     *,
@@ -930,11 +962,9 @@ def emit_security_event(
             target_home = bound.home if bound is not None else default_home()
         now = (clock or (lambda: datetime.now(UTC)))()
         denial_scope = bound.denial_scope if spec.denial and spec.correlation == "task" else None
-        if spec.pool == "anonymous" or spec.throttled or denial_scope is not None:
+        if spec.pool in ("anonymous", "web_auth") or spec.throttled or denial_scope is not None:
             flush_suppressed(target_home, clock=lambda: now, policy=policy, force=False)
-            scope = denial_scope or (
-                target_ref if spec.correlation == "global" else f"{target_ref}|{bound.session_id}"
-            )
+            scope = _rate_scope(spec, target_ref, bound, denial_scope)
             if not _admit_global(target_home, code, reason, scope, now):
                 _suppress(target_home, code, "rate_limited")
                 return _settle(EmitOutcome("suppressed", detail="rate_limited"))

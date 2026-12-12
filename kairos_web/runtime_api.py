@@ -336,11 +336,14 @@ async def runtime_session_create(
 
 async def _create_project_session(payload: RuntimeProjectCreateRequest, request: Request):
     from kairos_web.assistant_api import browser_operator, trusted_project_origin
+    from kairos_web.auth_events import record_auth_denied
 
     operator = browser_operator(request)
     if operator is None:
+        await record_auth_denied(request, "browser_session_required")
         return JSONResponse({"error": "invalid_session_token"}, status_code=401)
     if not trusted_project_origin(request):
+        await record_auth_denied(request, "origin_mismatch")
         return JSONResponse({"error": "invalid_origin"}, status_code=403)
     return _session_response(
         await _call(

@@ -317,6 +317,13 @@ async def require_session_token(request, call_next):
     if path.startswith(("/api/sessions/protected_", "/api/runtime/sessions/protected_")):
         return JSONResponse({"error": "session_not_found"}, status_code=404)
     if path.startswith("/api/") and path not in _OPEN_PATHS and not _autenticado(request):
+        # Preflight CORS não carrega credencial por definição: a resposta não
+        # muda, mas não é tentativa de acesso e não vira evento.
+        if request.method != "OPTIONS":
+            from kairos_web.auth_events import record_auth_denied
+
+            reason = "session_token_invalid" if _credencial(request) else "session_token_missing"
+            await record_auth_denied(request, reason)
         return JSONResponse({"error": "invalid_session_token"}, status_code=401)
     for prefix in ("/api/sessions/", "/api/runtime/sessions/", "/api/chat/sessions/"):
         if path.startswith(prefix):
@@ -1345,7 +1352,14 @@ async def shared_session_view(share_token: str, request: Request) -> Response:
     conn = _get_db(request.app)
     try:
         linha = shares_repo.find_active_share(conn, share_token)
-        if linha is None or linha["session_id"].startswith("protected_"):
+        if linha is None:
+            from kairos_web.auth_events import record_auth_denied
+
+            # Token inexistente, revogado ou expirado: possível adivinhação. O
+            # token nunca entra no evento; a cota por motivo limita a enxurrada.
+            await record_auth_denied(request, "share_token_unknown")
+            return _pagina_share_nao_encontrada()
+        if linha["session_id"].startswith("protected_"):
             return _pagina_share_nao_encontrada()
         if conn.execute(
             "SELECT 1 FROM runtime_session_projects WHERE session_id=?", (linha["session_id"],)
@@ -1416,6 +1430,14 @@ async def chat_tool_approval_status(session_id: str, approval_id: str, request: 
     return await protected_approval_http(request, session_id, approval_id, status_request=True)
 
 
+async def _record_websocket_denial(websocket: WebSocket) -> None:
+    from kairos_web.auth_events import record_auth_denied
+
+    supplied = websocket.query_params.get("token") or websocket.headers.get(TOKEN_HEADER)
+    reason = "websocket_credential_invalid" if supplied else "websocket_credential_missing"
+    await record_auth_denied(websocket, reason)
+
+
 @app.websocket("/ws/chat")
 async def websocket_chat_endpoint(websocket: WebSocket):
     from kairos_web.protected_chat import SUBPROTOCOL, protected_websocket
@@ -1426,6 +1448,7 @@ async def websocket_chat_endpoint(websocket: WebSocket):
     ticket_ok = _consume_ws_ticket(websocket.query_params.get("token"))
     header_ok = _token_ok(websocket.headers.get(TOKEN_HEADER))
     if not ticket_ok and not header_ok:
+        await _record_websocket_denial(websocket)
         # 4401 é o código que o SPA reconhece para recarregar e repegar o token.
         await websocket.close(code=4401)
         return
@@ -1437,6 +1460,7 @@ async def websocket_runtime_endpoint(websocket: WebSocket):
     ticket_ok = _consume_ws_ticket(websocket.query_params.get("token"))
     header_ok = _token_ok(websocket.headers.get(TOKEN_HEADER))
     if not ticket_ok and not header_ok:
+        await _record_websocket_denial(websocket)
         await websocket.close(code=4401)
         return
     client = getattr(websocket.app.state, "runtime_client", None)
@@ -1598,7 +1622,9 @@ async def login(req: LoginRequest, request: Request, response: Response):
     if not _token_ok(req.token.strip()):
         # Uma pausa curta encarece a tentativa em série sem punir quem erra
         # de verdade uma vez.
-        await asyncio.sleep(0.4)
+        from kairos_web.auth_events import record_auth_denied
+
+        await asyncio.gather(asyncio.sleep(0.4), record_auth_denied(request, "login_token_invalid"))
         return JSONResponse({"error": "invalid_token"}, status_code=401)
     response.set_cookie(
         SESSION_COOKIE,
