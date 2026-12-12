@@ -10,6 +10,8 @@ import { icons } from "./icons.js";
 import { aplicarTema, temaAtual } from "./ui.js";
 import { dashboardView } from "./views/dashboard.js";
 import { assistantView } from "./views/assistant.js";
+import { vozView } from "./views/voz.js";
+import { clearChatState } from "./views/chat-state.js";
 import { chatView } from "./views/chat.js";
 import { skillsView } from "./views/skills.js";
 import { sessoesView } from "./views/sessoes.js";
@@ -28,20 +30,21 @@ import { api } from "./api.js";
 import { isProtectedChat } from "./chat-client.js";
 
 const ROTAS = [
-  { id: "agendamentos", titulo: "Agendamentos", icone: "sessions", grupo: "Agente", view: cronView },
-  { id: "visao-geral", titulo: "Visão geral", icone: "dashboard", grupo: "Agente", view: dashboardView },
-  { id: "assistente", titulo: "Assistente", icone: "dashboard", grupo: "Agente", view: assistantView },
-  { id: "chat",        titulo: "Chat",        icone: "sessions",  grupo: "Agente", view: chatView },
-  { id: "skills",      titulo: "Skills",      icone: "skills",    grupo: "Agente", view: skillsView },
-  { id: "sessoes",     titulo: "Sessões",     icone: "sessions",  grupo: "Agente", view: sessoesView },
-  { id: "experiencias", titulo: "Experiências", icone: "skills",  grupo: "Agente", view: experienciasView },
-  { id: "runtime",     titulo: "Agent Runtime", icone: "tools",     grupo: "Agente", view: runtimeView },
-  { id: "modelos",     titulo: "Modelos",     icone: "models",    grupo: "Configuração", view: modelosView },
-  { id: "provedores",  titulo: "Provedores",  icone: "providers", grupo: "Configuração", view: provedoresView },
-  { id: "ferramentas", titulo: "Ferramentas", icone: "tools",     grupo: "Configuração", view: ferramentasView },
-  { id: "integracoes", titulo: "Integrações", icone: "tools",  grupo: "Configuração", view: integracoesView },
-  { id: "registros",   titulo: "Registros",   icone: "providers", grupo: "Configuração", view: logsView },
-  { id: "ajustes",     titulo: "Ajustes",     icone: "config",    grupo: "Configuração", view: ajustesView },
+  { id: "visao-geral", titulo: "Início", icone: "dashboard", grupo: "Meu espaço", view: dashboardView },
+  { id: "chat", titulo: "Chat", icone: "chat", grupo: "Meu espaço", view: chatView },
+  { id: "voz", titulo: "Assistente Central", icone: "mic", grupo: "Meu espaço", view: vozView },
+  { id: "sessoes", titulo: "Conversas", icone: "sessions", grupo: "Meu espaço", view: sessoesView },
+  { id: "assistente", titulo: "Projetos e tarefas", icone: "projects", grupo: "Trabalho", view: assistantView },
+  { id: "agendamentos", titulo: "Automações", icone: "clock", grupo: "Trabalho", view: cronView },
+  { id: "runtime", titulo: "Agent Runtime", icone: "terminal", grupo: "Trabalho", view: runtimeView },
+  { id: "experiencias", titulo: "Experiências", icone: "explore", grupo: "Trabalho", view: experienciasView },
+  { id: "modelos", titulo: "Modelos", icone: "models", grupo: "Recursos", view: modelosView },
+  { id: "provedores", titulo: "Provedores", icone: "providers", grupo: "Recursos", view: provedoresView },
+  { id: "skills", titulo: "Skills", icone: "skills", grupo: "Recursos", view: skillsView },
+  { id: "ferramentas", titulo: "Ferramentas", icone: "tools", grupo: "Recursos", view: ferramentasView },
+  { id: "integracoes", titulo: "Integrações", icone: "plug", grupo: "Recursos", view: integracoesView },
+  { id: "registros", titulo: "Registros", icone: "activity", grupo: "Sistema", view: logsView },
+  { id: "ajustes", titulo: "Ajustes", icone: "config", grupo: "Sistema", view: ajustesView },
 ];
 
 const PADRAO = "visao-geral";
@@ -89,7 +92,7 @@ function montarShell() {
     <div class="k-app">
       <aside class="k-sidebar" id="menu-principal" data-sidebar>
         <div class="k-sidebar__brand">
-          <img src="/ui/kairos-symbol.svg" alt="">
+          <img src="/ui/kairos-symbol-claro.svg" alt="">
           <strong>Kairos</strong>
         </div>
         <nav class="k-nav" aria-label="Principal">${montarNav()}</nav>
@@ -107,6 +110,7 @@ function montarShell() {
           <button class="k-btn k-btn--ghost k-menu-toggle" data-menu aria-label="Abrir menu"
                   aria-expanded="false" aria-controls="menu-principal">${icons.menu}</button>
           <strong data-titulo></strong>
+          ${protectedSession ? "" : `<a class="k-btn k-btn--ghost" href="#/voz" aria-label="Abrir Assistente Central" title="Assistente Central">${icons.mic}</a>`}
           <span class="k-badge" data-saude>verificando…</span>
         </header>
         <main class="k-main" id="conteudo" tabindex="-1"></main>
@@ -241,6 +245,7 @@ function montarApp() {
 }
 
 function montarLogin() {
+  clearChatState();
   aplicarTema(temaAtual());
   document.title = "Entrar · Kairos";
   loginView({ aoEntrar: iniciar });
@@ -259,6 +264,7 @@ export async function iniciar() {
     protectedSession = "";
     protectedModels = false;
   }
+  if (protectedSession) clearChatState();
   if (autenticado) montarApp();
   else montarLogin();
 }

@@ -129,7 +129,7 @@ class OpenRouterAdapter:
         return tuple(model for record in records if (model := _catalog_model(record)) is not None)
 
     async def test_connection(self) -> ConnectionStatus:
-        if not self._api_key:
+        if not self._api_key.strip():
             return ConnectionStatus(
                 False,
                 self.descriptor.id,
@@ -149,12 +149,13 @@ class OpenRouterAdapter:
         )
 
     async def stream(self, request: AdapterRequest) -> AsyncIterator[ProviderEvent]:
+        headers = self._headers(streaming=True)
         payload = _payload_for(request)
         try:
             async with self._http.stream(
                 "POST",
                 f"{_OPENROUTER_API_BASE}/chat/completions",
-                headers=self._headers(streaming=True),
+                headers=headers,
                 json=wire_json(payload),
                 follow_redirects=False,
             ) as response:
@@ -173,7 +174,7 @@ class OpenRouterAdapter:
             response = await self._http.request(
                 method,
                 f"{_OPENROUTER_API_BASE}{path}",
-                headers=self._headers(streaming=False),
+                headers=self._headers(streaming=False, public=path.startswith("/models?")),
                 follow_redirects=False,
             )
         except httpx.TimeoutException as exc:
@@ -183,12 +184,15 @@ class OpenRouterAdapter:
         self._raise_for_status(response)
         return response
 
-    def _headers(self, *, streaming: bool) -> dict[str, str]:
+    def _headers(self, *, streaming: bool, public: bool = False) -> dict[str, str]:
         headers = {
-            "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
             "Accept": "text/event-stream" if streaming else "application/json",
         }
+        if not public:
+            if not self._api_key.strip():
+                raise ProviderError(ProviderErrorKind.AUTH, retryable=False)
+            headers["Authorization"] = f"Bearer {self._api_key}"
         if self._referer is not None:
             headers["HTTP-Referer"] = self._referer
         if self._title is not None:

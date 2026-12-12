@@ -11,6 +11,14 @@ const svg = (corpo) =>
         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${corpo}</svg>`;
 
 export const icons = {
+  mic: svg('<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-4 0h8"/>'),
+  chat: svg('<path d="M7 18 3 21V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H7ZM8 8h8m-8 5h5"/>'),
+  clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/>'),
+  activity: svg('<path d="M2 12h4l3-8 5 16 3-8h5"/>'),
+  projects: svg('<path d="M3 19V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18"/>'),
+  plug: svg('<path d="m8 8 8 8m-7-7-3 3a4 4 0 0 0 6 6l3-3m-2-5 2-2m-5-1 2-2m3 8 2-2m-3-5 3-3m1 7 3-3M6 18l-3 3"/>'),
+  terminal: svg('<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/>'),
+  explore: svg('<circle cx="12" cy="12" r="9.5"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5Z"/>'),
   // painel: quatro áreas, a maior em destaque
   dashboard: svg('<rect x="3" y="3" width="7.5" height="9" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="5" rx="1.5"/><rect x="13.5" y="11" width="7.5" height="10" rx="1.5"/><rect x="3" y="15" width="7.5" height="6" rx="1.5"/>'),
   // skills: um bloco de capacidade com faísca — o que a máquina passa a saber
