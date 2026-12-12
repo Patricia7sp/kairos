@@ -17,6 +17,7 @@ _PUBLIC_ERRORS: dict[str, tuple[str, bool]] = {
     "unavailable": ("runtime indisponível", True),
     "incompatible": ("runtime incompatível", False),
     "thread_missing": ("thread de runtime ausente", False),
+    "project_not_found": ("projeto indisponível", False),
     "invalid_directory": ("diretório de runtime inválido", False),
     "invalid_policy": ("política de runtime inválida", False),
     "session_busy": ("runtime possui trabalho pendente", True),
@@ -77,6 +78,7 @@ _TOP_LEVEL_FIELDS: dict[str, frozenset[str]] = {
         {"approval_id", "requested_decision", "effective_decision", "code"}
     ),
     "approval_error": frozenset({"unsupported", "invalid"}),
+    "task_blocked": frozenset({"code"}),
 }
 
 # Nested values use a separate explicit vocabulary. It covers the pinned v2

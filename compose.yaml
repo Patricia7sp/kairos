@@ -44,6 +44,7 @@ services:
       # Ativar junto com COMPOSE_PROFILES=agent-runtime; evita dois hosts
       # disputando o mesmo banco/socket. O padrão mantém o runtime interno.
       KAIROS_RUNTIME_EXTERNAL: "${KAIROS_RUNTIME_EXTERNAL:-0}"
+      KAIROS_ASSISTANT_ORIGIN: "${KAIROS_ASSISTANT_ORIGIN:-}"
       # KAIROS_WEB_TOKEN foi DELIBERADAMENTE removida daqui.
       #
       # Um token em variável de ambiente aparece em `docker inspect`, no dump
@@ -120,6 +121,7 @@ services:
     environment:
       KAIROS_HOME: /opt/data
       HOME: /opt/data
+      KAIROS_PROJECT_AUTHORITY_HOME: "${KAIROS_PROJECT_AUTHORITY_HOME:-}"
     volumes:
       - kairos-data:/opt/data
       # O broker é confiável e administra workers. A aplicação e os workers

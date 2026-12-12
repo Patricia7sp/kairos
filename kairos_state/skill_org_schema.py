@@ -15,6 +15,7 @@ from kairos_state.skill_removals_schema import (
     SKILL_REMOVALS_SCHEMA_SQL,
     SKILL_REMOVALS_TRIGGERS_SQL,
 )
+from kairos_state.skill_writer import skill_ledger_version
 
 ORG_TABLES = frozenset(
     {
@@ -204,7 +205,7 @@ def read_org_receipt(connection, operation_id):
 
 def validate_org_schema(connection: sqlite3.Connection, *, _publication=False) -> None:
     version = connection.execute("SELECT version FROM schema_version").fetchone()[0]
-    if version == 11 and not _publication:
+    if skill_ledger_version(version) == 11 and not _publication:
         from kairos_state.skill_publications_schema import validate_publication_schema
 
         validate_publication_schema(connection)

@@ -33,6 +33,9 @@ __all__ = ["serve_runtime"]
 _METHODS = frozenset(
     {
         "session.create",
+        "session.create_project",
+        "assistant.projects",
+        "assistant.revisions",
         "session.get",
         "session.changes",
         "session.end",
@@ -49,6 +52,7 @@ _METHODS = frozenset(
 )
 
 _SAFE_DETAILED_ERRORS = frozenset({("invalid_event", "mensagem de runtime excede o limite", False)})
+_ASSISTANT_READER_LIMIT = 4
 
 # An uncertain cleanup must keep both the original flock and the supervisor
 # object reachable. Process supervision can then fail closed instead of
@@ -70,6 +74,17 @@ class _Config:
     project_versions: tuple[dict, ...] = ()
 
 
+def _socket_session(details: dict) -> dict:
+    """Sessão vinculada sai do socket sem o caminho local da exportação.
+
+    A leitura pelo socket confia no UID; o caminho fica no broker e o projeto
+    é identificado por `project_id` e `project_revision`.
+    """
+    if details.get("project_id") is None:
+        return details
+    return {**details, "requested_cwd": None, "canonical_cwd": None}
+
+
 class _Host:
     def __init__(
         self,
@@ -79,15 +94,18 @@ class _Host:
         supervisor=None,
         auth=None,
         startup_error=None,
+        project_authority=None,
     ) -> None:
         self.config = config
         self.service = service
         self.supervisor = supervisor
         self.auth = auth
         self.startup_error = startup_error
+        self.project_authority = project_authority
         self.accepting = True
         self.running = True
         self.mutations = asyncio.Lock()
+        self._assistant_slots = asyncio.Semaphore(_ASSISTANT_READER_LIMIT)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -139,36 +157,14 @@ class _Host:
 
     async def _dispatch(self, method: str, params: dict[str, Any]) -> Any:
         if method == "runtime.status":
-            if self.config is not None and not self.config.enabled:
-                return {
-                    "enabled": False,
-                    "state": "disabled",
-                    "authorized_projects": [],
-                    "project_versions": [],
-                    "sandbox_profiles": [],
-                }
-            choices = {
-                "project_versions": list(self.config.project_versions) if self.config else [],
-                "authorized_projects": list(self.config.allowed_directories)
-                if self.config is not None
-                else [],
-                "sandbox_profiles": [
-                    "read_only",
-                    "workspace_write",
-                    *(
-                        ["broad_access"]
-                        if self.config is not None and self.config.broad_enabled
-                        else []
-                    ),
-                ]
-                if self.config is not None
-                else [],
-            }
-            if not self._runtime_ready():
-                return {"enabled": True, "state": "unavailable", **choices}
-            return {"enabled": True, "state": "ready", **choices}
+            return self._runtime_status()
         if method.startswith("account."):
             return await self._dispatch_account(method, params)
+        if method.startswith("assistant."):
+            if self._assistant_slots.locked():
+                raise RuntimeErrorInfo("unavailable", "autoridade de projeto indisponível", True)
+            async with self._assistant_slots:
+                return await asyncio.to_thread(self._dispatch_assistant, method, params)
         # Fail immediately while recovery owns the mutation fence, then verify
         # readiness again after acquiring it to close the child-exit race.
         self._available_service()
@@ -183,7 +179,13 @@ class _Host:
                     )
                 )
             if method == "session.get":
-                return await service.get(**_exact(params, {"session_id"}))
+                return _socket_session(await service.get(**_exact(params, {"session_id"})))
+            if method == "session.create_project":
+                return _socket_session(
+                    await service.create_project(
+                        **_exact(params, {"project_id", "revision"}, {"session_id"})
+                    )
+                )
             if method == "session.changes":
                 return await service.changes(**_exact(params, {"session_id"}))
             if method == "session.end":
@@ -200,6 +202,57 @@ class _Host:
                 await service.decide(**_exact(params, {"session_id", "approval_id", "decision"}))
                 return None
         raise RuntimeErrorInfo("invalid_event", "requisição de runtime inválida", False)
+
+    def _runtime_status(self) -> dict:
+        if self.config is not None and not self.config.enabled:
+            return {
+                "enabled": False,
+                "state": "disabled",
+                "authorized_projects": [],
+                "project_versions": [],
+                "sandbox_profiles": [],
+            }
+        choices = {
+            "project_versions": list(self.config.project_versions) if self.config else [],
+            "authorized_projects": list(self.config.allowed_directories)
+            if self.config is not None
+            else [],
+            "sandbox_profiles": [
+                "read_only",
+                "workspace_write",
+                *(
+                    ["broad_access"]
+                    if self.config is not None and self.config.broad_enabled
+                    else []
+                ),
+            ]
+            if self.config is not None
+            else [],
+        }
+        if not self._runtime_ready():
+            return {"enabled": True, "state": "unavailable", **choices}
+        return {"enabled": True, "state": "ready", **choices}
+
+    def _dispatch_assistant(self, method: str, params: dict[str, Any]):
+        from kairos_tools.authorization import WEB_PROJECT_OPERATOR
+
+        authority = self.project_authority
+        if authority is None:
+            raise RuntimeErrorInfo("unavailable", "autoridade de projeto indisponível", False)
+        if method == "assistant.projects":
+            values = _exact(params, set(), {"project_id"})
+            project = values.get("project_id")
+            if project is None or isinstance(project, str):
+                return authority.assistant_projects(WEB_PROJECT_OPERATOR, project)
+        else:
+            project = _exact(params, {"project_id"})["project_id"]
+            if isinstance(project, str):
+                if authority.assistant_projects(WEB_PROJECT_OPERATOR, project):
+                    revisions = authority.runtime_projects(WEB_PROJECT_OPERATOR, project)
+                    if authority.assistant_projects(WEB_PROJECT_OPERATOR, project):
+                        return revisions
+                raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
+        raise RuntimeErrorInfo("invalid_event", "projeto de runtime inválido", False)
 
     async def _dispatch_account(self, method: str, params: dict[str, Any]) -> Any:
         self._available_service()
@@ -305,12 +358,16 @@ async def serve_runtime(home: Path) -> None:  # noqa: PLR0912, PLR0915
     server = None
     monitor = None
     config = None
+    project_authority = None
     startup_error = None
     startup_phase = "configuration"
     docker_resources = []
     try:
         try:
             config = _load_config(canonical_home)
+            from kairos_tools.authorization import configured_project_authority
+
+            project_authority = configured_project_authority()
             if config.enabled:
                 config = await _discover_config(config)
             startup_phase = "runtime"
@@ -377,6 +434,7 @@ async def serve_runtime(home: Path) -> None:  # noqa: PLR0912, PLR0915
                     inactivity_confirmed=lambda generation: _attests_inactive(
                         lock_fd, runtime, generation
                     ),
+                    project_authority=project_authority if config.backend == "docker" else None,
                 )
                 await service.recover()
         except Exception as exc:  # noqa: BLE001 - status evita restart loop
@@ -400,6 +458,7 @@ async def serve_runtime(home: Path) -> None:  # noqa: PLR0912, PLR0915
             supervisor=supervisor,
             auth=auth,
             startup_error=startup_error,
+            project_authority=project_authority,
         )
         if service is not None and supervisor is not None:
             monitor_function = _monitor_docker if config.backend == "docker" else _monitor_runtime

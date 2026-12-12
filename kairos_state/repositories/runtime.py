@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kairos_runtime.contracts import RuntimeCapabilities, RuntimeEvent, RuntimeSession
 from kairos_runtime.errors import RuntimeErrorInfo
@@ -24,6 +24,10 @@ from kairos_runtime.policy import (
 )
 from kairos_runtime.redaction import sanitize_payload
 from kairos_state.writes import is_busy_error
+
+if TYPE_CHECKING:
+    from kairos_integration.task_contract import RuntimeTask, RuntimeTaskGrant, RuntimeTaskRequest
+    from kairos_tools.authorization import RuntimeProject
 
 __all__ = ["RuntimeRepository"]
 
@@ -182,6 +186,7 @@ class RuntimeRepository:
         allowed_directories: tuple[str, ...],
         broad_enabled: bool = False,
         consent: bool = False,
+        project: RuntimeProject | None = None,
     ) -> str:
         if not isinstance(session, RuntimeSession) or session.runtime_kind != "codex":
             raise _error("incompatible", "runtime incompatível")
@@ -189,6 +194,12 @@ class RuntimeRepository:
             raise _error("invalid_event", "origem da sessão inválida")
         sandbox = validate_sandbox(session.sandbox, broad_enabled, consent)
         identity = capture_directory_identity(session.cwd, allowed_directories)
+        if project is not None and (identity.canonical_path, identity.device, identity.inode) != (
+            project.cwd,
+            project.device,
+            project.inode,
+        ):
+            raise _error("unavailable", "identidade da exportação do projeto divergente")
         now = time.time()
         broad_consent_at = now if sandbox == "broad_access" and consent else None
         state = "ready"
@@ -227,12 +238,34 @@ class RuntimeRepository:
                     now,
                 ),
             )
+            if project is not None:
+                self._conn.execute(
+                    "INSERT INTO runtime_session_projects VALUES (?,?,?,?,?)",
+                    (
+                        session.session_id,
+                        project.principal,
+                        project.project,
+                        project.revision,
+                        project.export_identity,
+                    ),
+                )
         except BaseException:
             self._conn.rollback()
             raise
         else:
             self._conn.commit()
         return session.session_id
+
+    def session_project(self, session_id: str) -> RuntimeProject | None:
+        from kairos_tools.authorization import RuntimeProject
+
+        row = self._conn.execute(
+            "SELECT p.principal_id,p.project_id,p.revision,s.canonical_cwd,"
+            "s.directory_device,s.directory_inode,p.export_identity FROM runtime_session_projects p "
+            "JOIN runtime_sessions s USING(session_id) WHERE p.session_id=?",
+            (session_id,),
+        ).fetchone()
+        return RuntimeProject(*row) if row is not None else None
 
     def bind_thread(
         self, session_id: str, thread_id: str, capabilities: RuntimeCapabilities
@@ -283,45 +316,54 @@ class RuntimeRepository:
         )
 
     def admit(self, session_id: str, key: str, content: str) -> str:
+        with self._transaction():
+            return self._admit_turn(session_id, key, content)
+
+    def existing_turn(self, session_id: str, key: str, content: str) -> str | None:
+        """Turno já aceito para a chave; conteúdo diferente é conflito."""
         if not isinstance(key, str) or not key or not isinstance(content, str):
             raise _error("invalid_event", "admissão inválida")
         digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-        self._begin()
-        try:
-            existing = self._conn.execute(
-                "SELECT id,content_hash FROM runtime_turns "
-                "WHERE session_id=? AND idempotency_key=?",
-                (session_id, key),
-            ).fetchone()
-            if existing is not None:
-                if existing["content_hash"] != digest:
-                    raise _error("idempotency_conflict", "conflito de idempotência")
-                self._conn.commit()
-                return str(existing["id"])
+        existing = self._conn.execute(
+            "SELECT id,content_hash FROM runtime_turns WHERE session_id=? AND idempotency_key=?",
+            (session_id, key),
+        ).fetchone()
+        if existing is None:
+            return None
+        if existing["content_hash"] != digest:
+            raise _error("idempotency_conflict", "conflito de idempotência")
+        return str(existing["id"])
 
-            session = self._conn.execute(
-                "SELECT s.ended_at,r.state,r.external_thread_id,r.protocol_version "
-                "FROM sessions s JOIN runtime_sessions r ON r.session_id=s.id WHERE s.id=?",
-                (session_id,),
-            ).fetchone()
-            if (
-                session is None
-                or session["ended_at"] is not None
-                or session["external_thread_id"] is None
-                or session["protocol_version"] is None
-            ):
+    def _admit_turn(self, session_id: str, key: str, content: str) -> str:
+        existing = self.existing_turn(session_id, key, content)
+        if existing is not None:
+            return existing
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+        session = self._conn.execute(
+            "SELECT s.ended_at,r.state,r.external_thread_id,r.protocol_version "
+            "FROM sessions s JOIN runtime_sessions r ON r.session_id=s.id WHERE s.id=?",
+            (session_id,),
+        ).fetchone()
+        if (
+            session is None
+            or session["ended_at"] is not None
+            or session["external_thread_id"] is None
+            or session["protocol_version"] is None
+        ):
+            raise _error("unavailable", "sessão de runtime indisponível")
+        if session["state"] != "ready":
+            if session["state"] in {"unavailable", "ended"}:
                 raise _error("unavailable", "sessão de runtime indisponível")
-            if session["state"] != "ready":
-                if session["state"] in {"unavailable", "ended"}:
-                    raise _error("unavailable", "sessão de runtime indisponível")
-                raise _error("session_busy", "sessão de runtime não está pronta", True)
-            now = time.time()
-            message = self._conn.execute(
-                "INSERT INTO messages(session_id,role,content,api_content,timestamp) "
-                "VALUES (?,'user',?,?,?)",
-                (session_id, content, content, now),
-            )
-            turn_id = uuid.uuid4().hex
+            raise _error("session_busy", "sessão de runtime não está pronta", True)
+        now = time.time()
+        message = self._conn.execute(
+            "INSERT INTO messages(session_id,role,content,api_content,timestamp) "
+            "VALUES (?,'user',?,?,?)",
+            (session_id, content, content, now),
+        )
+        turn_id = uuid.uuid4().hex
+        try:
             self._conn.execute(
                 "INSERT INTO runtime_turns("
                 "id,session_id,idempotency_key,content_hash,state,send_state,user_message_id,"
@@ -329,16 +371,124 @@ class RuntimeRepository:
                 (turn_id, session_id, key, digest, message.lastrowid, now, now),
             )
         except sqlite3.IntegrityError as exc:
-            self._conn.rollback()
             if "runtime_turns.session_id" in str(exc):
                 raise _error("session_busy", "sessão já possui turno ativo", True) from exc
             raise
-        except BaseException:
-            self._conn.rollback()
-            raise
-        else:
-            self._conn.commit()
         return turn_id
+
+    def record_runtime_task(
+        self, request: RuntimeTaskRequest, grant: RuntimeTaskGrant
+    ) -> RuntimeTask:
+        """Persiste o turno e o vínculo de uma tarefa já autorizada pelo chamador."""
+        from kairos_integration.task_contract import RuntimeTask
+
+        if not request.idempotency_key or not request.content.strip():
+            raise _error("invalid_event", "pedido de tarefa inválido")
+        digest = request.digest()
+        try:
+            with self._transaction():
+                previous = self._conn.execute(
+                    "SELECT id,turn_id,parent_id,request_digest FROM runtime_tasks "
+                    "WHERE principal_id=? AND project_id=? AND idempotency_key=?",
+                    (request.principal, request.project, request.idempotency_key),
+                ).fetchone()
+                if previous is not None:
+                    if previous["request_digest"] != digest:
+                        raise _error("idempotency_conflict", "conflito de idempotência")
+                    return RuntimeTask(
+                        previous["id"],
+                        previous["turn_id"],
+                        previous["parent_id"],
+                        tuple(sorted(request.depends_on)),
+                    )
+                bound = self.session_project(request.session_id)
+                if (
+                    bound is None
+                    or (bound.principal, bound.project, bound.revision)
+                    != (
+                        request.principal,
+                        request.project,
+                        request.revision,
+                    )
+                    or self.get_session(request.session_id).sandbox != "read_only"
+                ):
+                    raise _error("invalid_policy", "sessão da tarefa fora do escopo")
+                if (
+                    not grant.ref
+                    or not grant.generation
+                    or not math.isfinite(grant.deadline)
+                    or grant.deadline <= time.time()
+                ):
+                    raise _error("invalid_policy", "concessão de tarefa indisponível")
+
+                deadline = self._task_deadline(request, grant)
+                task_id = uuid.uuid4().hex
+                turn_id = self._admit_turn(request.session_id, f"task:{task_id}", request.content)
+                self._conn.execute(
+                    "INSERT INTO runtime_tasks(id,turn_id,session_id,principal_id,project_id,revision,"
+                    "parent_id,idempotency_key,request_digest,grant_ref,authority_generation,"
+                    "deadline,can_delegate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        task_id,
+                        turn_id,
+                        request.session_id,
+                        request.principal,
+                        request.project,
+                        request.revision,
+                        request.parent_id,
+                        request.idempotency_key,
+                        digest,
+                        grant.ref,
+                        grant.generation,
+                        deadline,
+                        int(grant.can_delegate and request.parent_id is None),
+                    ),
+                )
+                self._conn.executemany(
+                    "INSERT INTO runtime_task_dependencies(task_id,depends_on,parent_id) VALUES (?,?,?)",
+                    ((task_id, dependency, request.parent_id) for dependency in request.depends_on),
+                )
+                return RuntimeTask(
+                    task_id, turn_id, request.parent_id, tuple(sorted(request.depends_on))
+                )
+        except sqlite3.IntegrityError as exc:
+            raise _error("invalid_event", "vínculo de tarefa recusado") from exc
+
+    def _task_deadline(self, request: RuntimeTaskRequest, grant: RuntimeTaskGrant) -> float:
+        if request.parent_id is None:
+            if request.depends_on:
+                raise _error("invalid_event", "dependência exige tarefas irmãs")
+            return grant.deadline
+        parent = self._conn.execute(
+            "SELECT p.*,t.state FROM runtime_tasks p JOIN runtime_turns t ON t.id=p.turn_id "
+            "WHERE p.id=? AND p.principal_id=? AND p.project_id=? AND p.revision=?",
+            (request.parent_id, request.principal, request.project, request.revision),
+        ).fetchone()
+        if (
+            parent is None
+            or parent["parent_id"] is not None
+            or not parent["can_delegate"]
+            or parent["session_id"] == request.session_id
+            or parent["grant_ref"] != grant.ref
+            or parent["authority_generation"] != grant.generation
+            or parent["deadline"] <= time.time()
+            or parent["state"] not in {"queued", "starting", "running", "waiting_approval"}
+        ):
+            raise _error("invalid_policy", "tarefa pai indisponível para delegação")
+        for dependency in request.depends_on:
+            sibling = self._conn.execute(
+                "SELECT 1 FROM runtime_tasks WHERE id=? AND parent_id=?",
+                (dependency, request.parent_id),
+            ).fetchone()
+            if sibling is None:
+                raise _error("invalid_event", "dependência fora do escopo da tarefa pai")
+        return min(parent["deadline"], grant.deadline)
+
+    def is_runtime_task(self, turn_id: str) -> bool:
+        return (
+            self._conn.execute("SELECT 1 FROM runtime_tasks WHERE turn_id=?", (turn_id,)).fetchone()
+            is not None
+        )
 
     def append(
         self, turn_id: str, event_id: str, kind: str, payload: Mapping[str, Any]
@@ -431,8 +581,10 @@ class RuntimeRepository:
 
     def session_details(self, session_id: str) -> dict[str, Any]:
         row = self._conn.execute(
-            "SELECT r.*,s.source,s.parent_session_id FROM runtime_sessions r "
-            "JOIN sessions s ON s.id=r.session_id WHERE session_id=?",
+            "SELECT r.*,s.source,s.parent_session_id,p.project_id,p.revision AS project_revision "
+            "FROM runtime_sessions r JOIN sessions s ON s.id=r.session_id "
+            "LEFT JOIN runtime_session_projects p ON p.session_id=r.session_id "
+            "WHERE r.session_id=?",
             (session_id,),
         ).fetchone()
         if row is None:
@@ -463,9 +615,10 @@ class RuntimeRepository:
 
     def get_turn(self, turn_id: str) -> dict[str, Any]:
         row = self._conn.execute(
-            "SELECT t.*,m.content,d.holder,d.generation AS lease_generation "
+            "SELECT t.*,m.content,d.holder,d.generation AS lease_generation,task.id AS runtime_task_id "
             "FROM runtime_turns t LEFT JOIN messages m ON m.id=t.user_message_id "
-            "LEFT JOIN runtime_directory_leases d ON d.turn_id=t.id WHERE t.id=?",
+            "LEFT JOIN runtime_directory_leases d ON d.turn_id=t.id "
+            "LEFT JOIN runtime_tasks task ON task.turn_id=t.id WHERE t.id=?",
             (turn_id,),
         ).fetchone()
         if row is None:
@@ -519,6 +672,8 @@ class RuntimeRepository:
 
     def dispatch(self, turn_id: str, generation: str) -> bool:
         with self._transaction():
+            if self.is_runtime_task(turn_id):
+                raise _error("invalid_policy", "executor de tarefas indisponível")
             cursor = self._conn.execute(
                 "UPDATE runtime_turns SET send_state='dispatching',updated_at=? "
                 "WHERE id=? AND state='starting' AND send_state='not_sent'",
@@ -825,15 +980,16 @@ class RuntimeRepository:
         self._begin()
         try:
             yield
+            self._conn.commit()
         except BaseException:
             self._conn.rollback()
             raise
-        else:
-            self._conn.commit()
 
     def enqueue_runtime_turn(self, turn_id: str, clock: Callable[[], float]) -> None:
         try:
             self._begin()
+            if self.is_runtime_task(turn_id):
+                raise _error("invalid_policy", "executor de tarefas indisponível")
             now = clock()
             row = self._conn.execute(
                 "SELECT t.state,r.canonical_cwd FROM runtime_turns t "
@@ -1200,6 +1356,57 @@ class RuntimeRepository:
         else:
             self._conn.commit()
             return True
+
+    def settle_undispatched_task(
+        self, turn_id: str, clock: Callable[[], float], *, cancel: bool
+    ) -> str | None:
+        """Encerra sem efeito externo um turno de tarefa que nunca saiu da admissão.
+
+        O turno precisa estar `queued/not_sent`, sem lease de diretório, sem
+        entrada na fila e sem evento de despacho. Cancelamento termina em
+        `cancelled`; prazo vencido termina em `failed` com o código sanitizado
+        `deadline_exceeded`. Devolve o estado terminal ou `None` se nada mudou.
+        """
+        try:
+            self._begin()
+            now = clock()
+            row = self._conn.execute(
+                "SELECT task.deadline FROM runtime_turns t "
+                "JOIN runtime_tasks task ON task.turn_id=t.id "
+                "WHERE t.id=? AND t.state='queued' AND t.send_state='not_sent' "
+                "AND NOT EXISTS (SELECT 1 FROM runtime_directory_leases d WHERE d.turn_id=t.id) "
+                "AND NOT EXISTS (SELECT 1 FROM runtime_queue q WHERE q.turn_id=t.id) "
+                "AND NOT EXISTS (SELECT 1 FROM runtime_events e WHERE e.turn_id=t.id "
+                "AND e.kind IN ('dispatching','observation_attached'))",
+                (turn_id,),
+            ).fetchone()
+            if row is None or (not cancel and row["deadline"] > now):
+                self._conn.rollback()
+                return None
+            state = "cancelled" if cancel else "failed"
+            if not cancel:
+                self._append(
+                    turn_id,
+                    f"blocked:{turn_id}:deadline_exceeded",
+                    "task_blocked",
+                    {"code": "deadline_exceeded"},
+                )
+            self._finish(turn_id, state, "", None)
+        except BaseException:
+            self._conn.rollback()
+            raise
+        self._conn.commit()
+        return state
+
+    def expired_undispatched_tasks(self, now: float) -> tuple[str, ...]:
+        return tuple(
+            row[0]
+            for row in self._conn.execute(
+                "SELECT t.id FROM runtime_turns t JOIN runtime_tasks task ON task.turn_id=t.id "
+                "WHERE t.state='queued' AND t.send_state='not_sent' AND task.deadline<=?",
+                (now,),
+            )
+        )
 
     def _event(self, row: sqlite3.Row) -> RuntimeEvent:
         return RuntimeEvent(

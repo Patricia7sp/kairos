@@ -202,6 +202,16 @@ export const api = {
   testarProvedor: (provider) =>
     request(`/api/providers/${encodeURIComponent(provider)}/test`, { method: "POST" }),
   wsTicket: () => request("/api/auth/ws-ticket", { method: "POST" }),
+  assistantProjects: ({ signal } = {}) => request("/api/assistant/projects", { signal, cookieOnly: true }),
+  assistantRevisions: (projectId, { signal } = {}) => request(
+    `/api/assistant/projects/${encodeURIComponent(projectId)}/revisions`, { signal, cookieOnly: true },
+  ),
+  assistantOverview: (projectId, { day, timeZone, cursor, signal } = {}) => {
+    const query = new URLSearchParams({ time_zone: timeZone || "UTC" });
+    if (day) query.set("day", day);
+    if (cursor) query.set("cursor", cursor);
+    return request(`/api/assistant/projects/${encodeURIComponent(projectId)}/overview?${query}`, { signal, cookieOnly: true });
+  },
   runtimeChanges: (sessionId) => request(`/api/runtime/sessions/${encodeURIComponent(sessionId)}/changes`),
   runtimeStatus:  () => request("/api/runtime/status"),
   runtimeAccount: () => request("/api/runtime/account"),

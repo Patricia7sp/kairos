@@ -12,6 +12,7 @@ RUNTIME_ERROR_CODES = frozenset(
         "unavailable",
         "incompatible",
         "thread_missing",
+        "project_not_found",
         "invalid_directory",
         "invalid_policy",
         "session_busy",

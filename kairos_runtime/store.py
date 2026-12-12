@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from kairos_runtime.contracts import RuntimeCapabilities, RuntimeEvent, RuntimeSession
+from kairos_runtime.errors import RuntimeErrorInfo
 from kairos_runtime.redaction import sanitize_payload
 
 __all__ = ["RuntimeStore"]
@@ -60,17 +61,37 @@ class RuntimeStore:
         allowed_directories: tuple[str, ...],
         broad_enabled: bool = False,
         consent: bool = False,
+        project=None,
+        project_authority=None,
     ) -> str:
-        return await self._call(
-            lambda repo: repo.create_session(
+        def create(repo, bound):
+            return repo.create_session(
                 session,
                 source,
                 parent_session_id,
                 allowed_directories=allowed_directories,
                 broad_enabled=broad_enabled,
                 consent=consent,
+                project=bound,
             )
-        )
+
+        if project is None:
+            return await self._call(lambda repo: create(repo, None))
+
+        def create_project(repo):
+            from kairos_tools.audit_store import require
+
+            require(project_authority is not None and project.grant_ref)
+            with project_authority.runtime_project_guard(
+                project.principal, project.project, project.revision, grant=project.grant_ref
+            ) as current:
+                require(current == project)
+                return create(repo, current)
+
+        return await self._call(create_project)
+
+    async def session_project(self, session_id: str):
+        return await self._call(lambda repo: repo.session_project(session_id))
 
     async def bind_thread(
         self, session_id: str, thread_id: str, capabilities: RuntimeCapabilities
@@ -80,8 +101,39 @@ class RuntimeStore:
     async def get_session(self, session_id: str) -> RuntimeSession:
         return await self._call(lambda repo: repo.get_session(session_id))
 
-    async def admit(self, session_id: str, key: str, content: str) -> str:
-        return await self._call(lambda repo: repo.admit(session_id, key, content))
+    async def admit(
+        self, session_id: str, key: str, content: str, *, project_authority=None
+    ) -> str:
+        """Admite um turno; sessão vinculada revalida o vínculo sob a trava da autoridade.
+
+        Uma chave já aceita devolve o turno original sem nova autorização. Chave
+        nova em sessão vinculada exige `bind_runtime_project` vigente para a
+        mesma exportação, conferido e gravado sob `runtime_project_guard`: uma
+        revogação concorrente espera a admissão ou a impede, nunca a atravessa.
+        """
+
+        def admit(repo):
+            existing = repo.existing_turn(session_id, key, content)
+            if existing is not None:
+                return existing
+            bound = repo.session_project(session_id)
+            if bound is None:
+                return repo.admit(session_id, key, content)
+            if project_authority is None:
+                raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
+            from kairos_tools.audit_store import AuthorityDenied
+
+            try:
+                with project_authority.runtime_project_guard(
+                    bound.principal, bound.project, bound.revision
+                ) as current:
+                    if current != bound:
+                        raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
+                    return repo.admit(session_id, key, content)
+            except AuthorityDenied:
+                raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
+
+        return await self._call(admit)
 
     async def append(
         self, turn_id: str, event_id: str, kind: str, payload: Mapping[str, Any]
@@ -199,6 +251,16 @@ class RuntimeStore:
 
     async def cancel_queued_runtime_turn(self, turn_id: str, clock: Callable[[], float]) -> bool:
         return await self._call(lambda repo: repo.cancel_queued_runtime_turn(turn_id, clock))
+
+    async def settle_undispatched_task(
+        self, turn_id: str, clock: Callable[[], float], *, cancel: bool
+    ) -> str | None:
+        return await self._call(
+            lambda repo: repo.settle_undispatched_task(turn_id, clock, cancel=cancel)
+        )
+
+    async def expired_undispatched_tasks(self, now: float) -> tuple[str, ...]:
+        return await self._call(lambda repo: repo.expired_undispatched_tasks(now))
 
     async def _call(self, operation: Callable[[Any], _T]) -> _T:
         def run() -> _T:

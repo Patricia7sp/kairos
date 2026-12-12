@@ -177,6 +177,22 @@ const canReview = (state, session) => !state.activeTurnId && !state.queue.length
   && (state.status === "completed" || (state.status === "idle"
     && state.messages.some((message) => message.turnState === "completed")));
 
+/** Sessão vinculada expõe só projeto e revisão; o caminho local fica no servidor. */
+export function projectLabel(session) {
+  if (session?.project) return `${session.project.id} @ ${session.project.revision.slice(0, 12)}`;
+  return session?.canonical_cwd || session?.cwd;
+}
+
+export function successorRequest(session) {
+  if (session.project) return { project_id: session.project.id, revision: session.project.revision };
+  return {
+    cwd: session.cwd || session.canonical_cwd,
+    sandbox: session.sandbox,
+    consent: session.sandbox === "broad_access" && session.broad_consent === true,
+    parent_session_id: session.session_id,
+  };
+}
+
 export function renderRuntimeSession(root, state, session, {
   connected = false,
   runtimeReady = true,
@@ -205,7 +221,7 @@ export function renderRuntimeSession(root, state, session, {
 
   const meta = node("dl", "k-det__meta");
   appendMeta(meta, "Modo", session.runtime_kind || "codex");
-  appendMeta(meta, "Projeto fixado", session.canonical_cwd || session.cwd);
+  appendMeta(meta, "Projeto fixado", projectLabel(session));
   appendMeta(meta, "Sandbox fixado", labelSandbox[session.sandbox] || session.sandbox);
   appendMeta(meta, "Estado", session.state || session.runtime_state || state.status);
   card.append(meta);
@@ -332,7 +348,7 @@ export function renderRuntimeSession(root, state, session, {
   }
 }
 
-export function renderRuntimeSetup(root, status, account, loginResult = null) {
+export function renderRuntimeSetup(root, status, account, loginResult = null, binding = null) {
   root.replaceChildren();
   const ready = status?.enabled === true && status?.state === "ready";
   const wrapper = node("div", "k-runtime-setup");
@@ -342,11 +358,11 @@ export function renderRuntimeSetup(root, status, account, loginResult = null) {
     status?.state === "disabled" ? "O Agent Runtime está desabilitado." : "O Agent Runtime está indisponível."));
   const form = node("form", "k-runtime-setup__form");
   form.dataset.runtimeCreateForm = "";
-  const projectLabel = node("label", "", "Projeto autorizado");
+  const projectLabel = node("label", "", binding ? "Revisão autorizada" : "Projeto autorizado");
   const project = node("select", "k-select");
-  project.name = "cwd";
-  for (const value of status?.authorized_projects || []) {
-    const version = status?.project_versions?.find((item) => item.cwd === value);
+  project.name = binding ? "revision" : "cwd";
+  for (const value of binding ? binding.revisions : (status?.authorized_projects || [])) {
+    const version = binding ? null : status?.project_versions?.find((item) => item.cwd === value);
     const option = node("option", "", version ? `${version.name} · ${version.revision.slice(0, 8)}` : value);
     option.value = value;
     project.append(option);
@@ -355,7 +371,7 @@ export function renderRuntimeSetup(root, status, account, loginResult = null) {
   const sandboxLabel = node("label", "", "Sandbox");
   const sandbox = node("select", "k-select");
   sandbox.name = "sandbox";
-  for (const value of status?.sandbox_profiles || []) {
+  for (const value of binding ? ["read_only"] : (status?.sandbox_profiles || [])) {
     const option = node("option", "", labelSandbox[value] || value);
     option.value = value;
     sandbox.append(option);
@@ -379,6 +395,9 @@ export function renderRuntimeSetup(root, status, account, loginResult = null) {
   checkbox.addEventListener("change", update);
   checkbox.addEventListener("click", update);
   form.append(projectLabel, sandboxLabel, consent, create);
+  if (binding && !binding.revisions.length) {
+    card.append(node("p", "", "Nenhuma revisão autorizada para abrir uma sessão vinculada."));
+  }
   card.append(form);
   wrapper.append(card);
   update();
@@ -505,6 +524,7 @@ export async function runtimeView(root, _route, { signal } = {}) {
   let status;
   let account;
   const requested = hashSessionId();
+  const linkedProject = new URLSearchParams(globalThis.location.hash.split("?")[1] || "").get("project");
   const statusLoad = settled(api.runtimeStatus());
   const accountLoad = settled(api.runtimeAccount());
   const sessionLoad = requested ? settled(api.sessao(requested)) : null;
@@ -524,11 +544,15 @@ export async function runtimeView(root, _route, { signal } = {}) {
   };
   if (disposed) return dispose;
   if (!requested) {
-    const accountResult = await accountLoad;
+    const [accountResult, revisionResult] = await Promise.all([
+      accountLoad,
+      linkedProject ? settled(api.assistantRevisions(linkedProject, { signal })) : null,
+    ]);
     account = accountResult.value || null;
+    const binding = linkedProject ? { id: linkedProject, revisions: revisionResult?.value?.revisions || [] } : null;
     if (disposed) return dispose;
     const renderSetup = () => {
-      renderRuntimeSetup(mount, status, account, loginResult);
+      renderRuntimeSetup(mount, status, account, loginResult, binding);
       bindSetup();
     };
     const refreshAccount = async () => {
@@ -559,7 +583,10 @@ export async function runtimeView(root, _route, { signal } = {}) {
         const button = form.querySelector("[data-runtime-create]");
         button.disabled = true;
         try {
-          const created = await api.runtimeCreate({
+          const created = await api.runtimeCreate(binding ? {
+            project_id: binding.id,
+            revision: form.elements.revision.value,
+          } : {
             cwd: form.elements.cwd.value,
             sandbox: form.elements.sandbox.value,
             consent: form.elements.consent.checked,
@@ -717,12 +744,7 @@ export async function runtimeView(root, _route, { signal } = {}) {
       mount.querySelector("[name=content]")?.focus();
     });
     mount.querySelector("[data-runtime-successor]")?.addEventListener("click", () => void run(async () => {
-      const created = await api.runtimeCreate({
-        cwd: session.cwd || session.canonical_cwd,
-        sandbox: session.sandbox,
-        consent: session.sandbox === "broad_access" && session.broad_consent === true,
-        parent_session_id: session.session_id,
-      });
+      const created = await api.runtimeCreate(successorRequest(session));
       if (!disposed) globalThis.location.hash = `#/runtime?session=${encodeURIComponent(created.session_id)}`;
     }));
     for (const row of mount.querySelectorAll("[data-runtime-approval]")) {

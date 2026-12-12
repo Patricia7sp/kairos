@@ -17,7 +17,7 @@ from kairos_state.repositories.skill_mutations import SkillMutationRepository, c
 from kairos_state.skill_adoptions_schema import ADOPTION_TABLES
 from kairos_state.skill_org_schema import ORG_OBJECTS, ORG_TABLES
 from kairos_state.skill_publications_schema import PUBLICATION_TABLES
-from kairos_state.skill_writer import register_skill_writer
+from kairos_state.skill_writer import register_skill_writer, skill_ledger_version
 
 
 def _database_entry(directory: int, chain) -> bool:
@@ -177,9 +177,11 @@ def _read_ledger_version(connection, names):
     version = None
     if "schema_version" in names:
         versions = connection.execute("SELECT version FROM schema_version").fetchall()
-        if len(versions) != 1 or type(versions[0][0]) is not int or not 0 <= versions[0][0] <= 11:
+        if len(versions) != 1 or type(versions[0][0]) is not int:
             raise SkillMutationError("corrupt", "Versão do ledger incompatível; leitura recusada.")
-        version = versions[0][0]
+        version = skill_ledger_version(versions[0][0])
+        if not 0 <= version <= 11:
+            raise SkillMutationError("corrupt", "Versão do ledger incompatível; leitura recusada.")
     return version
 
 

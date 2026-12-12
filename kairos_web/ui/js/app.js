@@ -9,6 +9,7 @@
 import { icons } from "./icons.js";
 import { aplicarTema, temaAtual } from "./ui.js";
 import { dashboardView } from "./views/dashboard.js";
+import { assistantView } from "./views/assistant.js";
 import { chatView } from "./views/chat.js";
 import { skillsView } from "./views/skills.js";
 import { sessoesView } from "./views/sessoes.js";
@@ -29,6 +30,7 @@ import { isProtectedChat } from "./chat-client.js";
 const ROTAS = [
   { id: "agendamentos", titulo: "Agendamentos", icone: "sessions", grupo: "Agente", view: cronView },
   { id: "visao-geral", titulo: "Visão geral", icone: "dashboard", grupo: "Agente", view: dashboardView },
+  { id: "assistente", titulo: "Assistente", icone: "dashboard", grupo: "Agente", view: assistantView },
   { id: "chat",        titulo: "Chat",        icone: "sessions",  grupo: "Agente", view: chatView },
   { id: "skills",      titulo: "Skills",      icone: "skills",    grupo: "Agente", view: skillsView },
   { id: "sessoes",     titulo: "Sessões",     icone: "sessions",  grupo: "Agente", view: sessoesView },

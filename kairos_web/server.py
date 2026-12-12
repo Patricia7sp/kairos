@@ -45,6 +45,8 @@ from kairos_security.credentials import build_credential_service
 from kairos_security.credentials.profile import ProfileCredentialService, ReadOnlyCredentialError
 from kairos_state.repositories import shares as shares_repo
 from kairos_state.repositories.sessions import SessionRepository
+from kairos_web.assistant_api import project_session_access, visible_session_projects
+from kairos_web.assistant_api import router as assistant_router
 from kairos_web.chat_transport import (
     interaction_envelope_from_json,
     interaction_event_to_json,
@@ -140,6 +142,7 @@ async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Kairos Web API", version="0.1.0", lifespan=_lifespan)
+app.include_router(assistant_router)
 app.include_router(runtime_api_router)
 app.include_router(provider_settings_router)
 app.include_router(observability_router)
@@ -159,6 +162,12 @@ async def _safe_runtime_validation_error(request: Request, exc: RequestValidatio
         return JSONResponse({"detail": "requisição de agendamento inválida"}, status_code=422)
     if request.url.path.startswith("/api/runtime/"):
         return JSONResponse({"detail": "requisição de runtime inválida"}, status_code=422)
+    if request.url.path.startswith("/api/assistant/"):
+        return JSONResponse(
+            {"error": "invalid_assistant_query"},
+            status_code=422,
+            headers={"Cache-Control": "no-store"},
+        )
     return await request_validation_exception_handler(request, exc)
 
 
@@ -306,6 +315,22 @@ async def require_session_token(request, call_next):
         return JSONResponse({"error": "session_not_found"}, status_code=404)
     if path.startswith("/api/") and path not in _OPEN_PATHS and not _autenticado(request):
         return JSONResponse({"error": "invalid_session_token"}, status_code=401)
+    for prefix in ("/api/sessions/", "/api/runtime/sessions/", "/api/chat/sessions/"):
+        if path.startswith(prefix):
+            session_id, _, action = path[len(prefix) :].partition("/")
+            failure, _ = await project_session_access(
+                request,
+                session_id,
+                sharing=action.split("/", 1)[0] == "shares",
+                stopping=(
+                    prefix == "/api/runtime/sessions/"
+                    and request.method == "POST"
+                    and action in {"cancel", "end"}
+                ),
+            )
+            if failure is not None:
+                return failure
+            break
     return await call_next(request)
 
 
@@ -695,11 +720,16 @@ def _linha_sessao(s) -> dict:
             capabilities = json.loads(capabilities) if capabilities else None
         except (TypeError, json.JSONDecodeError):
             capabilities = None
+        from kairos_web.runtime_api import bound_project
+
+        project = bound_project(campo("bound_project_id"), campo("bound_project_revision"))
         result.update(
             {
                 "runtime_kind": campo("runtime_kind"),
-                "cwd": campo("requested_cwd") or campo("cwd"),
-                "canonical_cwd": campo("canonical_cwd"),
+                # Sessão vinculada: o caminho local da exportação fica nos serviços.
+                "cwd": None if project else campo("requested_cwd") or campo("cwd"),
+                "canonical_cwd": None if project else campo("canonical_cwd"),
+                "project": project,
                 "sandbox": campo("sandbox_profile"),
                 "external_thread_id": campo("external_thread_id"),
                 "runtime_state": campo("runtime_state"),
@@ -714,7 +744,11 @@ def _linha_sessao(s) -> dict:
 _SESSION_RUNTIME_COLUMNS = (
     "r.runtime_kind,r.external_thread_id,r.requested_cwd,r.canonical_cwd,"
     "r.sandbox_profile,r.broad_consent_at,r.state AS runtime_state,"
-    "r.protocol_version AS runtime_protocol_version,r.capabilities_json AS runtime_capabilities"
+    "r.protocol_version AS runtime_protocol_version,r.capabilities_json AS runtime_capabilities,"
+    "(SELECT p.project_id FROM runtime_session_projects p WHERE p.session_id=r.session_id) "
+    "AS bound_project_id,"
+    "(SELECT p.revision FROM runtime_session_projects p WHERE p.session_id=r.session_id) "
+    "AS bound_project_revision"
 )
 
 
@@ -786,8 +820,17 @@ async def list_sessions(
                 {"error": "invalid_session_status", "allowed": sorted(estados)},
                 status_code=400,
             )
-        where: list[str] = ["substr(s.id,1,10) != 'protected_'"]
-        args: list[Any] = []
+        principal, visible = (
+            await visible_session_projects(request)
+            if conn.execute("SELECT 1 FROM runtime_session_projects LIMIT 1").fetchone()
+            else (None, [])
+        )
+        where = [
+            "substr(s.id,1,10) != 'protected_'",
+            "NOT EXISTS(SELECT 1 FROM runtime_session_projects p WHERE p.session_id=s.id "
+            "AND NOT (p.principal_id IS ? AND p.project_id IN (SELECT value FROM json_each(?))))",
+        ]
+        args: list[Any] = [principal, json.dumps(visible)]
         if status == "ocultas":
             where.append("s.hidden = 1")
         else:
@@ -1301,6 +1344,10 @@ async def shared_session_view(share_token: str, request: Request) -> Response:
         linha = shares_repo.find_active_share(conn, share_token)
         if linha is None or linha["session_id"].startswith("protected_"):
             return _pagina_share_nao_encontrada()
+        if conn.execute(
+            "SELECT 1 FROM runtime_session_projects WHERE session_id=?", (linha["session_id"],)
+        ).fetchone():
+            return _pagina_share_nao_encontrada()
         sessao = SessionRepository(conn).get(linha["session_id"])
         if sessao is None:
             return _pagina_share_nao_encontrada()
@@ -1413,12 +1460,18 @@ async def _serve_chat_messages(websocket: WebSocket) -> None:
             envelope = interaction_envelope_from_json(data)
         except (TypeError, ValueError):
             continue
-        if envelope.conversation_id.startswith("protected_"):
-            await websocket.close(1008)
+        failure, bound = await project_session_access(websocket, envelope.conversation_id)
+        if failure is not None:
+            await websocket.close(1013 if failure.status_code == 503 else 1008)
             return
         service = websocket.app.state.interaction_service
         async with aclosing(service.stream(envelope)) as stream:
             async for event in stream:
+                if bound:
+                    failure, _ = await project_session_access(websocket, envelope.conversation_id)
+                    if failure is not None:
+                        await websocket.close(1013 if failure.status_code == 503 else 1008)
+                        return
                 if isinstance(event, RuntimeEvent):
                     payload = runtime_event_to_json(event)
                 else:

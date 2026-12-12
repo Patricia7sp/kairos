@@ -14,6 +14,8 @@ from .wire import MAX_MESSAGE_BYTES, encode_message, read_message
 
 __all__ = ["RuntimeClient"]
 
+_ASSISTANT_QUERY_TIMEOUT = 5.0
+
 
 class RuntimeClient:
     def __init__(self, socket_path: str | Path) -> None:
@@ -45,6 +47,31 @@ class RuntimeClient:
 
     async def get(self, session_id: str) -> dict:
         return await self._call("session.get", {"session_id": session_id})
+
+    async def assistant_projects(self, project_id: str | None = None) -> list[dict]:
+        return await self._assistant_query("assistant.projects", project_id)
+
+    async def assistant_revisions(self, project_id: str) -> list[str]:
+        return await self._assistant_query("assistant.revisions", project_id)
+
+    async def _assistant_query(self, method: str, project_id: str | None):
+        try:
+            async with asyncio.timeout(_ASSISTANT_QUERY_TIMEOUT):
+                return await self._call(method, {"project_id": project_id})
+        except TimeoutError as exc:
+            raise RuntimeErrorInfo(
+                "unavailable", "autoridade de projeto indisponível", True
+            ) from exc
+
+    async def create_project(self, project_id: str, revision: str, session_id=None) -> dict:
+        return await self._call(
+            "session.create_project",
+            {
+                "project_id": project_id,
+                "revision": revision,
+                "session_id": session_id,
+            },
+        )
 
     async def changes(self, session_id: str) -> dict:
         return await self._call("session.changes", {"session_id": session_id})

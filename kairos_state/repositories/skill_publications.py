@@ -24,6 +24,7 @@ from kairos_skills.publication_contract import (
     record_payload,
 )
 from kairos_state.skill_publications_schema import publication_record, validate_publication_schema
+from kairos_state.skill_writer import skill_ledger_version
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ class SkillPublicationRepository:
     def _validate(self):
         try:
             row = self._conn.execute("SELECT version FROM schema_version").fetchone()
-            if row is None or row[0] != 11:
+            if row is None or skill_ledger_version(row[0]) != 11:
                 raise sqlite3.DatabaseError("schema incompatível")
             validate_publication_schema(self._conn)
         except sqlite3.DatabaseError:

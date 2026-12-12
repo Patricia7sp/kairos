@@ -39,7 +39,7 @@ from kairos_state.contention import Budget
 from kairos_state.skill_adoptions_schema import ADOPTION_TABLES, validate_adoption_schema
 from kairos_state.skill_org_schema import ORG_OBJECTS, ORG_TABLES, validate_org_schema
 from kairos_state.skill_publications_schema import PUBLICATION_TABLES, validate_publication_schema
-from kairos_state.skill_writer import register_mutation_writer
+from kairos_state.skill_writer import register_mutation_writer, skill_ledger_version
 from kairos_state.writes import write_with_retry
 
 
@@ -69,7 +69,7 @@ def authority_query(connection, query):
     version = connection.execute("SELECT version FROM schema_version").fetchone()
     return (
         query.replace("skill_authority_timeline", "skill_publication_timeline")
-        if version is not None and version[0] == 11
+        if version is not None and skill_ledger_version(version[0]) == 11
         else query
     )
 
@@ -279,8 +279,9 @@ def _timeline_rows(connection):
     version = None
     if "schema_version" in names:
         versions = connection.execute("SELECT version FROM schema_version").fetchall()
-        require(len(versions) == 1 and type(versions[0][0]) is int and 0 <= versions[0][0] <= 11)
-        version = versions[0][0]
+        require(len(versions) == 1 and type(versions[0][0]) is int)
+        version = skill_ledger_version(versions[0][0])
+        require(0 <= version <= 11)
     require(version in (10, 11) or not names & ORG_OBJECTS)
     require(version == 11 or not names & PUBLICATION_TABLES)
     if not names & modern:

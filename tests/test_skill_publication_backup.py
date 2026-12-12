@@ -200,35 +200,35 @@ class PublicationBackupTests(PublicationServiceFixture):
             b"previous version",
         )
 
-    def test_v11_database_created_after_absence_decision_restarts_locked_capture(self):
+    def test_publication_database_created_after_absence_decision_restarts_locked_capture(self):
         from kairos_state import initialize_schema
 
         late = self.home / "z-after-state.txt"
         late.write_bytes(b"preserved")
         original = tarfile.TarFile.add
-        created = False
+        created_version = None
 
         def add(tar, path, *args, **kwargs):
-            nonlocal created
+            nonlocal created_version
             result = original(tar, path, *args, **kwargs)
-            if Path(path) == late and not created:
+            if Path(path) == late and created_version is None:
                 with (
                     skill_mutation_lock(self.home),
                     closing(connect(self.home / "state.db")) as connection,
                 ):
-                    initialize_schema(connection)
-                created = True
+                    created_version = initialize_schema(connection)
             return result
 
         archive = self.root / "backup.tar.gz"
         with patch.object(tarfile.TarFile, "add", new=add):
             self.assertEqual(self.backup(archive)[0], 0)
-        self.assertTrue(created)
+        self.assertIsNotNone(created_version)
         restored = self.restored(archive)
         self.assertEqual((restored / late.name).read_bytes(), b"preserved")
         with closing(sqlite3.connect(restored / "state.db")) as connection:
             self.assertEqual(
-                connection.execute("SELECT version FROM schema_version").fetchone()[0], 11
+                connection.execute("SELECT version FROM schema_version").fetchone()[0],
+                created_version,
             )
 
     def test_initialized_v11_without_skills_can_be_backed_up_without_creating_them(self):

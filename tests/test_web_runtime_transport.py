@@ -37,6 +37,7 @@ class QuietRuntimeStream:
 
 class DisconnectingRuntimeWebSocket:
     def __init__(self) -> None:
+        self.app = server.app
         self.accepted = False
         self.disconnect = asyncio.Event()
         self.receive_calls = 0

@@ -16,6 +16,7 @@ from pathlib import Path
 from kairos_filesystem.contract import FilesystemError
 from kairos_filesystem.descriptors import check_chain, open_directory, open_fd, same_entry
 from kairos_skills.mutation_contract import SkillMutationError
+from kairos_state.skill_writer import skill_ledger_version
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -191,7 +192,7 @@ def _observed_version(connection):
 
 
 def _reject_publication_snapshot(connection):
-    if _observed_version(connection) == 11:
+    if skill_ledger_version(_observed_version(connection)) == 11:
         raise PublicationSchemaAppeared
 
 
@@ -242,7 +243,8 @@ def _archive_publications(home, archive, *, output, directory, descriptor, chain
 
     with skill_mutation_lock(home), database_connection(home) as connection:
         _check_database(directory, descriptor, chain)
-        if connection is None or _observed_version(connection) != 11:
+        version = _observed_version(connection) if connection is not None else None
+        if skill_ledger_version(version) != 11:
             raise BackupBoundaryError
         repository = SkillPublicationRepository(connection, home_id=catalog_home_id(home))
         before = publication_backup_inventory(home, repository)
@@ -251,7 +253,10 @@ def _archive_publications(home, archive, *, output, directory, descriptor, chain
         fingerprint = canonical_fingerprint(connection)
 
         def snapshot_guard(snapshot):
-            if _observed_version(snapshot) != 11 or canonical_fingerprint(snapshot) != fingerprint:
+            if (
+                _observed_version(snapshot) != version
+                or canonical_fingerprint(snapshot) != fingerprint
+            ):
                 raise BackupBoundaryError
 
         files = _archive_home_contents(
@@ -283,7 +288,7 @@ def _archive_home(home: Path, archive: Path, *, output: Path | None = None) -> i
             ) as peek:
                 version = _observed_version(peek)
         _check_database(directory, descriptor, chain)
-        if version == 11:
+        if skill_ledger_version(version) == 11:
             return _archive_publications(
                 home,
                 archive,
@@ -307,7 +312,7 @@ def _archive_home(home: Path, archive: Path, *, output: Path | None = None) -> i
             with closing(
                 sqlite3.connect(f"file:/proc/self/fd/{descriptor}?mode=ro", uri=True)
             ) as current:
-                if _observed_version(current) != 11:
+                if skill_ledger_version(_observed_version(current)) != 11:
                     raise
             return _archive_publications(
                 home,

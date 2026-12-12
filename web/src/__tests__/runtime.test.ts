@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error A SPA principal é JavaScript sem etapa de build.
 import { RuntimeClient } from "../../../kairos_web/ui/js/runtime-client.js";
 // @ts-expect-error A SPA principal é JavaScript sem etapa de build.
-import { initialRuntimeState, reduceRuntime, renderRuntimeSession, renderRuntimeSetup, runtimeView, safeHttpUrl } from "../../../kairos_web/ui/js/views/runtime.js";
+import { initialRuntimeState, projectLabel, reduceRuntime, renderRuntimeSession, renderRuntimeSetup, runtimeView, safeHttpUrl, successorRequest } from "../../../kairos_web/ui/js/views/runtime.js";
 // @ts-expect-error A SPA principal é JavaScript sem etapa de build.
 import { api } from "../../../kairos_web/ui/js/api.js";
 
@@ -194,6 +194,20 @@ describe("DOM e controles do runtime", () => {
       { ...base, state: "interrupted" }, { connected: true, runtimeReady: true });
     expect(root.querySelector<HTMLButtonElement>("[data-runtime-resume]")!.disabled).toBe(false);
     expect(root.querySelector<HTMLTextAreaElement>("[name=content]")!.disabled).toBe(false);
+  });
+
+  it("sessão vinculada mostra projeto e revisão e sucede pelo vínculo, sem caminho local", () => {
+    const project = { id: "8203afb2-6951-4892-89c7-adb7d963ad81", revision: "a".repeat(40) };
+    const bound = { session_id: "runtime-1", runtime_kind: "codex", cwd: null, canonical_cwd: null,
+      project, sandbox: "read_only", state: "unavailable", capabilities: { features: ["text", "resume"] } };
+    const root = document.createElement("div");
+    renderRuntimeSession(root, initialRuntimeState("runtime-1", ["text", "resume"]), bound,
+      { connected: true, runtimeReady: true });
+    expect(root.textContent).toContain(projectLabel(bound));
+    expect(projectLabel(bound)).toBe(`${project.id} @ ${"a".repeat(12)}`);
+    expect(successorRequest(bound)).toEqual({ project_id: project.id, revision: project.revision });
+    expect(successorRequest({ ...bound, project: null, cwd: "/work", sandbox: "workspace_write" }))
+      .toEqual({ cwd: "/work", sandbox: "workspace_write", consent: false, parent_session_id: "runtime-1" });
   });
 
   it("bloqueia criação quando runtime está desabilitado e exige consentimento broad_access", () => {

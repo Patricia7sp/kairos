@@ -2,6 +2,15 @@
 
 import sqlite3
 
+from kairos_state.schema import SCHEMA_VERSION
+
+
+def skill_ledger_version(observed):
+    """Identifica a revisão de skills em versões globais com migrações alheias."""
+    if type(observed) is int and 11 <= observed <= SCHEMA_VERSION:
+        return 11
+    return observed
+
 
 def register_mutation_writer(connection):
     """Fronteira pública dos escritores; registro SQL puro continua no bootstrap."""
@@ -36,6 +45,7 @@ def register_skill_writer(connection: sqlite3.Connection) -> None:
         else connection.execute("SELECT version FROM schema_version").fetchall()
     )
     observed = rows[0][0] if len(rows) == 1 and type(rows[0][0]) is int else 0
+    observed = skill_ledger_version(observed)
     if observed == 11:
         from kairos_state.skill_publications_schema import validate_publication_schema
 

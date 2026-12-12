@@ -26,13 +26,25 @@ DIRECTORY = os.O_DIRECTORY | os.O_RDONLY
 READ_SNAPSHOT = "read_snapshot"
 APPROVE_EXCEPTION = "approve_audit_exception"
 REVOKE_EXCEPTION = "revoke_audit_exception"
+VIEW_ASSISTANT_PROJECT = "view_assistant_project"
+BIND_RUNTIME_PROJECT = "bind_runtime_project"
+WEB_PROJECT_OPERATOR = "web:operador"
 
 
-def _manifest(catalog_fd, version_fd, revision):
+def configured_project_authority() -> AuditAuthority | None:
+    value = os.environ.get("KAIROS_PROJECT_AUTHORITY_HOME")
+    return AuditAuthority(Path(value)) if value and Path(value).is_absolute() else None
+
+
+def _manifest_data(catalog_fd, version_fd, revision):
     for fd in (catalog_fd, version_fd):
         s = os.fstat(fd)
         require(s.st_uid in (0, os.geteuid()) and not s.st_mode & 0o022)
-    return read_export_manifest(version_fd, revision, trusted_owner=True)["baseline_fingerprint"]
+    return read_export_manifest(version_fd, revision, trusted_owner=True)
+
+
+def _manifest(catalog_fd, version_fd, revision):
+    return _manifest_data(catalog_fd, version_fd, revision)["baseline_fingerprint"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +55,25 @@ class Snapshot:
     entries: tuple[TreeEntry, ...] = field(repr=False)
     contents: Mapping[str, bytes] = field(repr=False)
     export_identity: str = field(repr=False, default="")
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotAccess:
+    export_identity: str
+    fingerprint: str
+    policy_epoch: int
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeProject:
+    principal: str
+    project: str
+    revision: str
+    cwd: str = field(repr=False)
+    device: int
+    inode: int
+    export_identity: str = field(repr=False)
+    grant_ref: str | None = field(repr=False, compare=False, default=None)
 
 
 def _identity(fd):
@@ -73,11 +104,19 @@ def _export(path, revision):
 
 
 def current_grants(db, now, principal, project, revision, *, action, ref=None):
+    require(
+        isinstance(project, str) and bool(project) and isinstance(revision, str) and bool(revision)
+    )
+    return _scope_grants(db, now, principal, project, revision, action=action, ref=ref)
+
+
+def _scope_grants(db, now, principal, project, revision, *, action, ref=None):
     rows = db.execute(
         """SELECT g.*,p.catalog,p.catalog_identity,e.root_identity,e.fingerprint
         FROM grants g JOIN policy ON policy.singleton=1 AND g.epoch=policy.epoch
         JOIN projects p ON p.id=g.project JOIN exports e ON e.project=p.id AND e.revision=g.revision
-        WHERE g.principal=? AND g.project=? AND g.revision=? AND g.action=?
+        WHERE g.principal=? AND g.project=COALESCE(?,g.project)
+        AND g.revision=COALESCE(?,g.revision) AND g.action=?
         AND g.revoked=0 AND g.boot_id=? AND g.issued<=? AND g.expires>? AND (? IS NULL OR g.id=?)
         ORDER BY g.expires DESC,g.id""",
         (principal, project, revision, action, now.generation, now.utc, now.utc, ref, ref),
@@ -132,7 +171,14 @@ class AuditAuthority(AuthorityStore):
                 principal
                 and type(expires) is int
                 and now.utc < expires < 2**33
-                and action in (READ_SNAPSHOT, APPROVE_EXCEPTION, REVOKE_EXCEPTION)
+                and action
+                in (
+                    READ_SNAPSHOT,
+                    APPROVE_EXCEPTION,
+                    REVOKE_EXCEPTION,
+                    VIEW_ASSISTANT_PROJECT,
+                    BIND_RUNTIME_PROJECT,
+                )
             )
             ref = "gr_" + secrets.token_hex(32)
             db.execute(
@@ -169,8 +215,75 @@ class AuditAuthority(AuthorityStore):
             db.execute("DELETE FROM exports WHERE project=?", (project,))
             require(db.execute("DELETE FROM projects WHERE id=?", (project,)).rowcount == 1)
 
+    def assistant_projects(self, principal, project=None) -> tuple[dict, ...]:
+        names = {}
+        with self.connection() as db:
+            for row in _scope_grants(
+                db, Clock.read(), principal, project, None, action=VIEW_ASSISTANT_PROJECT
+            ):
+                project_id = row["project"]
+                if project_id in names:
+                    continue
+                try:
+                    manifest, _ = _granted_export(row)
+                except AuthorityDenied:
+                    continue
+                names[project_id] = manifest["name"]
+        return tuple({"id": item, "name": name} for item, name in sorted(names.items()))
+
+    def runtime_projects(self, principal, project) -> tuple[str, ...]:
+        require(isinstance(project, str) and bool(project))
+        with self.connection() as db:
+            grants = _scope_grants(
+                db, Clock.read(), principal, project, None, action=BIND_RUNTIME_PROJECT
+            )
+            return tuple(sorted({row["revision"] for row in grants}))
+
+    def runtime_project(self, principal, project, revision, *, grant=None) -> RuntimeProject:
+        with self.runtime_project_guard(principal, project, revision, grant=grant) as bound:
+            return bound
+
     @contextmanager
-    def _guard(self, principal, project, revision, grant):
+    def runtime_project_guard(self, principal, project, revision, *, grant=None):
+        require(isinstance(project, str) and bool(project) and isinstance(revision, str))
+        with self.connection() as db:
+            row = next(
+                current_grants(
+                    db,
+                    Clock.read(),
+                    principal,
+                    project,
+                    revision,
+                    action=BIND_RUNTIME_PROJECT,
+                    ref=grant,
+                ),
+                None,
+            )
+            require(row is not None)
+            _, identity = _granted_export(row)
+            require(
+                Clock.read().within(
+                    row["boot_id"],
+                    row["issued"],
+                    row["issued_boot_ns"],
+                    row["expires"],
+                    row["deadline"],
+                )
+            )
+            yield RuntimeProject(
+                principal,
+                project,
+                revision,
+                str(Path(row["catalog"]) / revision / "workspace"),
+                identity.st_dev,
+                identity.st_ino,
+                row["root_identity"],
+                row["id"],
+            )
+
+    @contextmanager
+    def _snapshot_grant(self, principal, project, revision, grant, *, durable=False):
+        require(type(grant) is str and re.fullmatch(r"gr_[a-f0-9]{64}", grant))
         with self.connection() as db:
             row = next(
                 current_grants(
@@ -180,6 +293,19 @@ class AuditAuthority(AuthorityStore):
             )
             if row is None:
                 raise AuthorityDenied()
+            if durable:
+                self.require_active_audit_state(db)
+            yield row
+
+    @contextmanager
+    def snapshot_access(self, principal, project, revision, grant):
+        """Vincula metadados de auditoria ao grant vigente e à exportação atestada no cadastro."""
+        with self._snapshot_grant(principal, project, revision, grant, durable=True) as row:
+            yield SnapshotAccess(row["root_identity"], row["fingerprint"], row["epoch"])
+
+    @contextmanager
+    def _guard(self, principal, project, revision, grant):
+        with self._snapshot_grant(principal, project, revision, grant) as row:
             yield tuple(
                 row[k]
                 for k in (
@@ -246,3 +372,17 @@ class AuditAuthority(AuthorityStore):
                     inbox.put_nowait(snapshot)
         except (OSError, sqlite3.Error, FilesystemError, ValueError, queue.Full):
             raise AuthorityDenied() from None
+
+
+def _granted_export(row):
+    try:
+        with _export(Path(row["catalog"]), row["revision"]) as (cat, ver, root, chain):
+            require(
+                (_identity(cat), _identity(root)) == (row["catalog_identity"], row["root_identity"])
+            )
+            manifest = _manifest_data(cat, ver, row["revision"])
+            require(manifest["baseline_fingerprint"] == row["fingerprint"])
+            _attest_chain(chain)
+            return manifest, os.fstat(root)
+    except (OSError, FilesystemError, ValueError):
+        raise AuthorityDenied() from None

@@ -13,11 +13,24 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from kairos_filesystem.descriptors import open_directory, open_fd, same_entry
+from kairos_filesystem.descriptors import (
+    check_chain,
+    open_directory,
+    open_fd,
+    require_sqlite_without_sidecars,
+    same_entry,
+)
 
 DB = "audit-authority.sqlite3"
 LOCK = "audit-authority.lock"
+COLLECTOR_LOCK = "audit-collector.lock"
 SCHEMA_VERSION = 2
+AUDIT_INSTALLATION = """
+CREATE TABLE IF NOT EXISTS audit_state_installation (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    active INTEGER NOT NULL CHECK(active IN (0,1))
+)
+"""
 SCHEMA = """
 CREATE TABLE policy (singleton INTEGER PRIMARY KEY CHECK(singleton=1), epoch INTEGER NOT NULL);
 INSERT INTO policy VALUES(1,1);
@@ -74,6 +87,10 @@ PRAGMA user_version=2;
 class AuthorityDenied(PermissionError):
     def __init__(self):
         super().__init__("Auditoria não autorizada.")
+
+
+class AuditStateUnbound(RuntimeError):
+    """A autoridade ainda não ativou o estado operacional de auditoria."""
 
 
 def require(condition):
@@ -138,10 +155,70 @@ def _schema(conn, ddl):
         conn.execute(statement)
 
 
+@dataclass(frozen=True, slots=True)
+class CollectorLease:
+    descriptor: int
+    identity: tuple[int, int]
+
+
 class AuthorityStore:
     def __init__(self, home: Path):
         require(home.is_absolute())
         self.home = home
+
+    @contextmanager
+    def collector_lock(self, *, recover=False, provision=False, descriptor=False):
+        """Vincula coleta e prova de inatividade ao mesmo inode privado."""
+        with ExitStack() as stack:
+            directory, chain = open_directory(stack, self.home)
+            _private(directory, directory=True)
+            flags = os.O_RDWR | os.O_NONBLOCK
+            try:
+                if not recover or provision:
+                    flags |= os.O_CREAT
+                fd = open_fd(stack, COLLECTOR_LOCK, flags, parent=directory)
+            except FileNotFoundError:
+                if not recover:
+                    raise
+                yield None
+                return
+            _private(fd)
+            try:
+                lock = fcntl.LOCK_EX if recover else fcntl.LOCK_SH
+                fcntl.flock(fd, lock | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if not recover:
+                    raise
+                yield None
+                return
+            check_chain(chain)
+            same_entry(directory, COLLECTOR_LOCK, fd)
+            if not recover or provision:
+                os.fsync(directory)
+            handle = os.fstat(fd)
+            identity = (handle.st_dev, handle.st_ino)
+            yield CollectorLease(fd, identity) if descriptor else identity
+
+    def collector_provisioned(self) -> bool:
+        """Informa se esta autoridade já criou o inode privado do coletor."""
+        with ExitStack() as stack:
+            directory, chain = open_directory(stack, self.home)
+            _private(directory, directory=True)
+            check_chain(chain)
+            try:
+                os.stat(COLLECTOR_LOCK, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+            return True
+
+    def attest_collector(self, fd):
+        with ExitStack() as stack:
+            directory, chain = open_directory(stack, self.home)
+            _private(directory, directory=True)
+            _private(fd)
+            check_chain(chain)
+            same_entry(directory, COLLECTOR_LOCK, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     @contextmanager
     def connection(self, *, initialize=False, write=False):
@@ -149,7 +226,16 @@ class AuthorityStore:
             yield conn
 
     @contextmanager
-    def _connection(self, *, initialize=False, write=False, migrate=False, restore=False):
+    def _connection(
+        self,
+        *,
+        initialize=False,
+        write=False,
+        migrate=False,
+        restore=False,
+        nowait=False,
+        offline=False,
+    ):
         with ExitStack() as stack:
             directory, _ = open_directory(stack, self.home)
             _private(directory, directory=True)
@@ -158,8 +244,11 @@ class AuthorityStore:
                 flags |= os.O_CREAT | os.O_EXCL
             lock = open_fd(stack, LOCK, flags, parent=directory)
             _private(lock)
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock_mode = fcntl.LOCK_EX | fcntl.LOCK_NB if nowait else fcntl.LOCK_EX
+            fcntl.flock(lock, lock_mode)
             same_entry(directory, LOCK, lock)
+            if offline:
+                require_sqlite_without_sidecars(directory, DB)
             fd = open_fd(stack, DB, flags, parent=directory)
             _private(fd)
             mode = "rw" if write or initialize else "ro"
@@ -187,6 +276,47 @@ class AuthorityStore:
                     )
                 yield conn, binding
 
+    @contextmanager
+    def install_audit_state(self):
+        """Ativa o selo inicial sob as travas administrativas e de coleta."""
+        with self._connection(write=True, nowait=True) as (db, _):
+            status = self.audit_state_status(db)
+            # O reset de restauração grava o marcador inativo mesmo numa autoridade
+            # que nunca provisionou. Sem o inode do coletor, que só o
+            # provisionamento cria, não há auditoria a reabrir: o provisionamento
+            # inicial continua sendo a saída, e o selo de state.db segue validado.
+            if status is True or (status is False and self.collector_provisioned()):
+                raise AuditStateUnbound("already_installed")
+            with self.collector_lock(recover=True, provision=True) as quiescent:
+                if quiescent is None:
+                    raise BlockingIOError()
+                yield
+                db.execute(AUDIT_INSTALLATION)
+                db.execute(
+                    """INSERT INTO audit_state_installation (singleton,active) VALUES (1,1)
+                    ON CONFLICT(singleton) DO UPDATE SET active=1 WHERE active=0"""
+                )
+
+    @staticmethod
+    def audit_state_status(db):
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='audit_state_installation'"
+        ).fetchone()
+        if exists is None:
+            return None
+        row = db.execute("SELECT active FROM audit_state_installation WHERE singleton=1").fetchone()
+        return bool(row["active"]) if row is not None else None
+
+    def require_active_audit_state(self, db):
+        if self.audit_state_status(db) is not True:
+            raise AuditStateUnbound("authority_inactive")
+
+    @contextmanager
+    def active_audit_state(self):
+        with self.connection() as db:
+            self.require_active_audit_state(db)
+            yield
+
     def initialize(self):
         with self.connection(initialize=True):
             pass
@@ -201,14 +331,46 @@ class AuthorityStore:
         with self._connection(write=True, restore=True) as (conn, binding):
             old = [tuple(r) for r in conn.execute("SELECT * FROM binding LIMIT 2")]
             require(len(old) == 1 and old[0][2:] != binding[2:])
+            self.reset_restore_state(conn, binding, active=False)
+
+    @contextmanager
+    def coordinate_restore(self, *, preparing):
+        """Usa o lock e o coletor originais até concluir a fase administrativa."""
+        with self._connection(write=True, restore=not preparing, nowait=True, offline=True) as (
+            db,
+            binding,
+        ):
+            old = [tuple(row) for row in db.execute("SELECT * FROM binding LIMIT 2")]
+            require(len(old) == 1 and old[0][:2] == binding[:2])
+            with self.collector_lock(recover=True) as collector:
+                if collector is None:
+                    raise BlockingIOError()
+                yield db, binding, collector
+
+    @staticmethod
+    def reset_restore_state(conn, binding, *, active, epoch=None):
+        if epoch is None:
             require(conn.execute("UPDATE policy SET epoch=epoch+1 WHERE singleton=1").rowcount == 1)
-            conn.execute(
-                """UPDATE audit_exceptions SET revoked_at=?,revoked_by='local:restore',
-                revocation_reason='authority_restored' WHERE revoked_at IS NULL""",
-                (Clock.read().utc,),
+        else:
+            require(
+                conn.execute(
+                    "UPDATE policy SET epoch=? WHERE singleton=1 AND epoch<=?", (epoch, epoch)
+                ).rowcount
+                == 1
             )
-            conn.execute("DELETE FROM grants")
-            conn.execute("DELETE FROM exports")
-            conn.execute("DELETE FROM projects")
-            conn.execute("DELETE FROM binding")
-            conn.execute("INSERT INTO binding VALUES(?,?,?,?)", binding)
+        conn.execute(
+            """UPDATE audit_exceptions SET revoked_at=?,revoked_by='local:restore',
+            revocation_reason='authority_restored' WHERE revoked_at IS NULL""",
+            (Clock.read().utc,),
+        )
+        conn.execute("DELETE FROM grants")
+        conn.execute("DELETE FROM exports")
+        conn.execute("DELETE FROM projects")
+        conn.execute(AUDIT_INSTALLATION)
+        conn.execute(
+            """INSERT INTO audit_state_installation (singleton,active) VALUES (1,?)
+            ON CONFLICT(singleton) DO UPDATE SET active=excluded.active""",
+            (int(active),),
+        )
+        conn.execute("DELETE FROM binding")
+        conn.execute("INSERT INTO binding VALUES(?,?,?,?)", binding)

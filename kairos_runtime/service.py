@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -44,6 +45,7 @@ class AgentRuntimeService:
         renew_interval: float = 10,
         cancel_timeout: float = 5,
         subscriber_backlog: int = 1024,
+        project_authority=None,
     ):
         self.store = store
         self.runtime = runtime
@@ -54,6 +56,7 @@ class AgentRuntimeService:
         self._renew_interval = renew_interval
         self._cancel_timeout = cancel_timeout
         self._backlog = subscriber_backlog
+        self._project_authority = project_authority
         self._holder = uuid.uuid4().hex
         self._tasks: dict[str, asyncio.Task] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -83,6 +86,45 @@ class AgentRuntimeService:
         parent_session_id: str | None = None,
         session_id: str | None = None,
     ) -> dict:
+        return await self._create(
+            cwd,
+            sandbox,
+            consent=consent,
+            source=source,
+            parent_session_id=parent_session_id,
+            session_id=session_id,
+        )
+
+    async def create_project(self, project_id: str, revision: str, session_id=None) -> dict:
+        from kairos_tools.audit_store import AuthorityDenied
+        from kairos_tools.authorization import WEB_PROJECT_OPERATOR
+
+        if self._project_authority is None:
+            raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
+        try:
+            project = await asyncio.to_thread(
+                self._project_authority.runtime_project,
+                WEB_PROJECT_OPERATOR,
+                project_id,
+                revision,
+            )
+            return await self._create(
+                project.cwd, "read_only", source="web", session_id=session_id, project=project
+            )
+        except AuthorityDenied:
+            raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
+
+    async def _create(
+        self,
+        cwd,
+        sandbox,
+        *,
+        consent=False,
+        source,
+        parent_session_id=None,
+        session_id=None,
+        project=None,
+    ):
         session_id = uuid.uuid4().hex if session_id is None else session_id
         if not isinstance(session_id, str) or not session_id.strip() or ":" in session_id:
             raise RuntimeErrorInfo("invalid_event", "identidade de sessão inválida", False)
@@ -111,6 +153,10 @@ class AgentRuntimeService:
                     raise RuntimeErrorInfo(
                         "idempotency_conflict", "identidade de sessão conflitante", False
                     )
+                if await self.store.session_project(session_id) != project:
+                    raise RuntimeErrorInfo(
+                        "idempotency_conflict", "vínculo de projeto conflitante", False
+                    )
                 return previous
             session = RuntimeSession(session_id, "codex", cwd, sandbox)
             await self.store.create_session(
@@ -120,6 +166,8 @@ class AgentRuntimeService:
                 allowed_directories=self._roots(),
                 broad_enabled=self._broad(),
                 consent=consent,
+                project=project,
+                project_authority=self._project_authority,
             )
             # An unbound recovering row is durable evidence of an uncertain thread/start.
             await self.store.session_state(session_id, "recovering")
@@ -180,7 +228,10 @@ class AgentRuntimeService:
         async with self._lock(session_id):
             # Admission checks an existing key before lifecycle state, including interrupted.
             await self._authorize(session_id)
-            turn_id = await self.store.admit(session_id, idempotency_key, content)
+            await self._expire_tasks(session_id)
+            turn_id = await self.store.admit(
+                session_id, idempotency_key, content, project_authority=self._project_authority
+            )
             turn = await self.store.get_turn(turn_id)
             if turn["state"] == "queued" and turn_id not in self._tasks:
                 await self.leases.enqueue(turn_id)
@@ -190,6 +241,14 @@ class AgentRuntimeService:
                 self._spawn(turn_id, self._execute(turn_id))
                 self._wake(session_id)
             return turn_id
+
+    async def _expire_tasks(self, session_id):
+        """Apply task deadlines to turns never dispatched; the store owns the terminal."""
+        for turn_id in await self.store.expired_undispatched_tasks(time.time()):
+            if (await self.store.get_turn(turn_id))["session_id"] != session_id:
+                continue
+            if await self.store.settle_undispatched_task(turn_id, time.time, cancel=False):
+                self._wake(session_id)
 
     def _spawn(self, turn_id, coroutine):
         task = asyncio.create_task(coroutine)
@@ -224,6 +283,8 @@ class AgentRuntimeService:
 
     async def _execute(self, turn_id):  # noqa: PLR0912 - resume and dispatch fencing stay in one boundary
         turn = await self.store.get_turn(turn_id)
+        if turn.get("runtime_task_id") is not None:
+            return
         generation = None
         heartbeat = None
         try:
@@ -606,6 +667,14 @@ class AgentRuntimeService:
             if await self.leases.cancel_queued(turn_id):
                 self._wake(session_id)
                 return
+            if turn.get(
+                "runtime_task_id"
+            ) is not None and await self.store.settle_undispatched_task(
+                turn_id, time.time, cancel=True
+            ):
+                # Never dispatched: cancelling has no external effect to confirm.
+                self._wake(session_id)
+                return
             if turn["external_turn_id"] is None:
                 task = self._tasks.get(turn_id)
                 if task:
@@ -714,6 +783,12 @@ class AgentRuntimeService:
             await self.store.session_state(session["session_id"], "interrupted")
         for turn in await self.store.nonterminal_turns():
             if turn["id"] in self._tasks:
+                continue
+            if turn.get("runtime_task_id") is not None and turn["send_state"] == "not_sent":
+                if turn["state"] == "queued" and await self.store.settle_undispatched_task(
+                    turn["id"], time.time, cancel=False
+                ):
+                    self._wake(turn["session_id"])
                 continue
             try:
                 session = await self._authorize(turn["session_id"])

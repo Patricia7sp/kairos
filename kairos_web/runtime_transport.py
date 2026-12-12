@@ -10,6 +10,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from kairos_runtime import RuntimeErrorInfo, public_error
 from kairos_runtime.wire import runtime_event_to_json
+from kairos_web.assistant_api import project_session_access
 
 __all__ = ["runtime_event_to_json", "runtime_websocket_session"]
 
@@ -20,10 +21,19 @@ async def runtime_websocket_session(websocket: WebSocket, client) -> None:
     try:
         message = await websocket.receive_json()
         session_id, cursor = _subscription(message)
+        failure, bound = await project_session_access(websocket, session_id)
+        if failure is not None:
+            await websocket.close(1013 if failure.status_code == 503 else 1008)
+            return
         subscription = client.subscribe(session_id, cursor)
 
         async def forward_events() -> None:
             async for event in subscription:
+                if bound:
+                    failure, _ = await project_session_access(websocket, session_id)
+                    if failure is not None:
+                        await websocket.close(1013 if failure.status_code == 503 else 1008)
+                        return
                 await websocket.send_text(
                     json.dumps(runtime_event_to_json(event), ensure_ascii=False, sort_keys=True)
                 )

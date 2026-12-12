@@ -81,6 +81,19 @@ class RuntimeTurnRequest(_StrictModel):
         return _nonblank(value, info.field_name)
 
 
+class RuntimeProjectCreateRequest(_StrictModel):
+    project_id: str = Field(
+        pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
+    )
+    revision: str = Field(pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
+    session_id: str | None = None
+
+    @field_validator("session_id")
+    @classmethod
+    def nonblank_session_id(cls, value: str | None):
+        return None if value is None else _nonblank(value, "session_id")
+
+
 class RuntimeCancelRequest(_StrictModel):
     turn_id: str
 
@@ -200,6 +213,8 @@ def _runtime_error(exc: RuntimeErrorInfo) -> JSONResponse:
         "thread_missing",
     }:
         status = 503
+    elif exc.code == "project_not_found":
+        return JSONResponse({"error": "project_not_found"}, status_code=404)
     elif exc.code in {"invalid_directory", "invalid_policy", "invalid_event", "sequence_gap"}:
         status = 422
     else:
@@ -233,6 +248,13 @@ def _validated_response(value, schema):
     return parsed.model_dump()
 
 
+def bound_project(project_id, revision):
+    """Rótulo público de uma sessão vinculada, no lugar do caminho da exportação."""
+    if isinstance(project_id, str) and isinstance(revision, str):
+        return {"id": project_id, "revision": revision}
+    return None
+
+
 def _session_response(value):
     if isinstance(value, JSONResponse):
         return value
@@ -240,12 +262,15 @@ def _session_response(value):
         return _runtime_error(
             RuntimeErrorInfo("invalid_event", "resposta de runtime inválida", False)
         )
+    project = bound_project(value.get("project_id"), value.get("project_revision"))
     return {
         "session_id": value["session_id"],
         "execution_kind": "agent_runtime",
         "runtime_kind": value.get("runtime_kind", "codex"),
-        "cwd": value.get("requested_cwd", value.get("canonical_cwd")),
-        "canonical_cwd": value.get("canonical_cwd"),
+        # Sessão vinculada: o caminho local da exportação fica nos serviços.
+        "cwd": None if project else value.get("requested_cwd", value.get("canonical_cwd")),
+        "canonical_cwd": None if project else value.get("canonical_cwd"),
+        "project": project,
         "sandbox": value.get("sandbox_profile"),
         "state": value.get("state"),
         "external_thread_id": value.get("external_thread_id"),
@@ -290,7 +315,11 @@ async def runtime_logout(request: Request):
 
 
 @router.post("/sessions")
-async def runtime_session_create(payload: RuntimeSessionCreateRequest, request: Request):
+async def runtime_session_create(
+    payload: RuntimeSessionCreateRequest | RuntimeProjectCreateRequest, request: Request
+):
+    if isinstance(payload, RuntimeProjectCreateRequest):
+        return await _create_project_session(payload, request)
     return _session_response(
         await _call(
             request,
@@ -300,6 +329,25 @@ async def runtime_session_create(payload: RuntimeSessionCreateRequest, request: 
             consent=payload.consent,
             source="web",
             parent_session_id=payload.parent_session_id,
+            session_id=payload.session_id,
+        )
+    )
+
+
+async def _create_project_session(payload: RuntimeProjectCreateRequest, request: Request):
+    from kairos_web.assistant_api import browser_operator, trusted_project_origin
+
+    operator = browser_operator(request)
+    if operator is None:
+        return JSONResponse({"error": "invalid_session_token"}, status_code=401)
+    if not trusted_project_origin(request):
+        return JSONResponse({"error": "invalid_origin"}, status_code=403)
+    return _session_response(
+        await _call(
+            request,
+            "create_project",
+            payload.project_id,
+            payload.revision,
             session_id=payload.session_id,
         )
     )
