@@ -72,7 +72,8 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | UI-2 | Menu com `aria-expanded` preso em `app.js` (390 e 900 px) | Astra | aguarda | merge de E2-L | harness verde |
 | UI-3 | Tela Runtime consulta `/api/runtime/account` (503) com o runtime desabilitado | Astra ou Codex | aguarda | merge de E2-L (`views/runtime.js`, `runtime_api.py`) | `npm test --prefix qa` verde |
 | QA-CI | Incluir `npm test --prefix qa` no `scripts/ci.sh` e no CI | Orquestrador | aguarda | UI-3 corrigido (a suíte precisa nascer verde; vermelho permanente esconde regressão nova) | job verde no CI |
-| V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | corrigindo as ressalvas do Fable: verificador de redação fraco, limiares decorativos, saída 0 quando inconclusivo | — | vazamento parcial e política sempre PASS recusados; comparação candidato × baseline |
+| V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | PR #154 em rascunho (`79af032`); duas rodadas do Fable, ressalvas tratadas; baseline inconclusivo (4 aprovados, 8 indisponíveis) | — | proveniência e candidato defeituoso verificados pelo orquestrador |
+| V0-ganchos | Ganchos de produção para os 8 cenários indisponíveis | Opus | aguarda | E4.1–E4.3, E1.5 | novo baseline com os cenários executados |
 | ENV-1 | `uv run pytest` falhava na coleta (4 módulos importam `scripts`) | Orquestrador | PR #152 em rascunho | — | coleta de 4.720 testes; os 4 módulos com 39 aprovados |
 | ENV-2 | A suíte local falha em 5 testes e 3 erros também na `main` limpa: Codex 0.177.3 no PATH ≠ 0.154.0 fixado; fixtures v8/v10 exigem `scripts/prepare-skill-v*.sh`; `KeyError: runtime_client` | Orquestrador | pronto | — | documentar o preparo do ambiente local ou isolar o binário fixado |
 | SEC-1 | Callback de aprovação do Telegram ignorava allowlist e canal desabilitado (alta) | Orquestrador | PR #153 em rascunho | — | 3 testes RED→GREEN; 78 testes de Telegram e inbound |
