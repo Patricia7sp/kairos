@@ -854,6 +854,12 @@ def cmd_model(args) -> int:
     return asyncio.run(run_model_command(_home(), args))
 
 
+def cmd_security_events(args) -> int:
+    from kairos_cli.security_events import run_security_events
+
+    return run_security_events(_home(), args)
+
+
 def cmd_logs(args) -> int:
     from kairos_cli.logs import run_logs
 
@@ -1089,6 +1095,7 @@ HANDLERS = {
     "setup": cmd_setup,
     "insights": cmd_insights,
     "logs": cmd_logs,
+    "security-events": cmd_security_events,
     "model": cmd_model,
     "run": cmd_run,
     "chat": cmd_run,

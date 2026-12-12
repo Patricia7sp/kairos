@@ -1,0 +1,112 @@
+"""`kairos security-events` lê, investiga e retém pelo mesmo caminho das funções."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from kairos_cli.main import main
+from kairos_security.events import SecurityContext, emit_security_event, security_context
+
+
+def _run(*argv: str) -> tuple[int, str]:
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        code = main(list(argv))
+    return code, output.getvalue()
+
+
+class SecurityEventsCliTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name)
+        patcher = mock.patch.dict(os.environ, {"KAIROS_HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def deny(self, when: datetime):
+        context = SecurityContext(
+            home=self.home,
+            session_id="s1",
+            project_id="proj-a",
+            task_id="t1",
+            policy_revision="pol",
+            config_revision="cfg",
+        )
+        with security_context(context):
+            emit_security_event(
+                "workspace.denied",
+                result="denied",
+                reason="outside_root",
+                target_ref="workspace",
+                clock=lambda: when,
+            )
+
+    def test_reading_commands_report_absence_without_creating_state(self):
+        for argv in (
+            ("security-events", "list", "--json"),
+            ("security-events", "timeline", "--project", "proj-a", "--json"),
+            ("security-events", "investigate", "--json"),
+            ("security-events", "retention", "--json"),
+        ):
+            with self.subTest(argv=argv):
+                code, out = _run(*argv)
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(out)["state"], "unavailable")
+        self.assertFalse((self.home / "logs").exists())
+
+    def test_list_timeline_and_investigate_read_real_events(self):
+        now = datetime.now(UTC)
+        for seconds in range(6):
+            self.deny(now - timedelta(minutes=5, seconds=seconds))
+        code, out = _run("security-events", "list", "--project", "proj-a", "--json")
+        self.assertEqual((code, len(json.loads(out)["events"])), (0, 6))
+        code, out = _run("security-events", "timeline", "--project", "proj-a")
+        self.assertEqual(code, 0)
+        self.assertIn("workspace.denied", out)
+        code, out = _run("security-events", "investigate", "--json")
+        rules = {item["rule"] for item in json.loads(out)["hypotheses"]}
+        self.assertEqual(code, 0)
+        self.assertIn("denial_burst", rules)
+
+    def test_hold_retention_and_release_round_trip(self):
+        old = datetime.now(UTC) - timedelta(days=45)
+        self.deny(old)
+        day = old.date().isoformat()
+        code, _ = _run("security-events", "hold", "--id", "inc-9", "--start", day, "--end", day)
+        self.assertEqual(code, 0)
+        code, out = _run("security-events", "retention", "--apply", "--json")
+        segments = {item["day"]: item["state"] for item in json.loads(out)["segments"]}
+        self.assertEqual((code, segments[day]), (0, "held"))
+        self.assertEqual(_run("security-events", "release", "--id", "inc-9")[0], 0)
+        self.assertEqual(_run("security-events", "release", "--id", "inc-9")[0], 1)
+        code, out = _run("security-events", "retention", "--apply", "--json")
+        self.assertIn(date.fromisoformat(day).isoformat(), json.loads(out)["scheduled"])
+
+    def test_invalid_hold_is_refused(self):
+        code, out = _run(
+            "security-events",
+            "hold",
+            "--id",
+            "../x",
+            "--start",
+            "2026-01-02",
+            "--end",
+            "2026-01-01",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("Erro", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
