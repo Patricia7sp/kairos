@@ -35,12 +35,13 @@ function geometria() {
   return { cortes, sobreposicoes, estados, overflow: document.documentElement.scrollWidth - innerWidth };
 }
 
-test('auditoria do menu', async ({ painel: page }, info) => {
+test('auditoria do menu', async ({ painel: { page, erros } }, info) => {
   const rotas = await page.locator('nav [data-rota]').evaluateAll(links => links.map(a => a.dataset.rota));
   expect(rotas).toEqual(expect.arrayContaining(['chat', 'visao-geral', 'modelos', 'provedores',
     'agendamentos', 'sessoes', 'ferramentas', 'registros', 'integracoes', 'experiencias', 'skills', 'ajustes', 'runtime']));
   for (const id of rotas) {
     await test.step(id, async () => {
+      const inicio = erros.length;
       await page.evaluate(() => {
         window.transicoes = new Set();
         window.observador = new MutationObserver(() => {
@@ -57,6 +58,11 @@ test('auditoria do menu', async ({ painel: page }, info) => {
       const axe = violations.filter(v => ['serious', 'critical'].includes(v.impact))
         .map(({ id, impact, nodes }) => ({ id, impact, nodes: nodes.map(n => [n.target, n.failureSummary]) }));
       const medidas = await page.evaluate(geometria);
+      medidas.erros = erros.slice(inicio);
+      medidas.menu = await page.evaluate(() => ({
+        aberto: document.querySelector('[data-sidebar]').dataset.open,
+        anunciado: document.querySelector('[data-menu]').getAttribute('aria-expanded'),
+      }));
       medidas.transicoes = await page.evaluate(() => {
         window.observador.disconnect();
         return [...window.transicoes];
@@ -70,7 +76,7 @@ test('auditoria do menu', async ({ painel: page }, info) => {
   }
 });
 
-test('teclado, formulários, filtros e persistência', async ({ painel: page }) => {
+test('teclado, formulários, filtros e persistência', async ({ painel: { page } }) => {
   const menu = page.locator('[data-menu]');
   if (await menu.isVisible()) await menu.press('Enter');
   await page.locator('nav [data-rota=visao-geral]').focus();
@@ -81,11 +87,17 @@ test('teclado, formulários, filtros e persistência', async ({ painel: page }) 
   await page.keyboard.press('Enter');
   await expect(page.locator('nav [aria-current=page]')).toHaveAttribute('data-rota', id);
   if (id !== 'agendamentos') await abrir(page, 'agendamentos');
-  await page.locator('[data-blueprint-use]').first().click();
+  const usar = page.locator('[data-blueprint-use]').first();
+  await usar.click();
   const formulario = page.locator('[data-blueprint-form-inner]');
   await expect(formulario).toBeVisible();
+  await expect(formulario.locator(':focus')).toBeInViewport();
   await formulario.getByText('Cancelar').click();
   await expect(formulario).toBeHidden();
+  await expect(usar).toBeFocused();
+  await abrir(page, 'integracoes');
+  await page.getByRole('tab', { name: 'Webhooks' }).click();
+  await expect(page.locator('[data-wh-enabled]')).toHaveAccessibleName(/webhooks/i);
   await abrir(page, 'ferramentas');
   const grupo = page.locator('[data-tools-group]');
   await grupo.selectOption({ index: 1 });

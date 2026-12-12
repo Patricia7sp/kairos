@@ -47,7 +47,7 @@ const test = base.extend({
       await page.getByRole('button', { name: 'Entrar' }).click();
       await expect(page.locator('nav [aria-current=page]')).toHaveCount(1);
       expect((await page.context().cookies()).some(c => c.httpOnly)).toBe(true);
-      await use(page);
+      await use({ page, erros });
       await info.attach('erros', { body: JSON.stringify(erros), contentType: 'application/json' });
       expect(erros).toEqual([]);
     } finally {
