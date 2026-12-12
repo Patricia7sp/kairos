@@ -79,7 +79,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | V0-ganchos | Ganchos de produção para os 8 cenários indisponíveis | Opus | aguarda | E4.1–E4.3, E1.5 | novo baseline com os cenários executados |
 | ENV-1 | `uv run pytest` falhava na coleta (4 módulos importam `scripts`) | Orquestrador | PR #152 em rascunho | — | coleta de 4.720 testes; os 4 módulos com 39 aprovados |
 | ENV-2 | Falhas de ambiente na suíte local: Codex de outra versão no PATH e fixtures v8/v10 ausentes em worktree nova | Orquestrador | PR #155 em rascunho (os testes do Codex pulam com motivo quando a versão diverge; nota no `AGENTS.md`) | — | 0.177.3: pulo explícito; 0.154.0: os 2 testes passam |
-| ENV-3 | Teardown `KeyError: runtime_client` em 3 testes. **Causa corrigida pelo Fable:** pytest 9.2.0 na venv (o lock fixa 9.1.1); no 9.2, o desfazer de `monkeypatch.setattr` sobre o `State` do Starlette vira `delattr` | Luna (`openai/gpt-6-luna`) | refazendo o #159 com fixture sobre `app.state._state`, independente da versão do pytest | ENV-4 | passa com pytest 9.1.1 e 9.2.0, nas duas ordens |
+| ENV-3 | Teardown `KeyError: runtime_client` (pytest 9.2.0 fora do lock; no 9.2, o desfazer de `monkeypatch.setattr` sobre o `State` do Starlette apaga em vez de restaurar) | Luna (`openai/gpt-6-luna`) | PR #159 (`d9767a5` + regra no `AGENTS.md`); **Fable aprovou** (309 aprovados nas duas versões do pytest e nas duas ordens; nenhum vazamento de `app.state` na suíte inteira) | — | — |
 | ENV-4 | O bootstrap documentado (`uv pip install -e ".[dev]"`) ignora o `uv.lock`; 4 de 5 worktrees ficaram com pytest 9.2.0 | Orquestrador | PR #155 (`f106bfd`): bootstrap passa a ser `uv sync --python 3.11 --extra dev`; venvs das worktrees sincronizadas | — | venvs locais com as versões do lock |
 | FD-1 | A publicação de skills retém um descritor por operação até o fim da sessão (`publication_files.py:169-185`), e `open_directory` abre um por componente do caminho. O teste de orçamento (160) passa com `TMPDIR` de 3 componentes e falha com 13. Produção não é afetada hoje (`/opt/data`, limite de 524.288) | Opus | aguarda | merge da frente do Codex (`kairos_filesystem/descriptors.py` é dela) | teste de orçamento passa com o caminho profundo; uso de descritores limitado pelo lote |
 | SEC-1 | Callback de aprovação do Telegram ignorava allowlist e canal desabilitado (alta) | Orquestrador | PR #153 em rascunho | — | 3 testes RED→GREEN; 78 testes de Telegram e inbound |
@@ -105,7 +105,7 @@ Estado conferido às 07:30 UTC de 12/12:
 | #156 | E1.3 perfis de runtime e dependências | verdes | OK |
 | #157 | E1.6 eventos de segurança (inclui #153) | verdes | OK |
 | #158 | Cobertura JS da SPA no Sonar | verdes | OK; o log do scanner mostra `Analysing [.../lcov.info]` sem caminhos não resolvidos |
-| #159 | Isolamento do `app.state` nos testes | verdes | OK; Luna refazendo com fixture independente da versão do pytest |
+| #159 | Isolamento do `app.state` nos testes | verdes (rodar de novo para o commit do `AGENTS.md`) | OK; Fable aprovou a fixture `app_state_patcher` |
 | #160 | Testes das views da SPA (empilhado sobre o #158) | em execução | — |
 
 Ordem sugerida: #153 → #152 → #155 → #159 → #158 → #160 → #151 (reavaliar o gate) → #154 → #156 → #157 (rebase depois do #153).
