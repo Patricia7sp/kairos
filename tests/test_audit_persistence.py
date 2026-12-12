@@ -246,3 +246,22 @@ def test_migracao_nao_anexa_temp_e_conexao_segue_elegivel_ao_memo(tmp_path, star
             assert observe_database_stamp(db).eligible
         finally:
             db.rollback()
+
+
+def test_migracao_17_preserva_o_pedido_de_cancelamento(tmp_path):
+    with closing(connect(tmp_path / "state.db")) as db:
+        migrate(db, target=16)
+        db.create_function("kairos_audit_writer", 0, lambda: 1)
+        with db:
+            db.execute(
+                """INSERT INTO audit_runs(id,principal,project,revision,profile,idempotency_key,
+                scope_digest,started_at,ended_at,execution_state,policy_outcome,collector_device,
+                collector_inode,cancel_requested_at) VALUES ('run_a','p','proj','r',
+                'snapshot_static','k','d',1.0,3.0,'cancelled','unknown',5,6,2.0)"""
+            )
+        migrate(db)
+        row = db.execute(
+            "SELECT execution_state,collector_device,collector_inode,cancel_requested_at,ended_at "
+            "FROM audit_runs WHERE id='run_a'"
+        ).fetchone()
+    assert tuple(row) == ("cancelled", 5, 6, 2.0, 3.0)
