@@ -90,10 +90,16 @@ verifica o foco no DOM após o POST simulado e a atualização do catálogo. O
 Playwright mantém o fluxo real de cancelamento. A injeção de executáveis ausentes
 para cada `spawn` produziu falhas de teste com `ENOENT` nos dois casos.
 
+Uma execução paralela sob carga falhou no Chromium (`ERR_INSUFFICIENT_RESOURCES`).
+A configuração agora usa um worker. Para a confirmação, usei `TMPDIR` em
+`qa/test-results-tmp` na worktree e separei as evidências com
+`--output=test-results-final`. O caminho temporário deve ser curto para caber
+no limite do socket Unix do runtime.
+
 | Comando | Saída | Resultado |
 |---|---:|---|
-| `npm test --prefix qa` (com o host do runtime desde `c4b98f4`) | 1 | 3 fluxos aprovados; 3 auditorias reprovadas apenas por `/api/runtime/account` 503 em `#/runtime`; `/api/runtime/status` sem erro |
-| `npm run resumo --prefix qa` | 0 | Leu 39 combinações. Falha se não encontrar nenhuma; a aprovação dos achados cabe ao Playwright. |
+| `npm test --prefix qa -- --output=test-results-final` | 1 | 3 fluxos aprovados; 3 auditorias reprovadas apenas por `/api/runtime/account` 503 em `#/runtime`; `/api/runtime/status` sem erro |
+| `npm run resumo --prefix qa -- test-results-final` | 0 | Leu 39 combinações. Falha se não encontrar nenhuma; a aprovação dos achados cabe ao Playwright. |
 | `npm run resumo --prefix qa -- node_modules` | 1 | Controle negativo: nenhuma combinação coletada |
 | `npm test --prefix web` | 0 | 227/227 testes, 18 arquivos |
 | `npx --prefix web tsc --noEmit -p web` | 0 | Sem diagnósticos |

@@ -1,6 +1,8 @@
 const { defineConfig } = require('@playwright/test');
 
 module.exports = defineConfig({
+  // Cada largura mantém Chromium, Web e host do runtime durante a coleta do axe.
+  workers: 1,
   timeout: 300000,
   use: { trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [390, 900, 1400].map(width => ({
