@@ -15,11 +15,12 @@ genérico. A decisão é ``evaluate_audit_change(previous, current)``:
   política e as mesmas versões de detector.
 - O mesmo relatório com outro horário/duração → sem alerta e sem LLM.
 
-Granularidade: um ``SecurityReport`` traz fingerprints, então a comparação é
-por achado. O ``AuditRun`` do E1.5 só publica contagens por severidade; aí a
-comparação é por contagem (``granularity="counts"``) — um achado trocado por
-outro de mesma severidade não é distinguível até o E1.5 publicar identidades
-de achado sanitizadas no resultado.
+Granularidade: um ``SecurityReport`` traz fingerprints e o ``AuditRun`` traz,
+por achado, uma ``ref`` sanitizada (E1.5); a comparação é por achado. Execuções
+antigas sem a identificação, ou acima do teto do E1.5 (``findings: None``),
+caem na comparação por contagem (``granularity="counts"``), em que uma troca de
+achado dentro da mesma severidade não é distinguível. O resumo volta a ser por
+achado assim que nenhum achado aberto ficar sem identificação.
 """
 
 from __future__ import annotations
@@ -67,7 +68,8 @@ _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _IDENT = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _PROJECT = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
 _REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
-_FINGERPRINT = re.compile(r"[a-f0-9]{64}")
+#: Fingerprint do SecurityReport (64) ou ``ref`` do AuditRun (32, E1.5).
+_FINGERPRINT = re.compile(r"[a-f0-9]{64}|[a-f0-9]{32}")
 #: Sobre a coleta de recuperação: contar além disto não informa mais nada.
 _MAX_MISSED = 100_000
 
@@ -327,7 +329,13 @@ def _from_run(run) -> AuditSummary | AuditFailure:
     result = run.result
     if result is None:
         return AuditFailure(run.error_code or f"audit_{run.execution_state}")
+    # Execuções anteriores à identificação por achado não têm ``findings``;
+    # ``None`` = acima do teto. Nos dois casos, comparação por contagem.
+    refs = result.get("findings") if isinstance(result, dict) else None
     try:
+        identified = None
+        if refs is not None:
+            identified = _pairs([[item["ref"], item["severity"]] for item in refs])
         coverage = tuple(
             (check["id"], check["state"], check["error"], check["detector_version"])
             for check in result["checks"]
@@ -353,6 +361,13 @@ def _from_run(run) -> AuditSummary | AuditFailure:
         return AuditFailure("invalid_result")
     if summary.coverage_complete != bool(result.get("coverage_complete")):
         return AuditFailure("invalid_result")
+    if identified is not None:
+        counts: dict[str, int] = {}
+        for _ref, severity in identified:
+            _bump(counts, severity)
+        summary = replace(
+            summary, granularity="fingerprint", findings=identified, counts=_count_tuple(counts)
+        )
     return summary
 
 
@@ -497,6 +512,18 @@ def evaluate_audit_change(previous: AuditSummary | None, current) -> AuditChange
             counts=_count_tuple(open_counts),
             resolved_counts=_count_tuple(pool),
         )
+        identified = dict(observed.counts) if observed.granularity == "fingerprint" else None
+        if identified is not None and all(
+            open_counts.get(s, 0) <= identified.get(s, 0) for s in _SEVERITIES
+        ):
+            # Migração de um resumo por contagem: todo achado aberto está
+            # identificado agora, então a próxima comparação é por achado.
+            summary = replace(
+                summary,
+                granularity="fingerprint",
+                findings=observed.findings,
+                counts=observed.counts,
+            )
 
     if not can_resolve and (
         _OUTCOME_RANK[previous.policy_outcome] > _OUTCOME_RANK[summary.policy_outcome]

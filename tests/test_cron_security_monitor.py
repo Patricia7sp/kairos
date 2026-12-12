@@ -612,3 +612,109 @@ def test_ancora_ausente_ou_relativa_e_falha_visivel(installed, monkeypatch):
         asyncio.run(Scheduler(installed.home, Service()).tick())
         status = security_status(installed.store.get(installed.job["id"]))
         assert status["summary"]["failure"] == "audit_unavailable"
+
+
+# -- comparação por achado com a identificação do AuditRun ------------------
+
+
+def run_with(findings, *, refs=True, complete=True):
+    """AuditRun terminal no formato do E1.5; ``refs=False`` = execução antiga."""
+    counts = {s.value: 0 for s in Severity}
+    for _ref, severity in findings:
+        counts[severity] += 1
+    result = {
+        "profile_version": 1,
+        "policy_version": 2,
+        "threshold": "high",
+        "coverage_complete": complete,
+        "checks": [
+            {
+                "id": cid,
+                "state": "completed" if complete else "failed",
+                "error": None if complete else "read_error",
+                "detector_version": scanner.DETECTOR_VERSIONS.get(cid),
+            }
+            for cid in CHECKS
+        ],
+        "counts": counts,
+    }
+    if refs:
+        result["findings"] = [
+            {"ref": ref * 32, "severity": severity, "check": "snapshot_sast", "rule": "SEC-SRC-001"}
+            for ref, severity in findings
+        ]
+    return SimpleNamespace(
+        profile="snapshot_static",
+        execution_state="completed" if complete else "partial",
+        policy_outcome="pass",
+        error_code=None,
+        result=result,
+    )
+
+
+def test_troca_de_achado_na_mesma_severidade_alerta():
+    base = evaluate_audit_change(None, run_with([("a", "medium")])).summary
+    assert base.granularity == "fingerprint"
+    swapped = evaluate_audit_change(base, run_with([("b", "medium")]))
+    assert swapped.alert and "new_finding" in swapped.reasons
+    assert swapped.new == {"medium": 1} and swapped.resolved == {"medium": 1}
+
+
+def test_agravamento_e_reincidencia_por_identificacao_do_audit_run():
+    base = evaluate_audit_change(None, run_with([("a", "low")])).summary
+    worse = evaluate_audit_change(base, run_with([("a", "high")]))
+    assert worse.alert and worse.aggravated == {"high": 1} and worse.new == {}
+    gone = evaluate_audit_change(worse.summary, run_with([]))
+    back = evaluate_audit_change(gone.summary, run_with([("a", "high")]))
+    assert back.recurring == {"high": 1}
+
+
+def test_execucao_antiga_sem_identificacao_compara_por_contagem_e_depois_migra():
+    old = evaluate_audit_change(None, run_with([("a", "medium")], refs=False)).summary
+    assert old.granularity == "counts"
+    # Mesmo estado, agora identificado: sem alerta, e a comparação passa a ser
+    # por achado (a troca seguinte na mesma severidade é vista).
+    migrated = evaluate_audit_change(old, run_with([("a", "medium")]))
+    assert not migrated.alert and migrated.summary.granularity == "fingerprint"
+    swapped = evaluate_audit_change(migrated.summary, run_with([("b", "medium")]))
+    assert swapped.alert and "new_finding" in swapped.reasons
+
+
+def test_migracao_com_cobertura_parcial_nao_perde_achado_carregado():
+    old = evaluate_audit_change(None, run_with([("a", "high")], refs=False)).summary
+    partial = evaluate_audit_change(old, run_with([], complete=False))
+    assert partial.summary.counts == (("high", 1),) and partial.resolved == {}
+    assert partial.summary.granularity == "counts"
+
+
+def test_identificacao_ausente_por_teto_cai_para_contagem():
+    capped = run_with([("a", "medium")])
+    capped.result["findings"] = None
+    assert evaluate_audit_change(None, capped).summary.granularity == "counts"
+
+
+def test_tick_real_alerta_troca_de_achado_na_mesma_severidade(audit, monkeypatch):
+    store, job = create_job(audit)
+    activate_security_audit_job(store, audit.authority, job["id"], grant=audit.selectors["grant"])
+    inspect = scanner.audit_snapshot
+
+    def with_(ident):
+        def scan(snapshot):
+            found = inspect(snapshot)
+            found.findings.append(finding(ident, Severity.MEDIUM))
+            return found
+
+        return scan
+
+    monkeypatch.setattr(scanner, "audit_snapshot", with_("A"))
+    make_due(store, job["id"], NOW)
+    llm = Service()
+    tick(audit, llm, NOW)
+    assert len(llm.envelopes) == 1  # linha de base com achado
+    monkeypatch.setattr(scanner, "audit_snapshot", with_("B"))
+    later = NOW + timedelta(hours=1)
+    make_due(store, job["id"], later)
+    tick(audit, llm, later)
+    assert len(llm.envelopes) == 2 and "new_finding" in llm.envelopes[1].content
+    summary = security_status(store.get(job["id"]))["summary"]
+    assert summary["granularity"] == "fingerprint"
