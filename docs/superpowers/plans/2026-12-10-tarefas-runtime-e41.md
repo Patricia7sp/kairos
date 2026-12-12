@@ -29,6 +29,8 @@ Criar `kairos_integration/task_service.py`, estender `kairos_tools/authorization
 - [ ] Rodar RED, implementar, repetir e validar os transportes e a matriz de escopos.
 - [x] Enriquecer o turno no painel. A fila e a recuperação legadas impedem o despacho de tarefas até existir executor com atestação. Nenhum endpoint de submissão de tarefas está habilitado.
 
+- [x] Dar saída canônica ao turno de tarefa nunca despachado. `cancel` (e `end`, que cancela os turnos da sessão) termina um turno `queued/not_sent` sem lease, fila nem evento de despacho em `cancelled`, sem contato com o runtime, e libera a sessão. O prazo do `TaskRecord` é aplicado antes de qualquer despacho, na submissão da mesma sessão e na recuperação, com terminal `failed` e evento `task_blocked` de código `deadline_exceeded`. `RuntimeStore.settle_undispatched_task` é o único escritor; não há fila nem terminalidade própria da tarefa. O despachante futuro precisa chamar a mesma operação antes de despachar. Enquanto não houver despachante nem varredura periódica, um prazo vencido só é aplicado no próximo acesso à sessão ou na recuperação. Testes em `tests/test_runtime_tasks.py`.
+
 O repositório persiste relações de uma tarefa já autorizada. A integração com o serviço de autoridade está pendente. O backend Docker atual fornece isolamento de leitura para sessões vinculadas, mas ainda precisa atestar o prazo absoluto e o escopo de ferramentas de cada tarefa para habilitar a admissão e o despacho.
 
 ## Dependência para a delegação de auditoria

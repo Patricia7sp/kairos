@@ -460,6 +460,30 @@ journals até concluir a recuperação do próprio SQLite. Durante um preparo
 pendente, use `AuditRecovery` para a reabertura. O reset isolado da autoridade
 é reservado ao procedimento anterior.
 
+Se a autoridade passou pelo reset de restauração antes de qualquer
+provisionamento, não há auditoria a reabrir: `AuditRecovery.prepare()` recusa
+com `restore_never_provisioned`, e a saída é o provisionamento inicial descrito
+acima. O provisionamento só aceita esse marcador inativo quando o inode privado
+do coletor nunca foi criado nesta autoridade; o selo de `state.db` continua
+validado. Uma instalação já provisionada segue exigindo o preparo e a
+reabertura. Com o coletor ou a trava administrativa em uso, o preparo recusa
+com `restore_busy` em vez de propagar `BlockingIOError`.
+
+As reconstruções de `audit_runs` nas migrações 15 e 17 copiam por uma tabela de
+passagem em vez de `ALTER TABLE ... RENAME`. O RENAME abria o banco `temp` na
+conexão que migra e desligava nela o `RecordMemo`, que recusa conexões com mais
+de uma base anexada.
+
+Pendências baixas da revisão de 12/12/2026, sem correção trivial e segura:
+
+- Uma queda entre publicar o selo e o commit é indistinguível de uma
+  restauração e exige a recuperação completa, que apaga projetos e concessões.
+  É intencional (`tests/test_audit_restore.py`), mas pesada; um marcador de
+  intenção antes da publicação poderia distinguir os casos.
+- O worker de auditoria herda o ambiente inteiro e não tem `RLIMIT`. Não amplia
+  privilégio (mesmo UID, sem `exec`, grant via stdin); limitar memória, CPU e
+  descritores exige medir o consumo real do detector antes de fixar tetos.
+
 - [ ] RED: submissão repetida, chave conflitante, perda de disco, cancelamento, morte durante coleta e recuperação sem reexecução incerta.
 - [ ] Persistir solicitação/escopo antes de iniciar o trabalho; offload de detector não bloqueia o loop interativo. Resultado e artefatos usam o mesmo run_id/projeto.
 - [ ] Registrar partial/failed/cancelled e manter logs sanitizados. completed com finding não é crash da tarefa.
