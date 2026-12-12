@@ -766,3 +766,45 @@ class ConfigRevisionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionDenialQuotaTests(unittest.TestCase):
+    def test_project_denials_share_the_per_minute_quota_per_session(self):
+        from kairos_security.events import GLOBAL_DENIALS_PER_MINUTE, flush_suppressed
+
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            flood = context(home, session_id="sess-flood", task_id=None)
+            other = context(home, session_id="sess-other", task_id=None)
+            outcomes = [
+                emit_security_event(
+                    "runtime.project_denied",
+                    result="denied",
+                    reason="grant_unavailable",
+                    target_ref="runtime:turn_submit",
+                    context=flood,
+                    clock=clock(),
+                ).status
+                for _ in range(150)
+            ]
+            self.assertEqual(outcomes.count("suppressed"), 150 - GLOBAL_DENIALS_PER_MINUTE)
+            separate = emit_security_event(
+                "runtime.project_denied",
+                result="denied",
+                reason="grant_unavailable",
+                target_ref="runtime:turn_submit",
+                context=other,
+                clock=clock(),
+            )
+            self.assertTrue(separate.ok)
+            flush_suppressed(home, clock=clock(NOW + timedelta(minutes=2)))
+            events = read_security_events(home, limit=500)["events"]
+            denied = [event for event in events if event["code"] == "runtime.project_denied"]
+            self.assertEqual(len(denied), GLOBAL_DENIALS_PER_MINUTE + 1)
+            (summary,) = [
+                event for event in events if event["code"] == "security_journal.suppressed"
+            ]
+            self.assertEqual(
+                (summary["target_ref"], summary["count"]),
+                ("code:runtime.project_denied", 150 - GLOBAL_DENIALS_PER_MINUTE),
+            )

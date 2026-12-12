@@ -79,7 +79,8 @@ aprovação), Slack, WhatsApp e Webhook (assinatura/token e remetente fora da
 lista), e recusas de projeto do Assistente. A admissão de turno em sessão
 vinculada recusada pelo broker gera `runtime.project_denied`, vinculado à
 sessão e ao projeto do vínculo (motivo `grant_unavailable` ou
-`export_changed`). Leitura recusada no Assistente (resumo, revisões, sessão e
+`export_changed`), com a mesma cota por minuto das negações globais contada
+por sessão; o excedente entra no resumo `security_journal.suppressed`. Leitura recusada no Assistente (resumo, revisões, sessão e
 WebSocket) e criação de sessão vinculada recusada geram
 `assistant.project_denied`, global, com motivo `read_refused` ou
 `bind_refused` e alvo fixo da superfície; o projeto pedido vem do cliente e
