@@ -178,7 +178,6 @@ class InventarioTests(_Fixture):
 
     def test_manifesto_conhecido_nao_suportado_nunca_e_inaplicavel(self):
         for name in (
-            "setup.py",
             "setup.cfg",
             "Pipfile",
             "poetry.lock",
@@ -388,6 +387,130 @@ class InventarioTests(_Fixture):
         self.assertEqual(seen, [])
 
 
+FIXTURES = Path(__file__).parent / "fixtures" / "dependency_setup_py"
+
+
+class RodadaFinalTests(_Fixture):
+    def test_setup_py_que_nao_e_manifesto_nao_bloqueia(self):
+        for fixture, where in (
+            ("kairos_cli_setup.py.txt", "kairos_cli/setup.py"),
+            ("google_workspace_setup.py.txt", "skills/google-workspace/scripts/setup.py"),
+        ):
+            with self.subTest(fixture=fixture):
+                files = {
+                    "pyproject.toml": PYPROJECT,
+                    "uv.lock": UV_LOCK,
+                    where: (FIXTURES / fixture).read_bytes(),
+                }
+                report = self.audit(files, self.recorder()[0])
+                self.assertEqual(assess_audit(report).policy_outcome, "pass")
+                self.assertEqual(
+                    self.checks(report)["dependency_inventory"].applicable_manifests, 2
+                )
+
+    def test_setup_py_de_pacote_e_manifesto_sem_suporte(self):
+        package = b'from setuptools import setup\nsetup(name="x", install_requires=["requests"])\n'
+        build_only = b'[build-system]\nrequires = ["setuptools"]\n'
+        for files in (
+            {"setup.py": package},
+            {"lib/setup.py": b"setup()\n", "lib/setup.cfg": b"[metadata]\nname = x\n"},
+            {"lib/setup.py": b"setup()\n", "lib/pyproject.toml": build_only},
+            {"SETUP.PY": package},
+        ):
+            with self.subTest(files=sorted(files)):
+                report = self.audit(files, self.recorder()[0])
+                self.assertEqual(
+                    self.checks(report)["dependency_inventory"].error,
+                    CheckError.UNSUPPORTED_MANIFEST,
+                )
+                self.assertEqual(assess_audit(report).policy_outcome, "unknown")
+
+    def test_shim_setup_py_com_dependencias_estaticas_nao_bloqueia(self):
+        shim = b"from setuptools import setup\nsetup()\n"
+        files = {"pyproject.toml": PYPROJECT, "uv.lock": UV_LOCK, "setup.py": shim}
+        report = self.audit(files, self.recorder()[0])
+        self.assertEqual(assess_audit(report).policy_outcome, "pass")
+
+    def test_nomes_sem_diferenciar_maiusculas(self):
+        source, seen = self.recorder()
+        report = self.audit({"Requirements.txt": b"Jinja2==3.1.2\n"}, source)
+        self.assertEqual(assess_audit(report).policy_outcome, "pass")
+        self.assertEqual(seen[-1], (Package("PyPI", "jinja2", "3.1.2"),))
+        for name in ("requirements/base.in", "PIPFILE"):
+            with self.subTest(name=name):
+                report = self.audit({name: b"jinja2\n"}, source)
+                self.assertEqual(
+                    self.checks(report)["dependency_inventory"].error,
+                    CheckError.UNSUPPORTED_MANIFEST,
+                )
+
+    def test_chaves_pdm_e_hatch_contam_como_declaradas(self):
+        for body in (
+            '[tool.pdm.dev-dependencies]\ntest = ["pytest"]\n',
+            '[tool.hatch.envs.default]\ndependencies = ["pytest"]\n',
+            '[tool.hatch.envs.lint]\nextra-dependencies = ["ruff"]\n',
+        ):
+            with self.subTest(body=body):
+                report = self.audit({"pyproject.toml": body.encode()}, self.recorder()[0])
+                self.assertEqual(
+                    self.checks(report)["dependency_inventory"].error, CheckError.LOCK_MISSING
+                )
+
+    def test_exclude_do_workspace_uv(self):
+        member = b'[project]\nname = "b"\nversion = "1"\ndependencies = ["markupsafe"]\n'
+        root = (
+            PYPROJECT
+            + b'\n[tool.uv.workspace]\nmembers = ["packages/*"]\nexclude = ["packages/b"]\n'
+        )
+        files = {"pyproject.toml": root, "uv.lock": UV_LOCK, "packages/b/pyproject.toml": member}
+        report = self.audit(files, self.recorder()[0])
+        self.assertEqual(self.checks(report)["dependency_inventory"].error, CheckError.LOCK_MISSING)
+
+    def test_negacao_em_workspaces_npm(self):
+        member = b'{"name": "a", "dependencies": {"left-pad": "^1"}}'
+        root = b'{"name": "web", "workspaces": ["packages/*", "!packages/a"]}'
+        files = {
+            "package.json": root,
+            "package-lock.json": PACKAGE_LOCK,
+            "packages/a/package.json": member,
+        }
+        report = self.audit(files, self.recorder()[0])
+        self.assertEqual(self.checks(report)["dependency_inventory"].error, CheckError.LOCK_MISSING)
+
+    def test_versao_local_casa_com_advisory_da_versao_publica(self):
+        lock = UV_LOCK.replace(b'version = "3.1.2"', b'version = "3.1.2+cpu"')
+        files = {"pyproject.toml": PYPROJECT, "uv.lock": lock}
+        for versions, expected in (
+            (["3.1.2"], "fail"),
+            (["3.1.2+cpu"], "fail"),
+            (["3.1.2+cu118"], "pass"),
+        ):
+            with self.subTest(versions=versions):
+                advisory = dict(JINJA_ADVISORY, versions=versions)
+                report = self.audit(files, _database(self.database_path, [advisory]))
+                self.assertEqual(assess_audit(report).policy_outcome, expected)
+
+    def test_generated_at_precisa_ser_data_real_e_passada(self):
+        for value in (
+            "9999-99-99",
+            "2026-02-30",
+            "2026-13-01T00:00:00Z",
+            "2999-01-01",
+            "2999-01-01T00:00:00Z",
+        ):
+            with self.subTest(value=value):
+                self.database_path.write_text(
+                    database_document([], generated_at=value), encoding="utf-8"
+                )
+                report = self.audit(
+                    {"pyproject.toml": PYPROJECT, "uv.lock": UV_LOCK},
+                    LocalAdvisoryDatabase(self.database_path),
+                )
+                self.assertEqual(
+                    self.checks(report)["dependency_advisories"].error, CheckError.INVALID_RESULT
+                )
+
+
 class VersaoTests(unittest.TestCase):
     def test_pep440_normaliza_para_igualdade(self):
         for left, right in (
@@ -401,6 +524,9 @@ class VersaoTests(unittest.TestCase):
             with self.subTest(left=left):
                 self.assertEqual(Package("PyPI", "x", left), Package("PyPI", "x", right))
         self.assertNotEqual(Package("PyPI", "x", "1.0"), Package("PyPI", "x", "1.0.1"))
+        self.assertNotEqual(Package("PyPI", "x", "1!1.0"), Package("PyPI", "x", "1.0"))
+        self.assertNotEqual(Package("PyPI", "x", "1.0+cpu"), Package("PyPI", "x", "1.0"))
+        self.assertNotEqual(Package("PyPI", "x", "1.0+cpu"), Package("PyPI", "x", "1.0+cu118"))
         with self.assertRaises(ValueError):
             Package("PyPI", "x", "1.*")
 

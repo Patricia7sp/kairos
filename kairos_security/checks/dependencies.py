@@ -22,6 +22,7 @@ import time
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
@@ -51,14 +52,15 @@ _SCOPE = (
     "Somente versões travadas por lock do próprio projeto/workspace (ou pin exato) são consultadas; nada é instalado.",
     "A consulta usa apenas a fonte de advisories aprovada; sem ela a cobertura fica indisponível.",
 )
-_REQUIREMENTS = re.compile(r"(?:.*[-_.])?(?:requirements|constraints)(?:[-_.].*)?\.txt")
-_REQUIREMENTS_IN = re.compile(r"(?:.*[-_.])?requirements(?:[-_.].*)?\.in")
+_REQUIREMENTS = re.compile(r"(?:.*[-_.])?(?:requirements|constraints)(?:[-_.].*)?\.txt", re.I)
+_REQUIREMENTS_IN = re.compile(r"(?:.*[-_.])?requirements(?:[-_.].*)?\.in", re.I)
+# Importa o sistema de build: só então um setup.py é manifesto de pacote.
+_SETUPTOOLS = re.compile(r"^\s*(?:from|import)\s+(?:setuptools|distutils)\b", re.M)
 _UNSUPPORTED = frozenset(
     {
-        "setup.py",
         "setup.cfg",
-        "Pipfile",
-        "Pipfile.lock",
+        "pipfile",
+        "pipfile.lock",
         "poetry.lock",
         "pdm.lock",
         "environment.yml",
@@ -72,17 +74,17 @@ _UNSUPPORTED = frozenset(
         "deno.lock",
         "go.mod",
         "go.sum",
-        "Cargo.toml",
-        "Cargo.lock",
-        "Gemfile",
-        "Gemfile.lock",
+        "cargo.toml",
+        "cargo.lock",
+        "gemfile",
+        "gemfile.lock",
         "composer.json",
         "composer.lock",
         "pom.xml",
         "build.gradle",
         "build.gradle.kts",
         "mix.exs",
-        "Package.swift",
+        "package.swift",
     }
 )
 _PYPI_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -200,6 +202,17 @@ class Advisory:
             raise ValueError("Advisory inválido.")
 
 
+def _past_date(value: str) -> bool:
+    """Data real e não futura. A idade máxima aceitável é decisão da operadora."""
+    try:
+        if "T" in value:
+            moment = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+            return moment <= datetime.now(UTC)
+        return date.fromisoformat(value) <= datetime.now(UTC).date()
+    except ValueError:
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class SourceProvenance:
     """Identifica a base efetivamente consultada (registrada mesmo sem achados)."""
@@ -217,6 +230,7 @@ class SourceProvenance:
             and _DIGEST.fullmatch(self.digest)
             and type(self.generated_at) is str
             and _GENERATED.fullmatch(self.generated_at)
+            and _past_date(self.generated_at)
             and type(self.version) is str
             and _DB_VERSION.fullmatch(self.version)
         ):
@@ -328,6 +342,13 @@ class _Inventory:
     unsupported: list[str] = field(default_factory=list)
     read_error: bool = False
 
+    def add(self, package: Package) -> None:
+        """Versão PyPI com rótulo local também consulta a versão pública (PEP 440)."""
+        self.packages.add(package)
+        if package.ecosystem == "PyPI" and "+" in package.version:
+            public = package.version.split("+", 1)[0]
+            self.packages.add(Package("PyPI", package.name, public))
+
     @property
     def check(self) -> CheckResult:
         for condition, error in (
@@ -348,14 +369,19 @@ def _location(path: str) -> str:
 
 
 def _kind(path: PurePosixPath) -> str | None:
-    name = path.name
+    name = path.name.lower()
+    in_requirements_dir = path.parent.name.lower() == "requirements"
     if name in ("pyproject.toml", "uv.lock", "package.json", "package-lock.json"):
         return name
-    if _REQUIREMENTS.fullmatch(name) or (
-        path.parent.name == "requirements" and path.suffix == ".txt"
-    ):
+    if name == "setup.py":
+        return "setup.py"
+    if _REQUIREMENTS.fullmatch(name) or (in_requirements_dir and name.endswith(".txt")):
         return "requirements"
-    if name in _UNSUPPORTED or _REQUIREMENTS_IN.fullmatch(name):
+    if (
+        name in _UNSUPPORTED
+        or _REQUIREMENTS_IN.fullmatch(name)
+        or (in_requirements_dir and name.endswith(".in"))
+    ):
         return "unsupported"
     return None
 
@@ -406,10 +432,14 @@ class _Collector:
 
     def collect(self) -> _Inventory:
         entries = []
+        setups: list[tuple[str, PurePosixPath]] = []
         for path in sorted(self.files):
             relative = PurePosixPath(path)
             kind = _kind(relative)
             if kind is None:
+                continue
+            if kind == "setup.py":
+                setups.append((path, relative))
                 continue
             self.inventory.manifests += 1
             if kind == "unsupported":
@@ -419,6 +449,10 @@ class _Collector:
                 entries.append((path, relative, kind, self.parse(kind, relative, path)))
             except (UnicodeDecodeError, ValueError, TypeError, AttributeError, RecursionError):
                 self.inventory.read_error = True
+        for path, relative in setups:
+            if self.setup_is_manifest(path, relative):
+                self.inventory.manifests += 1
+                self.inventory.unsupported.append(path)
         for path, relative, kind, document in entries:
             try:
                 self.evaluate(path, relative, kind, document)
@@ -462,6 +496,36 @@ class _Collector:
             declared, needs_lock = _npm_declared(document)
             self.correlate(path, declared, needs_lock, self.npm_lock(relative.parent))
 
+    def setup_is_manifest(self, path: str, relative: PurePosixPath) -> bool:
+        """`setup.py` só é manifesto de pacote se houver evidência; nunca é executado.
+
+        Pacote com `[project]` estático no `pyproject.toml` irmão declara as
+        dependências lá (o setup.py é shim). Sem isso, é manifesto se tiver
+        `setup.cfg`/`pyproject.toml` irmão ou importar setuptools/distutils.
+        """
+        siblings = {
+            PurePosixPath(other).name.lower()
+            for other in self.files
+            if PurePosixPath(other).parent == relative.parent
+        }
+        pyproject = self.pyprojects.get(relative.parent)
+        if pyproject is not None:
+            project = pyproject.get("project")
+            dynamic = project.get("dynamic", []) if isinstance(project, dict) else []
+            if (
+                isinstance(project, dict)
+                and isinstance(dynamic, list)
+                and "dependencies" not in dynamic
+            ):
+                return False
+        if "setup.cfg" in siblings or "pyproject.toml" in siblings:
+            return True
+        try:
+            text = self.text(path)
+        except UnicodeDecodeError:
+            return True  # ilegível: na dúvida, cobertura reduzida
+        return _SETUPTOOLS.search(text) is not None
+
     def correlate(
         self, path: str, declared: set[str], needs_lock: bool, locked: set[str] | None
     ) -> None:
@@ -490,7 +554,15 @@ class _Collector:
             return self.npm_locks[directory]
         for root in directory.parents:
             patterns = _npm_workspace(self.package_jsons.get(root, {}))
-            if root in self.npm_locks and _member(root, directory, patterns):
+            if not isinstance(patterns, list) or any(type(p) is not str for p in patterns):
+                continue
+            include = [p for p in patterns if not p.startswith("!")]
+            exclude = [p[1:] for p in patterns if p.startswith("!")]
+            if (
+                root in self.npm_locks
+                and _member(root, directory, include)
+                and not _member(root, directory, exclude)
+            ):
                 return self.npm_locks[root]
         return None
 
@@ -508,7 +580,7 @@ def _uv_lock(document: dict, inventory: _Inventory) -> set[str]:
         source = entry.get("source", {})
         if isinstance(source, dict) and {"editable", "virtual", "path", "directory"} & set(source):
             continue  # o próprio projeto ou caminho local: não é pacote publicado
-        inventory.packages.add(Package("PyPI", entry["name"], entry.get("version")))
+        inventory.add(Package("PyPI", entry["name"], entry.get("version")))
     return names
 
 
@@ -536,7 +608,7 @@ def _package_lock(document: dict, inventory: _Inventory) -> set[str]:
             if entry.get("link") is True:
                 continue
             real = entry.get("name", name)
-            inventory.packages.add(Package("npm", real, entry.get("version")))
+            inventory.add(Package("npm", real, entry.get("version")))
     elif version == 1:
 
         def walk(dependencies: Any) -> None:
@@ -547,7 +619,7 @@ def _package_lock(document: dict, inventory: _Inventory) -> set[str]:
                     raise ValueError
                 names.add(name)
                 real, real_version = _npm_alias(name, entry.get("version"))
-                inventory.packages.add(Package("npm", real, real_version))
+                inventory.add(Package("npm", real, real_version))
                 walk(entry.get("dependencies", {}))
 
         walk(document.get("dependencies", {}))
@@ -589,6 +661,17 @@ def _python_declared(document: dict) -> set[str]:
     for values in (*optional.values(), *groups.values()):
         declared |= _requirement_names(values)
     declared |= _requirement_names(tool.get("uv", {}).get("dev-dependencies", []))
+    pdm_groups = tool.get("pdm", {}).get("dev-dependencies", {})
+    hatch_envs = tool.get("hatch", {}).get("envs", {})
+    if not isinstance(pdm_groups, dict) or not isinstance(hatch_envs, dict):
+        raise ValueError
+    for values in pdm_groups.values():
+        declared |= _requirement_names(values)
+    for env in hatch_envs.values():
+        if not isinstance(env, dict):
+            raise ValueError
+        for key in ("dependencies", "extra-dependencies"):
+            declared |= _requirement_names(env.get(key, []))
     declared |= _table_names(poetry.get("dependencies", {}))
     declared |= _table_names(poetry.get("dev-dependencies", {}))
     poetry_groups = poetry.get("group", {})
@@ -632,7 +715,7 @@ def _requirements(text: str, inventory: _Inventory) -> bool:
         if match is None:
             pinned = False
             continue
-        inventory.packages.add(Package("PyPI", match.group(1), match.group(2)))
+        inventory.add(Package("PyPI", match.group(1), match.group(2)))
     return pinned
 
 
