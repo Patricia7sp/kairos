@@ -56,12 +56,18 @@ três fluxos de interação aprovados. O axe apontou 12 ocorrências críticas d
 
 ### Bloqueado por propriedade de arquivo
 
-- **Alta — Agent Runtime, todas.** `GET /api/runtime/status` e `/api/runtime/account`
-  retornam 503 no ambiente sem serviço. O aviso de indisponibilidade aparece,
-  mas o Chromium emite dois erros de console por largura. Em `runtime_api.py`,
-  `api.js` e `views/runtime.js`, distinguir capacidade desativada de falha real:
-  consultar disponibilidade antes da conta e evitar chamadas dependentes quando
-  o serviço estiver ausente. Preservar falhas reais e a recusa de operações.
+- **Alta — Agent Runtime, todas.** Na primeira rodada, o harness subia só a Web, e
+  `GET /api/runtime/status` e `/api/runtime/account` retornavam 503. O harness
+  passou a subir também `kairos runtime serve` no mesmo home descartável, como o
+  s6 faz no container. Sem `agent_runtime` habilitado, o host fica ocioso e
+  responde ao status (D-AR.1). Com isso, `/api/runtime/status` responde sem erro.
+  Ainda reprova `/api/runtime/account`: a conta é lida do App Server do Codex, que
+  não sobe com o runtime desabilitado, e a tela Runtime consulta a conta mesmo
+  depois de o status informar a capacidade desativada. O Chromium registra um erro
+  de console por largura. Em `views/runtime.js` (ou em `runtime_api.py`),
+  distinguir capacidade desativada de falha real e não consultar a conta quando o
+  runtime está desabilitado. O harness continua reprovando esse caso de propósito:
+  liberar o 503 esconderia o defeito.
 - **Média — menu, 390 e 900.** `app.js` fecha a barra ao navegar, mas deixa o botão
   com `aria-expanded="true"`. Sincronizar o atributo, o nome do botão e o foco
   na abertura e no fechamento, inclusive por Escape. O CSS já impede que links
@@ -78,6 +84,7 @@ sob carga atingiu 5 s no skeleton de Skills a 900 px. A espera passou para
 | Comando final | Saída | Resultado |
 |---|---:|---|
 | `npm test --prefix qa` | 1 | 3 fluxos aprovados, 3 auditorias reprovadas exclusivamente pelos 503 e erros de console do Runtime; 3 traces |
+| `npm test --prefix qa` com o host do runtime (orquestrador) | 1 | 3 fluxos aprovados; 3 auditorias reprovadas apenas por `/api/runtime/account` 503 em `#/runtime`; `/api/runtime/status` sem erro |
 | `npm run resumo --prefix qa` | 0 | 39 combinações; zero violações sérias/críticas, overflow de página ou interseções detectadas |
 | `npm test --prefix web` | 0 | 227/227 testes, 18 arquivos |
 | `npx --prefix web tsc --noEmit -p web` | 0 | Sem diagnósticos |

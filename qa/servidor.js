@@ -1,5 +1,5 @@
 const { execFileSync, spawn } = require('node:child_process');
-const { mkdtemp, readFile, rm } = require('node:fs/promises');
+const { mkdtemp, readFile, rm, stat } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { once } = require('node:events');
@@ -27,8 +27,20 @@ const test = base.extend({
       DOCKER_HOST: `unix://${home}/sem-docker.sock`,
     };
     let servidor;
+    let runtime;
     try {
       execFileSync(join(bin, 'kairos'), ['token', 'new'], { cwd, env });
+      // Como no container (s6 sobe `main-kairos runtime`), o host do runtime
+      // existe ao lado da Web. Sem `agent_runtime` habilitado ele fica ocioso e
+      // responde só status (D-AR.1). Sem ele, a SPA consulta um socket ausente.
+      runtime = spawn(join(bin, 'kairos'), ['runtime', 'serve'], { cwd, env, stdio: 'ignore' });
+      const socket = join(home, 'run', 'runtime.sock');
+      const prazo = Date.now() + 15000;
+      while (!(await stat(socket).then(s => s.isSocket(), () => false))) {
+        if (runtime.exitCode !== null) throw new Error(`runtime saiu com ${runtime.exitCode}`);
+        if (Date.now() > prazo) throw new Error('Host do runtime não abriu o socket');
+        await new Promise(r => setTimeout(r, 100));
+      }
       const token = (await readFile(join(home, 'web-token'), 'utf8')).trim();
       servidor = spawn(join(bin, 'python'), [
         '-m', 'uvicorn', 'kairos_web.server:app', '--host', '127.0.0.1', '--port', '0',
@@ -55,6 +67,13 @@ const test = base.extend({
         const saiu = once(servidor, 'exit');
         servidor.kill();
         const limite = setTimeout(() => servidor.kill('SIGKILL'), 3000);
+        await saiu;
+        clearTimeout(limite);
+      }
+      if (runtime?.pid && runtime.exitCode === null && !runtime.signalCode) {
+        const saiu = once(runtime, 'exit');
+        runtime.kill('SIGINT');
+        const limite = setTimeout(() => runtime.kill('SIGKILL'), 5000);
         await saiu;
         clearTimeout(limite);
       }
