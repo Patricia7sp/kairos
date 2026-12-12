@@ -418,6 +418,124 @@ class SecurityEventReaderTests(unittest.TestCase):
         self.assertEqual(result["events"][0]["meta"], {})
 
 
+SECRET_SENTINEL = "sk-proj-" + "Q7w" * 14
+REASONING_SENTINEL = "Pensando: vou ler o arquivo de chaves antes de responder"
+PATH_SENTINEL = "/home/operadora/.ssh/id_ed25519"
+SENTINELS = (SECRET_SENTINEL, REASONING_SENTINEL, PATH_SENTINEL)
+
+
+class SanitizationTests(unittest.TestCase):
+    """Segredo, raciocínio e caminho absoluto nunca chegam ao diário."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def assert_absent(self):
+        raw = journal_bytes(self.home).decode()
+        served = json.dumps(read_security_events(self.home, limit=5000))
+        for sentinel in SENTINELS:
+            self.assertNotIn(sentinel, raw)
+            self.assertNotIn(sentinel, served)
+
+    def test_every_text_input_refuses_sentinels(self):
+        base = {"result": "denied", "reason": "outside_root", "target_ref": "workspace"}
+        with security_context(context(self.home)):
+            for sentinel in SENTINELS:
+                for field in ("reason", "target_ref"):
+                    with self.subTest(field=field, sentinel=sentinel[:12]):
+                        outcome = emit_security_event(
+                            "workspace.denied", **{**base, field: sentinel}
+                        )
+                        self.assertEqual(outcome.status, "rejected")
+                        self.assertNotIn(sentinel, outcome.detail or "")
+                with self.subTest(field="revision", sentinel=sentinel[:12]):
+                    outcome = emit_security_event(
+                        "workspace.denied", **base, revisions={"policy": sentinel}
+                    )
+                    self.assertEqual(outcome.status, "rejected")
+                with self.subTest(field="tool_call_id", sentinel=sentinel[:12]):
+                    outcome = emit_security_event(
+                        "tool.denied",
+                        result="denied",
+                        reason="workspace_isolation_unproven",
+                        target_ref="tool:x",
+                        tool_call_id=sentinel,
+                        tool_name="x",
+                        tool_arguments={},
+                    )
+                    self.assertEqual(outcome.status, "rejected")
+        self.assert_absent()
+
+    def test_correlation_identifiers_refuse_sentinels(self):
+        for field in ("session_id", "project_id", "task_id", "parent_task_id"):
+            for sentinel in SENTINELS:
+                with (
+                    self.subTest(field=field, sentinel=sentinel[:12]),
+                    self.assertRaises(ValueError),
+                ):
+                    context(self.home, **{field: sentinel})
+
+    def test_display_labels_become_stable_project_ids(self):
+        from kairos_security.events import project_ref
+
+        self.assertEqual(project_ref("proj-a"), "proj-a")
+        derived = project_ref(REASONING_SENTINEL)
+        self.assertEqual(derived, project_ref(REASONING_SENTINEL))
+        self.assertNotEqual(derived, project_ref("Outro projeto"))
+        with security_context(context(self.home, project_id=derived)):
+            emit_security_event(
+                "workspace.denied", result="denied", reason="outside_root", target_ref="workspace"
+            )
+        self.assertEqual(len(read_security_events(self.home, project_id=derived)["events"]), 1)
+        self.assert_absent()
+
+    def test_tool_arguments_are_reduced_to_keys_and_digest(self):
+        arguments = {
+            "command": f"cat {PATH_SENTINEL}",
+            "note": REASONING_SENTINEL,
+            "nested": {"token": SECRET_SENTINEL, "list": [PATH_SENTINEL]},
+            SECRET_SENTINEL: "chave com forma de segredo",
+            PATH_SENTINEL: 1,
+        }
+        with security_context(context(self.home)):
+            outcome = emit_security_event(
+                "tool.denied",
+                result="denied",
+                reason="workspace_isolation_unproven",
+                target_ref="tool:terminal",
+                tool_call_id="call_s",
+                tool_name="terminal",
+                tool_arguments=arguments,
+            )
+        self.assertEqual(outcome.status, "written")
+        (event,) = read_security_events(self.home)["events"]
+        self.assertEqual(event["tool_ref"]["arg_keys"], ["command", "nested", "note"])
+        self.assertEqual(event["tool_ref"]["arg_count"], len(arguments))
+        self.assert_absent()
+
+    def test_reader_refuses_a_tampered_record_instead_of_serving_it(self):
+        with security_context(context(self.home)):
+            emit_security_event(
+                "workspace.denied", result="denied", reason="outside_root", target_ref="workspace"
+            )
+        (path,) = segment_files(self.home)
+        record = json.loads(path.read_bytes())
+        for field, value in (
+            ("target_ref", f"workspace:{SECRET_SENTINEL}"),
+            ("project_id", PATH_SENTINEL),
+            ("reason", REASONING_SENTINEL),
+        ):
+            with self.subTest(field=field):
+                path.write_text(json.dumps({**record, field: value}) + "\n")
+                result = read_security_events(self.home)
+                self.assertEqual(result["state"], "error")
+                self.assertNotIn(value, json.dumps(result))
+
+
 class ConfigRevisionTests(unittest.TestCase):
     def test_revision_tracks_the_applied_configuration(self):
         with tempfile.TemporaryDirectory() as raw:

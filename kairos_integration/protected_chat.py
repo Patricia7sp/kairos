@@ -45,6 +45,7 @@ def record_protected_denial(
         config_revision,
         default_home,
         emit_security_event,
+        project_ref,
     )
 
     target = Path(home) if home is not None else default_home()
@@ -62,7 +63,7 @@ def record_protected_denial(
         context = SecurityContext(
             home=target,
             session_id=session,
-            project_id=project,
+            project_id=project_ref(project),
             policy_revision="unknown",
             config_revision=config_revision(target),
         )

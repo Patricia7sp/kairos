@@ -51,6 +51,7 @@ __all__ = [
     "emit_security_event",
     "load_security_events",
     "looks_secret",
+    "project_ref",
     "read_security_events",
     "security_context",
 ]
@@ -266,7 +267,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
 # -- sanitização estrutural ------------------------------------------------
 
 _SESSION = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-_PROJECT = re.compile(r"[\w.:-](?:[\w .:-]{0,126}[\w.:-])?")
+_PROJECT = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _REVISION = re.compile(r"[A-Za-z0-9_.:+-]{1,64}")
 _TARGET = re.compile(r"[a-z][a-z0-9_]{0,31}(?::[A-Za-z0-9_.-]{1,64})?")
 _TOOL = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
@@ -305,6 +306,19 @@ def _optional(value: object, pattern: re.Pattern[str], what: str) -> str | None:
 
 
 # -- contexto de correlação -------------------------------------------------
+
+
+def project_ref(label: str) -> str:
+    """Identificador de projeto a partir de um rótulo exibível.
+
+    Rótulos com espaços ou acentos poderiam carregar prosa; viram um digest
+    estável. Rótulos que já são identificadores seguros ficam como estão.
+    """
+    if not isinstance(label, str) or not label:
+        raise ValueError("rótulo de projeto inválido")
+    if _PROJECT.fullmatch(label) and not looks_secret(label):
+        return label
+    return "label-" + hashlib.sha256(label.encode("utf-8")).hexdigest()[:16]
 
 
 def default_home() -> Path:
