@@ -16,13 +16,14 @@ import copy
 import inspect
 import logging
 import os
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kairos_tools.budget import ResultBudget
-from kairos_tools.workspace import tool_allowed
+from kairos_tools.workspace import denial_batch, tool_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -222,12 +223,21 @@ class ToolRegistry:
         """Nome da allowlist de sandbox → ferramenta registrada (D-08.3)."""
         return SANDBOX_ALIASES.get(name, name)
 
-    def dispatch(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+    def dispatch(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        tool_call_id: str | None = None,
+    ) -> Any:
         """Executa por nome. **Nunca levanta.**
 
         Toda exceção vira `{"error": ...}`. Ferramenta desconhecida também —
         é erro nomeado, não exceção, porque o modelo alucina nomes com
         frequência e isso é ocorrência normal, não falha do sistema.
+
+        Recusas de política geram ``tool.denied`` correlacionado ao contexto
+        de segurança do turno; ``tool_call_id`` vincula o evento à chamada.
         """
         if _under_test() and not _tools_allowed_under_test():
             raise ToolsUnavailableUnderTest(
@@ -243,25 +253,31 @@ class ToolRegistry:
             from kairos_tools.skill_create import skill_create_tool
 
             if entry.handler is not skill_create_tool or entry.override_of is not None:
+                _record_denial(entry, arguments, tool_call_id, "native_override_refused")
                 return tool_error("Override de skill_create recusado; use o handler nativo.")
 
         if entry.name == "skill_view":
             from kairos_tools.skill_view import skill_view_tool
 
             if entry.handler is not skill_view_tool or entry.override_of is not None:
+                _record_denial(entry, arguments, tool_call_id, "native_override_refused")
                 return tool_error("Override de skill_view recusado; use o handler nativo.")
 
         if not tool_allowed(entry.name, override=entry.override_of is not None):
+            _record_denial(entry, arguments, tool_call_id, "workspace_isolation_unproven")
             return {
                 "status": "denied",
                 "error": "Ferramenta sem isolamento comprovado para o workspace.",
             }
 
         args = arguments or {}
+        # Recusas do workspace durante a chamada viram um evento agregado por
+        # motivo (``denial_batch``), não um por arquivo enumerado.
         try:
-            if entry.is_async:
-                return _run_async(entry.handler(**args))
-            return entry.handler(**args)
+            with denial_batch():
+                if entry.is_async:
+                    return _run_async(entry.handler(**args))
+                return entry.handler(**args)
         except Exception as exc:
             # DELIBERADO: o contrato é que nenhum handler derruba o turno.
             # Estreitar aqui exigiria prever toda exceção de 127 ferramentas
@@ -300,6 +316,36 @@ class ToolRegistry:
         )
         self._tools[name] = entry
         return entry
+
+
+def _declared_arguments(schema: dict[str, Any]) -> frozenset[str]:
+    """Nomes de parâmetros declarados no schema da ferramenta (OpenAI ou plano)."""
+    definition = schema.get("function", schema) if isinstance(schema, dict) else {}
+    parameters = definition.get("parameters", {}) if isinstance(definition, dict) else {}
+    properties = parameters.get("properties", {}) if isinstance(parameters, dict) else {}
+    return frozenset(key for key in properties if isinstance(key, str))
+
+
+def _record_denial(
+    entry: ToolEntry, arguments: dict[str, Any] | None, tool_call_id: str | None, reason: str
+) -> None:
+    """Evento ``tool.denied`` sem argumentos brutos; a emissão nunca levanta."""
+    from kairos_security.events import emit_security_event
+
+    name = entry.name
+    emit_security_event(
+        "tool.denied",
+        result="denied",
+        reason=reason,
+        target_ref=f"tool:{name}" if _SAFE_TOOL_REF.fullmatch(name) else "tool",
+        tool_call_id=tool_call_id,
+        tool_name=name,
+        tool_arguments=arguments,
+        tool_argument_names=_declared_arguments(entry.schema),
+    )
+
+
+_SAFE_TOOL_REF = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 def _under_test() -> bool:

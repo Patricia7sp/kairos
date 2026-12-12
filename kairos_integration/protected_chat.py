@@ -11,6 +11,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TypeVar
 
 from kairos_integration.chat_tools import _body_arguments
@@ -29,6 +30,52 @@ logger = logging.getLogger(__name__)
 
 class ProtectedModelUnavailable(RuntimeError):
     """A seleção da conversa protegida não pode atender um turno."""
+
+
+def record_protected_denial(
+    home: Path | None, reason: str, *, session: str | None = None, project: str | None = None
+) -> None:
+    """Negação do Chat protegido no diário de segurança; nunca levanta.
+
+    Sem sessão vinculada (cookie, transporte, origem, sessão desconhecida) o
+    evento é global. Com sessão e projeto conhecidos, é vinculado à sessão.
+    """
+    from kairos_security.events import (
+        SecurityContext,
+        config_revision,
+        default_home,
+        emit_security_event,
+        project_ref,
+    )
+
+    target = Path(home) if home is not None else default_home()
+    if session is None or project is None:
+        emit_security_event(
+            "protected_chat.ingress_denied",
+            result="denied",
+            reason=reason,
+            target_ref="protected_chat",
+            home=target,
+        )
+        return
+    try:
+        # A política não se aplica a este tipo; só a configuração é registrada.
+        context = SecurityContext(
+            home=target,
+            session_id=session,
+            project_id=project_ref(project),
+            policy_revision="unknown",
+            config_revision=config_revision(target),
+        )
+    except ValueError:
+        context = None
+    emit_security_event(
+        "protected_chat.grant_denied",
+        result="denied",
+        reason=reason,
+        target_ref="protected_chat:approval",
+        context=context,
+    )
 
 
 def valid_session(session: str) -> bool:
@@ -109,9 +156,12 @@ class ProtectedChatFlow:
         bindings: Mapping[str, ProtectedBinding],
         *,
         select_model: Callable[[], Awaitable[ProviderModelRef]] | None = None,
+        security_home: Path | None = None,
     ):
         if not all(valid_session(session) for session in bindings):
             raise ChatApprovalDenied()
+        #: Diário de segurança; ``None`` usa ``$KAIROS_HOME``.
+        self.security_home = security_home
         self.writer = writer
         self.ledger = writer.ledger
         self._bindings = dict(bindings)
@@ -130,21 +180,41 @@ class ProtectedChatFlow:
             binding.target.generation,
             binding.target.relative,
         ):
+            await asyncio.to_thread(
+                record_protected_denial,
+                self.security_home,
+                "catalog_scope_mismatch",
+                session=session,
+                project=binding.project,
+            )
             raise ChatApprovalDenied()
 
     def binding(self, session: str) -> ProtectedBinding:
         try:
             return self._bindings[session]
         except KeyError:
+            record_protected_denial(self.security_home, "unknown_session")
             raise ChatApprovalDenied() from None
 
     def decide(self, session, request, decision):
-        self.binding(session)
-        self.ledger.decide_web(session, request, decision)
+        binding = self.binding(session)
+        try:
+            self.ledger.decide_web(session, request, decision)
+        except ChatApprovalDenied:
+            record_protected_denial(
+                self.security_home, "approval_refused", session=session, project=binding.project
+            )
+            raise
 
     def status(self, session, request):
-        self.binding(session)
-        return self.ledger.status(session, request)
+        binding = self.binding(session)
+        try:
+            return self.ledger.status(session, request)
+        except ChatApprovalDenied:
+            record_protected_denial(
+                self.security_home, "approval_refused", session=session, project=binding.project
+            )
+            raise
 
     def connection(self):
         return ProtectedChatConnection(self)
@@ -160,7 +230,10 @@ class ProtectedChatConnection:
         self._turn = None
 
     def bind(self, session: str) -> ProtectedBinding:
-        if self.closed.is_set() or self._session not in (None, session):
+        if self.closed.is_set():
+            raise ChatApprovalDenied()
+        if self._session not in (None, session):
+            record_protected_denial(self.flow.security_home, "session_switch")
             raise ChatApprovalDenied()
         binding = self.flow.binding(session)
         self._session = session

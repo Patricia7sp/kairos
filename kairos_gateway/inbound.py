@@ -416,6 +416,7 @@ class TelegramInbound:
                 "ou troque o modo)"
             )
         if not self.authorize_webhook(header_token):
+            _record_inbound_denial(self.home, "inbound.signature_denied", "token_invalid")
             raise TelegramUnauthorizedError(
                 "webhook não autorizado: X-Telegram-Bot-Api-Secret-Token ausente ou divergente"
             )
@@ -446,6 +447,10 @@ class TelegramInbound:
                 # O teclado inline fica visível a todos no chat (grupos): o botão
                 # passa pela mesma allowlist que a mensagem, antes de decidir.
                 if not authorized:
+                    if self._inbound_enabled:
+                        _record_inbound_denial(
+                            self.home, "inbound.sender_denied", "sender_not_allowed"
+                        )
                     if update.callback_query_id is not None:
                         await self._channel.answer_callback(
                             update.callback_query_id, "Não autorizado."
@@ -454,6 +459,8 @@ class TelegramInbound:
                 await self._handle_callback(update)
                 return
             if not authorized:
+                if self._inbound_enabled:
+                    _record_inbound_denial(self.home, "inbound.sender_denied", "sender_not_allowed")
                 return
             text = update.text or ""
             if not text.strip():
@@ -633,3 +640,15 @@ def build_telegram_inbound(home: Path, *, router: Any = None) -> TelegramInbound
 
         router = build_interaction_router(home)
     return TelegramInbound(home, router)
+
+
+def _record_inbound_denial(home: Path, code: str, reason: str) -> None:
+    """Recusa de entrega/remetente no diário de segurança; nunca levanta.
+
+    O remetente não é registrado — só o canal e o motivo do catálogo.
+    """
+    from kairos_security.events import emit_security_event
+
+    emit_security_event(
+        code, result="denied", reason=reason, target_ref="channel:telegram", home=home
+    )

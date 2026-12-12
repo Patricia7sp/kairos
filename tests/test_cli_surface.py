@@ -27,8 +27,10 @@ REPO = Path(__file__).resolve().parent.parent
 #: `token` existe porque o painel precisava de um caminho para a credencial
 #: que não passasse por variável de ambiente nem por log; `email` e `remind`
 #: nascem do lote de e-mail/lembretes (canal de saída + agenda única);
-#: `context` nasce do lote da CLI oficial.
-PROPRIOS_DO_KAIROS = frozenset({"runtime", "token", "telegram", "email", "remind", "context"})
+#: `context` nasce do lote da CLI oficial; `security-events`, da E1.6.
+PROPRIOS_DO_KAIROS = frozenset(
+    {"runtime", "token", "telegram", "email", "remind", "context", "security-events"}
+)
 
 
 class ArvoreTests(unittest.TestCase):

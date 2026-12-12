@@ -387,14 +387,23 @@ Verificação: uv run pytest -q tests/test_audit_service.py tests/test_audit_per
 
 Files: kairos_observability/service_events.py; novo kairos_security/events.py e investigation.py; pontos reais de negação em Web, ferramentas e worker; tests/test_operational_logs.py.
 
-- [ ] RED: negação de auth/ferramenta, fronteira Docker, escape, escopo de alvo, mudança de skill/política/credencial e falha de coleta geram evento correlacionado sem segredo.
-- [ ] Acrescentar códigos e campos versionados; manter leitura de journal antigo. Falha de gravação é resultado explícito e sinal de degradação.
-- [ ] Testar presença/validação dos campos canônicos acima, unicidade de event_id, correlação pai/filho e referências sanitizadas de chamadas de ferramentas; revisões distintas não são confundidas. Raciocínio privado e segredo sintético não aparecem em registro/relatório/síntese.
-- [ ] Implementar regras determinísticas de suspeita e linha do tempo de leitura por projeto; hipótese recebe confiança, não status de invasão confirmada.
-- [ ] Aplicar retenção configurável proposta de 30 dias com teto, aviso antes do descarte e hold de incidente. Testar limite, relógio, rotação e acesso.
-- [ ] Investigador não ganha shell administrativo, exclusão de logs ou patch em produção. Corrigir ações somente por proposta/aprovação do impacto.
+- [ ] RED: negação de auth/ferramenta, fronteira Docker, escape, escopo de alvo, mudança de skill/política/credencial e falha de coleta geram evento correlacionado sem segredo. **Parcial:** ferramenta, escape/escopo do workspace, Chat protegido e canais inbound emitem e têm teste; auth HTTP geral, fronteira Docker, mudança de skill/política/credencial e falha de coleta têm tipo no catálogo, mas o emissor fica em arquivos de outras frentes (integração pendente abaixo).
+- [x] Acrescentar códigos e campos versionados; manter leitura de journal antigo. Falha de gravação é resultado explícito e sinal de degradação.
+- [x] Testar presença/validação dos campos canônicos acima, unicidade de event_id, correlação pai/filho e referências sanitizadas de chamadas de ferramentas; revisões distintas não são confundidas. Raciocínio privado e segredo sintético não aparecem em registro/relatório/síntese.
+- [x] Implementar regras determinísticas de suspeita e linha do tempo de leitura por projeto; hipótese recebe confiança, não status de invasão confirmada.
+- [x] Aplicar retenção configurável proposta de 30 dias com teto, aviso antes do descarte e hold de incidente. Testar limite, relógio, rotação e acesso.
+- [x] Investigador não ganha shell administrativo, exclusão de logs ou patch em produção. Corrigir ações somente por proposta/aprovação do impacto.
 
 Verificação: tests/test_operational_logs.py, test_security_events.py, test_security_retention.py e test_security_investigation.py. Commit: feat(observability): correlaciona seguranca e evidencia limitada.
+
+Estado (branch `feat/e16-eventos-seguranca`; revisão independente aprovou com ressalvas; correções na branch aguardam conferência e CI): diário próprio em `logs/security/` (decisão D-E1.6.EVENTS), catálogo em `kairos_security/events.py`, retenção em `kairos_observability/security_retention.py`, investigação em `kairos_security/investigation.py` e CLI `kairos security-events`; uso em [registros](../../registros.md). Orçamento anônimo (≤25% do teto), agregação por chamada de ferramenta e `kairos security-events status` vieram da revisão. Testes: `test_security_events.py`, `test_security_event_emitters.py`, `test_security_retention.py`, `test_security_investigation.py` e `test_security_events_cli.py`; `test_operational_logs.py` segue como regressão do diário operacional, inalterado.
+
+Integração pendente (arquivos de outras frentes, interface já disponível):
+
+- Runtime/serviço de interação: abrir `security_context(SecurityContext(home=..., session_id=..., project_id=..., task_id=..., parent_task_id=..., policy_revision=..., config_revision=...))` em volta do turno e chamar `registry.dispatch(name, arguments, tool_call_id=call.id)`. Sem isso, recusas de ferramenta/workspace resultam `unbound` (visível em `degradation_snapshot()`), e a negação continua valendo.
+- `kairos_web/server.py`: emitir `auth.denied` nas recusas de token/origem/CSRF; agendar `apply_retention` (hoje só pela CLI).
+- `kairos_runtime`: `sandbox.denied`; `kairos_security/service.py`: `audit.collection_failed`; `kairos_security/policy.py`, credenciais e skills: `policy.changed`, `credential.changed` e `skill.changed`.
+- `kairos_web/protected_deployment.py`: passar `security_home` ao `ProtectedChatFlow` (sem ele usa `$KAIROS_HOME`, que é o mesmo diretório em produção).
 
 ### E1.7 Cron e alertas sem ruído
 

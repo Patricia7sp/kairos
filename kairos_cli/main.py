@@ -74,6 +74,10 @@ def build_parser():
                 )
                 if cmd.name == "cron":
                     _cron_args(scmd.name, sp)
+                elif cmd.name == "security-events":
+                    from kairos_cli.security_events import add_arguments
+
+                    add_arguments(scmd.name, sp)
                 elif cmd.name == "model":
                     _model_args(scmd.name, sp)
                 else:
