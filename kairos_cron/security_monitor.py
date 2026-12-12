@@ -796,7 +796,15 @@ def create_security_audit_job(
     times: int | None = None,
     now: datetime | None = None,
 ) -> dict:
-    """Cria **desativado**; exige o grant de leitura vigente do projeto."""
+    """Cria **desativado**; exige o grant de leitura vigente do projeto.
+
+    ``times`` é recusado: esgotar o limite encerraria a agenda e também a
+    coleta, deixando o projeto sem vigilância de forma silenciosa.
+    """
+    if times is not None:
+        raise ValueError(
+            "limite de ocorrências não se aplica ao monitor de auditoria: pause ou remova o job"
+        )
     if (schedule is None) == (proposal is None):
         raise ValueError("informe uma agenda ou uma proposta")
     if proposal is not None:

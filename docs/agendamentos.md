@@ -201,8 +201,9 @@ cobertura emitem `audit.collection_failed` (motivos `detector_failed`,
 reincidentes emitem `audit.findings_changed` (um evento por motivo, com a
 contagem), correlacionados ao projeto e ao job.
 
-`--times` limita os **alertas pagos** (execuções do agente); coletas sem mudança
-não consomem. Esgotado o limite, a agenda encerra, inclusive a coleta.
+Limite de ocorrências (`times`) é **recusado** no monitor de auditoria:
+esgotá-lo encerraria a agenda e também a coleta, deixando o projeto sem
+vigilância em silêncio. Para parar, pause ou remova o job.
 
 O tick (serviço Web e `kairos cron tick`) compõe o `AuditService` a cada tick
 com `configured_audit_service`, que usa os caminhos do provisionamento do E1.5:

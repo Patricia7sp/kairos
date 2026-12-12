@@ -120,11 +120,6 @@ def _cron_audit_args(subcommand: str, parser) -> bool:
         timing.add_argument("--proposal", choices=sorted(PROPOSALS), help="Agenda proposta")
         timing.add_argument("--every", type=int, help="Intervalo em minutos")
         timing.add_argument("--expr", help="Expressão cron de cinco campos, em UTC")
-        parser.add_argument(
-            "--times",
-            type=int,
-            help="Limite de alertas pagos (execuções do agente); coletas sem mudança não contam",
-        )
     elif subcommand == "audit-activate":
         parser.add_argument("job_id")
         _audit_grant_args(parser)

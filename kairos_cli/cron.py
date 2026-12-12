@@ -264,7 +264,6 @@ def cmd_audit(sub: str, args, store) -> dict:
         prompt=args.prompt or DEFAULT_PROMPT,
         schedule=schedule,
         proposal=args.proposal,
-        times=args.times,
     )
 
 

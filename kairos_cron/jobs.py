@@ -168,6 +168,8 @@ class JobStore:
             raise AuditActivationRequired(
                 "monitor de auditoria exige autorização: use `kairos cron audit-create`"
             )
+        if monitor_type({"monitor": monitor}) == "security_audit" and times is not None:
+            raise ValueError("limite de ocorrências não se aplica ao monitor de auditoria")
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
             raise ValueError("nome deve conter de 1 a 120 caracteres")
         if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 32000:

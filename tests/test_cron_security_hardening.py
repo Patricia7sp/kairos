@@ -23,6 +23,7 @@ from kairos_cron.jobs import JobStore
 from kairos_cron.security_monitor import (
     AuditActivationRequired,
     activate_security_audit_job,
+    create_security_audit_job,
     evaluate_audit_change,
 )
 from kairos_security import audit_process
@@ -270,3 +271,21 @@ def test_resultado_antigo_sem_identificacao_valida_na_leitura():
     audit_process.validate_audit_result(legacy, legacy=True)
     with pytest.raises(audit_process.AuditProcessFailed):
         audit_process.validate_audit_result(legacy)
+
+
+# -- 5. limite de ocorrências não se aplica ao monitor de auditoria ---------
+
+
+def test_limite_de_ocorrencias_e_recusado(audit):
+    store = JobStore(audit.home)
+    with pytest.raises(ValueError, match="limite"):
+        create_security_audit_job(
+            store,
+            audit.authority,
+            principal=PRINCIPAL,
+            name="x",
+            schedule={"kind": "interval", "minutes": 60},
+            times=3,
+            **audit.selectors,
+        )
+    assert store.list() == []
