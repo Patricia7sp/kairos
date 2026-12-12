@@ -120,30 +120,157 @@ Ordem sugerida: #153 → #152 → #155 → #159 → #158 → #160 → #151 (reav
    e ao Komodo).
 4. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
    pública, geração OpenRouter com `data_collection: deny`, Slack.
-5. **Retomada automática:** agendar uma retomada periódica desta orquestração
-   consome tokens sem supervisão. Hoje não há agendamento configurado; a
-   retomada é manual, a partir deste arquivo.
+5. **Retomada automática (autorizada em 12/12):** automação
+   `aut_26a54ac390016y92E6f6JN7Pwa` envia um prompt de retomada a esta sessão a
+   cada 2 h até 19/12/2026 12:00 UTC. Um disparo de teste
+   (`aut_26a54ac4a001BAGjDYT7SCmJX6`, 13:00 UTC) valida a entrega.
 
-## Higiene do repositório (HYG) — proposta, nada removido
+## Higiene do repositório (HYG) — executada em 12/12 com autorização da usuária
 
-Triagem de 12/12 por estado do PR no GitHub. Comparar conteúdo não serve com
-squash-merge, porque a `main` evoluiu os mesmos arquivos depois.
+Removidas **61 branches locais** (com PR `MERGED` ou cópias `pr-*`), junto
+com suas worktrees, e **59 branches remotas** com PR `MERGED`. Ficaram
+preservadas: branches com PR aberto, sem PR, a do checkout principal, as
+worktrees gerenciadas pelo Codex (`~/.codex/worktrees`) e
+`fix/hotfix-segredos-h0`, que tem trabalho não commitado.
 
-- **55 branches locais com PR `MERGED`**: removíveis com suas worktrees. Os commits
-  originais continuam em `refs/pull/*` no GitHub.
-- **PRs abertos antigos:** #101 (`docs/plano-skills-identify`) e #112
-  (`docs/plano-publicacao-skills-b2`). São planos de entregas já integradas
-  (#102–#104 e #114). Proposta: fechar com um comentário apontando as entregas.
-- **Cópias locais de revisão** (`pr-111`, `pr-112`, `pr-114`, `pr-121`, `pr121`,
-  `pr126`, `pr-147`) e as worktrees em `/tmp` marcadas como `prunable`:
-  removíveis.
-- **Sem PR, a decidir:** `experimento/reversa-forward` (experimento de cerca de 15 mil linhas),
-  `docs/reuso-ledger-por-checagem`, `fix/e03-diagnostico-{dom,transporte}`,
-  `fix/pr131-evidencias`, `fix/build-broker-base-lock`, `fix/cobertura-local-limpa`
-  e `docs/medicao-ledger-pos-b2` (PR fechado).
-- Diretórios não rastreados `.tZPSlS9/` e `.tg6r0Yp/` no checkout principal
-  contêm um backup `kairos-backup-*.tar.gz` e uma coleta de testes. Proposta:
-  revisar antes de remover, porque o backup pode ser dado sensível.
+Para recuperar uma branch, use `git branch <nome> <sha>` (os commits originais
+continuam acessíveis por `refs/pull/<n>/head` no GitHub).
+
+<details><summary>Branches locais removidas (nome e SHA)</summary>
+
+- `chore/fechamento-a2-planejamento-b1` `703189d`
+- `docs/e14b-excecoes-auditoria` `f73da09`
+- `docs/fase2-corte-https-e0` `3a62f1c`
+- `docs/fase2-e0` `a9baff2`
+- `docs/fechamento-learn-e-triagem` `cb2f887`
+- `docs/fechamento-ledger-109` `ea34c5f`
+- `docs/indice-automatico-cli` `5b6be7e`
+- `docs/learn-cli-design` `babc86e`
+- `docs/proveniencia-skills` `4ff49b9`
+- `docs/registro-skills-identify` `126a0fa`
+- `docs/revisao-e14b-primeiro-recorte` `d889611`
+- `feat/autoria-skills` `731d942`
+- `feat/benchmark-e03-temporario` `d89fa50`
+- `feat/catalogo-skills` `b55947f`
+- `feat/cli-automation` `9c0b743`
+- `feat/cli-mcp-admin` `9cac43d`
+- `feat/cli-skills` `9ee15e5`
+- `feat/cli-skills-adoption` `e2dce51`
+- `feat/cli-skills-identify` `ebb32d6`
+- `feat/cli-tools-mcp` `9e8c0f4`
+- `feat/e11-cobertura-auditoria` `00ed8c6`
+- `feat/e12-auditoria-snapshot` `6b04f5b`
+- `feat/e14a-autoridade-leitura` `d29a647`
+- `feat/e14b-selecao-modelo` `b348498`
+- `feat/hooks-de-stream` `dc6e07e`
+- `feat/publicacao-skills-b2` `0aa2694`
+- `feat/remocao-segura` `1ffa3d9`
+- `feat/runtime-worker-admin` `d9c1ea8`
+- `feat/sonar-advisory` `5ea30a0`
+- `feat/workspace-guard` `0cc8c12`
+- `fix/backup-orientacao-retentativa` `8482571`
+- `fix/backup-sincrono` `f9d881e`
+- `fix/backup-state-db-fronteira` `c3f81e5`
+- `fix/build-dependencias-lock` `b93fb42`
+- `fix/cancelamento-cleanup` `4246804`
+- `fix/chat-protegido-contabiliza-falhas` `6524994`
+- `fix/chat-protegido-texto` `1fd4d03`
+- `fix/credencial-ativa` `2bff6c1`
+- `fix/e03-transporte-consolidacao` `cf2dbc4`
+- `fix/e14b-guard-escrita` `9a31b1d`
+- `fix/e14b-transporte-protegido` `0e8d085`
+- `fix/email-verificacao-tls` `b413402`
+- `fix/isolamento-testes-locais` `559968a`
+- `fix/promocao-skills-preserva-destino` `5f89262`
+- `fix/pytest-pythonpath` `95570b7`
+- `fix/recuperacao-snapshot-estavel` `4089915`
+- `fix/sonar-arquivos` `c0bff57`
+- `fix/sonar-escopo-local` `e181c28`
+- `fix/sonar-limites-execucao` `fadc098`
+- `fix/sync-skills-categorias` `575d441`
+- `fix/telegram-callback-allowlist` `c16c220`
+- `fix/testes-codex-fixado` `f106bfd`
+- `fix/triagem-fronteiras-arquivos` `804c9ee`
+- `perf/reuso-ledger-por-checagem` `5c55de2`
+- `pr-111` `7fd4a12`
+- `pr-112` `dff9a0f`
+- `pr-114` `0aa2694`
+- `pr-121` `c35186b`
+- `pr-147` `f093f90`
+- `pr121` `c35186b`
+- `pr126` `ed09068`
+
+</details>
+
+<details><summary>Branches remotas removidas (nome e SHA)</summary>
+
+- `chore/fechamento-a2-planejamento-b1` `703189d`
+- `docs/continuidade-promocao-segura` `1b8e4b3`
+- `docs/e14b-aprovacoes-chat` `3393086`
+- `docs/e14b-excecoes-auditoria` `f73da09`
+- `docs/fase2-corte-https-e0` `3a62f1c`
+- `docs/fase2-e0` `a9baff2`
+- `docs/fechamento-learn-e-triagem` `cb2f887`
+- `docs/fechamento-ledger-109` `ea34c5f`
+- `docs/indice-automatico-cli` `5b6be7e`
+- `docs/learn-cli-design` `babc86e`
+- `docs/proveniencia-skills` `4ff49b9`
+- `docs/registro-skills-identify` `126a0fa`
+- `docs/revisao-e14b-primeiro-recorte` `d889611`
+- `feat/autoria-skills` `731d942`
+- `feat/benchmark-e03-temporario` `d89fa50`
+- `feat/catalogo-skills` `b55947f`
+- `feat/cli-automation` `9c0b743`
+- `feat/cli-mcp-admin` `9cac43d`
+- `feat/cli-skills` `9ee15e5`
+- `feat/cli-skills-adoption` `e2dce51`
+- `feat/cli-skills-identify` `ebb32d6`
+- `feat/cli-tools-mcp` `9e8c0f4`
+- `feat/e11-cobertura-auditoria` `00ed8c6`
+- `feat/e12-auditoria-snapshot` `6b04f5b`
+- `feat/e14a-autoridade-leitura` `d29a647`
+- `feat/e14b-selecao-modelo` `b348498`
+- `feat/hooks-de-stream` `dc6e07e`
+- `feat/publicacao-skills-b2` `0aa2694`
+- `feat/remocao-segura` `1ffa3d9`
+- `feat/runtime-worker-admin` `d9c1ea8`
+- `feat/sonar-advisory` `5ea30a0`
+- `feat/workspace-guard` `0cc8c12`
+- `fix/backup-orientacao-retentativa` `8482571`
+- `fix/backup-sincrono` `f9d881e`
+- `fix/backup-state-db-fronteira` `c3f81e5`
+- `fix/build-dependencias-lock` `b93fb42`
+- `fix/cancelamento-cleanup` `4246804`
+- `fix/chat-protegido-contabiliza-falhas` `6524994`
+- `fix/chat-protegido-texto` `1fd4d03`
+- `fix/credencial-ativa` `2bff6c1`
+- `fix/e03-transporte-consolidacao` `cf2dbc4`
+- `fix/e14b-guard-escrita` `0476a3c`
+- `fix/e14b-transporte-protegido` `65a5f81`
+- `fix/email-verificacao-tls` `b413402`
+- `fix/healthcheck-administrador-worker` `7627766`
+- `fix/hotfix-segredos-h0` `b7a3920`
+- `fix/isolamento-testes-locais` `559968a`
+- `fix/promocao-skills-preserva-destino` `5f89262`
+- `fix/pytest-pythonpath` `95570b7`
+- `fix/recuperacao-snapshot-estavel` `4089915`
+- `fix/runtime-namespace-relay` `d1365d6`
+- `fix/sonar-arquivos` `c0bff57`
+- `fix/sonar-escopo-local` `e181c28`
+- `fix/sonar-limites-execucao` `fadc098`
+- `fix/sync-skills-categorias` `575d441`
+- `fix/telegram-callback-allowlist` `c16c220`
+- `fix/testes-codex-fixado` `f106bfd`
+- `fix/triagem-fronteiras-arquivos` `804c9ee`
+- `perf/reuso-ledger-por-checagem` `5c55de2`
+
+</details>
+
+Ainda dependem de decisão: fechar os PRs obsoletos #101 e #112 e destinar as
+branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
+`docs/reuso-ledger-por-checagem`, `fix/e03-diagnostico-*`,
+`fix/pr131-evidencias`, `fix/build-broker-base-lock`,
+`fix/cobertura-local-limpa`, `recovery/autoria-skills-20261010`).
 
 ## Histórico de decisões da orquestração
 
