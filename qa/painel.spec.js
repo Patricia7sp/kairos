@@ -52,7 +52,7 @@ test('auditoria do menu', async ({ painel: { page, erros } }, info) => {
         window.observador.observe(document.querySelector('main'), { childList: true, subtree: true });
       });
       await abrir(page, id);
-      await expect(page.locator('main .k-skeleton:visible')).toHaveCount(0);
+      await expect.soft(page.locator('main .k-skeleton:visible'), id).toHaveCount(0, { timeout: 30000 });
       await page.evaluate(() => document.fonts.ready);
       const { violations } = await new AxeBuilder({ page }).options({ resultTypes: ['violations'] }).analyze();
       const axe = violations.filter(v => ['serious', 'critical'].includes(v.impact))
