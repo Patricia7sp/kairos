@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
@@ -25,7 +24,8 @@ from kairos_security.models import AuditProfile
 from kairos_state.audit_guard import AuditRestoreUnverified
 from kairos_state.repositories.audits import AuditCollectorMismatch, AuditRun, AuditRunRepository
 from kairos_tools.audit_store import AuditStateUnbound
-from kairos_tools.authorization import AuditAuthority, AuthorityDenied, SnapshotAccess, require
+from kairos_tools.authorization import AuditAuthority, AuthorityDenied, require
+from kairos_tools.authorization import scope_digest as _scope_digest
 
 _LOG = logging.getLogger(__name__)
 _PROFILE = AuditProfile.SNAPSHOT_STATIC
@@ -34,11 +34,6 @@ _REQUEST_KEY = r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]
 
 class AuditRunFailed(RuntimeError):
     """Falha operacional explícita, com código seguro para o chamador."""
-
-
-def _scope_digest(scope: SnapshotAccess) -> str:
-    binding = (scope.export_identity, scope.fingerprint, scope.policy_epoch)
-    return hashlib.sha256(json.dumps(binding).encode("ascii")).hexdigest()
 
 
 @contextmanager

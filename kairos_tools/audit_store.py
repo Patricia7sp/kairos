@@ -385,6 +385,7 @@ class AuthorityStore:
             (Clock.read().utc,),
         )
         conn.execute("DELETE FROM grants")
+        conn.execute("DROP TABLE IF EXISTS delegated_grants")
         conn.execute("DELETE FROM exports")
         conn.execute("DELETE FROM projects")
         conn.execute(AUDIT_INSTALLATION)
