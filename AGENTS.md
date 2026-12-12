@@ -47,6 +47,15 @@ uv run pytest -q                          # caminho normal
 .venv/bin/python -m unittest discover -s tests   # sem dependência nenhuma
 ```
 
+- Worktree nova não traz as fixtures dos clientes antigos de skills: rode
+  `bash scripts/prepare-skill-v8-client.sh` e `bash scripts/prepare-skill-v10-client.sh`
+  (o `scripts/ci.sh` já faz isso). Sem elas, os testes de downgrade falham.
+- Os testes do binário real do Codex exigem a versão fixada
+  (`EXPECTED_CODEX_VERSION`) no PATH. Com outra versão, eles **pulam e dizem
+  qual encontraram**. Use o binário fixado só no subprocesso, por exemplo
+  `PATH=<dir-do-codex-fixado>:$PATH uv run pytest ...`.
+- `/tmp` pode ser um tmpfs pequeno. Para suítes completas em paralelo, aponte
+  `TMPDIR` e `--basetemp` para o disco.
 - `runtime_live` é marcador e **não rola** por padrão (`addopts = "-m 'not
   runtime_live'"`): exige credenciais reais. Não dê sinais de vida a esse caminho
   sem elas.
