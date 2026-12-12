@@ -65,3 +65,87 @@ class RecreatedTreeTests(unittest.TestCase):
             shutil.rmtree(self.root / "arvore")
         if not reused:
             self.skipTest("o sistema de arquivos não reusou os inodes; cenário não reproduzido")
+
+
+class RecreatedTreeConsumerTests(unittest.TestCase):
+    """Consumidores da prova recusam a árvore recriada que reusa os números de inode."""
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = self.home / "skills" / "exemplo"
+
+    def build(self):
+        (self.target / "sub").mkdir(parents=True)
+        (self.target / "SKILL.md").write_bytes(b"conteudo")
+        (self.target / "sub" / "dado.bin").write_bytes(b"\x00\x01")
+
+    def recreated(self, capture):
+        """Prova da árvore, recriada no mesmo lugar; None se nenhum inode foi reusado."""
+        self.build()
+        proof = capture()
+        if proof.entries[0].handle is None:
+            self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD1)")
+        shutil.rmtree(self.target)
+        self.build()
+        current = capture()
+        if [(e.device, e.inode) for e in current.entries] != [
+            (e.device, e.inode) for e in proof.entries
+        ]:
+            shutil.rmtree(self.target)
+            return None
+        return proof
+
+    def attempts(self, capture, check):
+        reused = 0
+        for _attempt in range(10):
+            proof = self.recreated(capture)
+            if proof is not None:
+                reused += 1
+                check(proof)
+                shutil.rmtree(self.target)
+        if not reused:
+            self.skipTest("o sistema de arquivos não reusou os inodes; cenário não reproduzido")
+
+    def test_publication_observation_refuses_recreated_tree(self):
+        from kairos_skills.mutation_contract import SkillMutationError
+        from kairos_skills.publication_files import capture_source, observe_publication_trees
+
+        def check(proof):
+            with (
+                self.assertRaises(SkillMutationError) as caught,
+                observe_publication_trees([(self.target, replace(proof, contents=None))]),
+            ):
+                pass
+            self.assertEqual(caught.exception.kind, "conflict")
+
+        self.attempts(lambda: capture_source(self.target), check)
+
+    def test_identification_fallback_sees_recreated_installation_as_changed(self):
+        from unittest.mock import patch
+
+        from kairos_skills import identification
+        from kairos_skills.mutation_contract import SkillMutationError
+        from kairos_skills.publication_files import capture_source
+
+        def check(proof):
+            with patch.object(
+                identification,
+                "read_installation_capture",
+                side_effect=SkillMutationError("io", "falha"),
+            ):
+                self.assertTrue(
+                    identification._installation_changed_after_io(self.home, "exemplo", proof)
+                )
+
+        self.attempts(lambda: capture_source(self.target), check)
+
+    def test_backup_root_identity_distinguishes_recreated_root(self):
+        from kairos_skills.publication_backup import _same_root
+        from kairos_skills.publication_files import capture_source
+
+        def check(proof):
+            current = capture_source(self.target)
+            self.assertFalse(_same_root(current, proof))
+            self.assertTrue(_same_root(current, current))
+
+        self.attempts(lambda: capture_source(self.target), check)
