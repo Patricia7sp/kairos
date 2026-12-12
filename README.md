@@ -122,9 +122,11 @@ versão do legado (`.python-version`). O Python do sistema é 3.14, então o
 `uv` provisiona o 3.11 próprio — não dependa do interpretador global.
 
 ```bash
-uv venv --python 3.11     # cria .venv com o 3.11 gerenciado pelo uv
-uv pip install -e ".[dev]"
+uv sync --python 3.11 --extra dev   # .venv com o 3.11 do uv e as versões do uv.lock
 ```
+
+`uv pip install -e ".[dev]"` ignora o `uv.lock`; use o `uv sync` para testar com
+as mesmas versões do CI.
 
 ## Imagem de container
 
