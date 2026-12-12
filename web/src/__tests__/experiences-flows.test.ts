@@ -94,7 +94,7 @@ it("mantém Atualizar bloqueado enquanto o novo filtro ainda carrega", async () 
 it("permite corrigir criação recusada e só limpa o formulário após confirmação", async () => {
   await mount(empty);
   expect(summary()).toContain("Nenhuma experiência registrada");
-  expect(el("[data-exp-content]").textContent).toContain("Nada aqui");
+  expect(el("[data-exp-content]").textContent).toContain("Registre a primeira experiência");
   el("summary").click();
   const field = (name: string) => el<HTMLInputElement>(`[name="${name}"]`);
   field("trigger").value = " Falha ";
