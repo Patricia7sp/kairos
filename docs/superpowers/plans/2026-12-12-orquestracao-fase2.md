@@ -378,6 +378,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 
 - **12/12 18:29 UTC:** a `main` está em `e561c0f`. A sessão da usuária/Codex integrou o #165, o #167, o #168 e o #169. CI e deploy verdes (Playwright incluído), **Quality Gate da `main` `OK`**: os alertas do Sonar foram tratados, e o bloqueio do item 4 de "Ações da usuária" acabou. Novo PR em rascunho da sessão Codex: #170 (devcontainer). Falha determinística fora do CI: `test_skill_publication_writers.py::…test_batch_releases_source_descriptors_after_complete_operations` (`unavailable`) com `--basetemp=/dev/shm`, também na `main`; o CI está verde, então é ambiental, provavelmente o orçamento de descritores do FD-1.
 
+- **12/12 18:58 UTC (retomada automática):** a `main` está em `547cca7` (#170, devcontainer, integrado pela sessão Codex), com CI em execução. O deploy anterior (`e561c0f`) está verde, o gate da `main` está `OK` e o `/api/health` responde ok. O #171 tem CI verde, mas o código está em correção; o #172 tem CI em curso e está em revisão. Três agentes ativos (Opus E4.2, Fable E1.7, Opus FD-1) mais o orquestrador: no teto, então nada novo foi despachado. Na fila, quando abrir vaga: FD-2 e E1.7-impl.
+
 ## Como retomar
 
 1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
