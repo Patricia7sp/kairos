@@ -210,17 +210,21 @@ jobs:
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           enable-cache: true
-      - run: uv sync --python "$PYTHON_VERSION" --extra dev
+      # `--frozen`: só o que está no uv.lock, sem resolver de novo. O único
+      # build é o do próprio projeto (editável), que o harness executa.
+      - run: uv sync --python "$PYTHON_VERSION" --extra dev --frozen
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: "22"
-      - run: npm ci --prefix qa
+      # O @playwright/test não precisa de scripts de instalação: o navegador
+      # vem do passo seguinte, pelo binário já fixado no lock.
+      - run: npm ci --prefix qa --ignore-scripts
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('qa/package-lock.json') }}
       # O cache guarda o navegador, não as bibliotecas do runner.
-      - run: npx --prefix qa playwright install --with-deps chromium
+      - run: qa/node_modules/.bin/playwright install --with-deps chromium
       - name: Exercitar a SPA contra a Web e o broker locais
         id: playwright
         timeout-minutes: 15

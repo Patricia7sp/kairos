@@ -770,6 +770,16 @@ execução. Cada largura tem capturas PNG e diagnósticos JSON por rota. Abra o
 trace do teste com `npx --prefix qa playwright show-trace caminho/trace.zip`.
 O trace pode conter o token descartável daquela execução.
 
+Endurecimento da instalação do job `qa`, a partir dos alertas do SonarCloud no
+PR #165: `uv sync --frozen` (só o `uv.lock`, sem nova resolução), `npm ci
+--ignore-scripts` (o `@playwright/test` não precisa de scripts de instalação) e
+o binário local `qa/node_modules/.bin/playwright` em vez de `npx`, que poderia
+baixar pacotes sob demanda. `--no-build` não é viável: impede instalar o próprio
+Kairos em modo editável, que o harness executa. O alerta `githubactions:S8541`
+que sobra se refere a construir o próprio projeto (código deste repositório) e é
+da mesma classe dos alertas já abertos nos outros `uv sync` do `ci.yml`; a
+avaliação manual no SonarCloud cabe à operadora.
+
 ### D-CI.SONAR — Análise SonarQube Cloud, advisory e subordinada ao Ruff
 
 O CI mede lint (Ruff), testes e build, mas não enxerga **cobertura em código

@@ -190,7 +190,7 @@ Para reproduzir com Node 22 e Python 3.11:
 
 ```bash
 uv sync --python 3.11 --extra dev
-npm ci --prefix qa
+npm ci --prefix qa --ignore-scripts
 npx --prefix qa playwright install --with-deps chromium
 CI=true npm test --prefix qa
 npm run resumo --prefix qa

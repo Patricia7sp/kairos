@@ -134,7 +134,7 @@ if [ "$FAST" -eq 1 ]; then
 elif ! command -v npm >/dev/null 2>&1; then
   skip "UI ponta a ponta (Playwright)" "npm não instalado"
 elif [ ! -d qa/node_modules ]; then
-  skip "UI ponta a ponta (Playwright)" "rode: npm ci --prefix qa"
+  skip "UI ponta a ponta (Playwright)" "rode: npm ci --prefix qa --ignore-scripts"
 else
   run "UI ponta a ponta (Playwright)" npm test --prefix qa
 fi

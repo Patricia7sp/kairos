@@ -143,7 +143,7 @@ exige Docker. O job `qa` é obrigatório para deploy. Para reproduzi-lo após o
 bootstrap Python, com Node 22:
 
 ```bash
-npm ci --prefix qa
+npm ci --prefix qa --ignore-scripts
 npx --prefix qa playwright install --with-deps chromium
 CI=true npm test --prefix qa
 ```
