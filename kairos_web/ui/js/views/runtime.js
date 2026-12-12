@@ -361,6 +361,7 @@ export function renderRuntimeSetup(root, status, account, loginResult = null, bi
       ? "O Agent Runtime está desabilitado. Peça ao administrador para ativar agent_runtime.enabled no config.yaml e configurar os projetos autorizados."
       : "O Agent Runtime está indisponível."));
   const form = node("form", "k-runtime-setup__form");
+  form.hidden = !ready;
   form.dataset.runtimeCreateForm = "";
   const projectLabel = node("label", "", binding ? "Revisão autorizada" : "Projeto autorizado");
   const project = node("select", "k-select");
@@ -399,7 +400,7 @@ export function renderRuntimeSetup(root, status, account, loginResult = null, bi
   checkbox.addEventListener("change", update);
   checkbox.addEventListener("click", update);
   form.append(projectLabel, sandboxLabel, consent, create);
-  if (binding && !binding.revisions.length) {
+  if (ready && binding && !binding.revisions.length) {
     card.append(node("p", "", "Nenhuma revisão autorizada para abrir uma sessão vinculada."));
   }
   card.append(form);
@@ -550,7 +551,7 @@ export async function runtimeView(root, _route, { signal } = {}) {
   if (!requested) {
     const [accountResult, revisionResult] = await Promise.all([
       runtimeReady ? settled(api.runtimeAccount()) : null,
-      linkedProject ? settled(api.assistantRevisions(linkedProject, { signal })) : null,
+      runtimeReady && linkedProject ? settled(api.assistantRevisions(linkedProject, { signal })) : null,
     ]);
     account = accountResult?.value || null;
     const binding = linkedProject ? { id: linkedProject, revisions: revisionResult?.value?.revisions || [] } : null;
@@ -581,6 +582,7 @@ export async function runtimeView(root, _route, { signal } = {}) {
       }
     };
     const bindSetup = () => {
+      if (!runtimeReady) return;
       mount.querySelector("[data-runtime-create-form]")?.addEventListener("submit", async (event) => {
         event.preventDefault();
         const form = event.currentTarget;
