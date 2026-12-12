@@ -200,7 +200,7 @@ class PathLink:
     Ver D-FS.FD1.
     """
 
-    __slots__ = ("anchor", "fd", "identities", "parts", "retained")
+    __slots__ = ("_closed", "anchor", "fd", "identities", "parts", "retained")
 
     def __init__(
         self,
@@ -217,6 +217,19 @@ class PathLink:
         self.identities = identities
         self.fd = fd
         self.retained = retained
+        self._closed = False
+
+    def close(self) -> None:
+        """Solta o que esta cadeia reteve, uma única vez: repetir não toca em outras."""
+        with _RETAINED_LOCK:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            os.close(self.fd)
+        finally:
+            for key in self.retained:
+                _release(key)
 
     def check(self) -> None:
         # identities[-1] veio do próprio fd final, cuja identidade é imutável:
@@ -292,9 +305,7 @@ def _walk_open(path: Path, *, create: bool, existing: bool) -> PathLink:
 
 
 def _register(stack: ExitStack, link: PathLink) -> PathLink:
-    stack.callback(os.close, link.fd)
-    for key in link.retained:
-        stack.callback(_release, key)
+    stack.callback(link.close)
     return link
 
 

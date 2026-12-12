@@ -348,6 +348,29 @@ class RetentionTests(unittest.TestCase):
             os.fstat(fd)
         self.assertEqual(closed.exception.errno, errno.EBADF)
 
+    def test_one_chain_released_twice_keeps_the_other_alive(self):
+        before = open_descriptors()
+        with self.untrusted():
+            first, second = ExitStack(), ExitStack()
+            _fd, chain_a = open_directory(first, self.deep)
+            _fd, chain_b = open_directory(second, self.deep)
+            shared = open_descriptors() - before
+            self.assertEqual(shared, len(self.deep.parts) + 1)
+            chain_a[0].close()
+            chain_a[0].close()
+            first.close()
+            self.assertEqual(open_descriptors() - before, len(self.deep.parts))
+            check_chain(chain_b)
+            outside = self.root / "fora"
+            self.deep.rename(outside)
+            self.deep.parent.rmdir()
+            self.deep.parent.mkdir()
+            outside.rename(self.deep)
+            with self.assertRaises(FilesystemError):
+                check_chain(chain_b)
+            second.close()
+        self.assertEqual(open_descriptors(), before)
+
     def fake_identity(self, values, handles):
         """fstat e handle falsos por fd, para chaves que o disco não reproduz."""
         from types import SimpleNamespace
