@@ -33,10 +33,14 @@ não basta.
 | --- | --- | --- |
 | Orquestrador | `claude-opus-5-5` (sessão principal) | Backlog, contratos, integração, verificação |
 | Astra | `openai/gpt-6.3-astra` | UI/UX, harness Playwright, correções visuais |
-| Opus | `opencode/claude-opus-5-5` | Back-end, segurança, integrações |
-| Fable | `opencode/claude-fable-5-2` | Revisão independente de cada entrega |
-| Terra | `opencode/gpt-5.6-terra` | Dados, regras de negócio, consistência |
-| Luna | `opencode/gpt-6-luna` | Testes, documentação, investigação de falhas |
+| Opus | `claude-agent/opus` | Back-end, segurança, integrações |
+| Fable | `claude-agent/fable` | Revisão independente de cada entrega |
+| Terra | `openai/gpt-6.1-terra` | Dados, regras de negócio, consistência |
+| Luna | `openai/gpt-6-luna` | Testes, documentação, investigação de falhas |
+
+Os IDs `opencode/*` falham com "balance is empty" (12/12, 04:3x UTC). As duas
+primeiras sessões Opus terminaram sem produzir código. Não use esse provedor
+até que o saldo seja reposto.
 
 ## Backlog
 
@@ -107,6 +111,10 @@ squash-merge, porque a `main` evoluiu os mesmos arquivos depois.
   revisar antes de remover, porque o backup pode ser dado sensível.
 
 ## Histórico de decisões da orquestração
+
+- **D-ORQ.5 (12/12):** provedor `opencode` sem saldo. Opus e Fable passam a
+  usar `claude-agent/*`; Terra e Luna, `openai/*`. A revisão segue com Fable
+  pelo provedor `claude-agent`, independente da implementação.
 
 - **D-ORQ.1 (12/12):** diagnóstico refeito sobre `origin/main`. A estimativa
   anterior usou a `main` local desatualizada (`43cf04d`) e tratava como abertos
