@@ -55,7 +55,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E1.4b-1 | Exceções de auditoria | — | feito (aceite de eficácia pendente) | — | #140–#141 |
 | E1.4b-2 | Aprovações do Chat vinculadas ao efeito, composição isolada, HTTPS, seleção de modelo | — | feito no código; **habilitação depende do aceite no destino** | operadora | #142–#150; matriz de escritores no deployment |
 | E2-L / E4.1 / E1.5 | Painel E2, TaskRecord `runtime` e AuditRun | Opus (`claude-agent/opus`), assumida da sessão Codex | **PR #163 aprovado pelo Fable na 3ª rodada (E2, E4.1 e E1.5: aprovar)**; atualizado com a `main` (`ed9e636`); aguarda CI e gate | — | CI verde e gate `OK` |
-| E2-FUP | Baixos remanescentes da E2: espera sem prazo no `flock` da autoridade (`kairos_runtime/store.py:126`); `runtime_internal` em vez de `unavailable` com a autoridade ausente; decidir a revalidação da leitura pelo socket (`subscribe`/`session.get`); eventos E1.6 para as recusas novas | Opus (`claude-agent/opus`) | em execução (`fix/e2-fup-sec3`, junto com o SEC-3) | — | testes de prazo e de código de erro |
+| E2-FUP | Ressalvas baixas da E2 (prazo da trava da autoridade, `unavailable`, eventos E1.6, decisão sobre leitura pelo socket) | Opus (`claude-agent/opus`) | `fix/e2-fup-sec3`; Fable aprovou com ressalvas, **1 média**: a espera pela trava da autoridade fica dentro da cerca global de mutações do broker, e a criação vinculada sem prazo congela o broker. Opus corrige | — | operações legadas não esperam pela autoridade; criação vinculada com prazo |
 | E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
 | E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | PR #156 em rascunho (`bcfc9ea`); Fable aprovou (2 rodadas) e a rodada final foi conferida pelo orquestrador | — | 104 testes de segurança; 48 mutações mortas |
 | E1.3-int | Ligar os perfis ao runtime (inspeção do worker vivo), à Web e ao `AuditService` | Opus | aguarda | merge de E1.3 e E1.5 | perfis anunciados como ativos só quando ligados |
@@ -70,7 +70,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | QA-1 | Harness Playwright e baseline de UI | Astra | PR #151 em rascunho (`4c7193f`); Fable aprovou e as ressalvas foram corrigidas; CI verde; aguarda merge | — | vitest 227/227, tsc e resumo do harness verificados pelo orquestrador |
 | UI-1 | Correções de UI fora dos arquivos do Codex | Astra | PR #151 (junto com QA-1) | QA-1 | 39 telas sem overflow nem violação axe séria ou crítica |
 | UI-2/UI-3 | Menu móvel (`aria-expanded`, foco) e tela Runtime (não consultar a conta sem runtime pronto) | Astra (`openai/gpt-6.3-astra`) | `fix/ui-runtime-menu` (sobre a frente E2); Fable aprovou com ressalvas; ressalvas tratadas; Astra rebaseando sobre a `main` (`604f7f9`) | #151 na `main` → frente E2 → rebase desta branch sem o `6335680` | Playwright verde nas 42 combinações (validado em composição com o #151) |
-| QA-CI | Incluir `npm test --prefix qa` no `scripts/ci.sh` e no CI | Orquestrador | aguarda | UI-3 corrigido (a suíte precisa nascer verde; vermelho permanente esconde regressão nova) | job verde no CI |
+| QA-CI | Playwright no CI como gate de deploy | Astra | **PR #165** (empilhado sobre o #164); 3/3 rodadas locais verdes; job `qa` em `deploy.needs` (D-CI.8); revisão do Fable em curso; aguarda o CI do próprio PR | #164 | job `qa` verde no Actions |
 | SONAR-JS | Enviar a cobertura do vitest (`kairos_web/ui/js`) ao Sonar; hoje todo PR de SPA reprova `new_coverage` (#148: 66,3%, #151: 0%) | Astra (`openai/gpt-6.3-astra`) | PR #158 em rascunho (`3ff45e3`); conferir o artefato e o gate no CI | — | lcov local com 80,46% das linhas em 25 arquivos; 8 arquivos abaixo de 80% |
 | UI-COV | Testes de comportamento para as views com pouca cobertura | Astra | PR #160 (empilhado sobre o #158); Fable aprovou, ressalvas tratadas (18/18 mutações direcionadas mortas); bug de escape em `em-breve.js` corrigido | #158 | 271 testes; linhas da SPA 92,79% |
 | V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | PR #154 em rascunho (`79af032`); duas rodadas do Fable, ressalvas tratadas; baseline inconclusivo (4 aprovados, 8 indisponíveis) | — | proveniência e candidato defeituoso verificados pelo orquestrador |
@@ -85,7 +85,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | SONAR-TAINT | Gate da `main` vermelho por 4 alertas de taint do #145 | Terra (`openai/gpt-6.1-terra`) | **PR #161** (Fable aprovou; ressalvas tratadas) | — | gate da `main` `OK` após o merge e a marcação dos 3 falsos positivos pela operadora |
 | SEC-1 | Callback de aprovação do Telegram ignorava allowlist e canal desabilitado (alta) | Orquestrador | PR #153 em rascunho | — | 3 testes RED→GREEN; 78 testes de Telegram e inbound |
 | SEC-2 | Aprovação do Telegram vinculada ao usuário que pediu (decisão da usuária em 12/12) | Opus (`claude-agent/opus`) | Fable aprovou com ressalvas (sem corrida nem bypass; 7/7 mutações mortas; o bug do lock foi confirmado na `main`); Opus corrige o vazamento do vínculo quando o envio do teclado falha | — | 137 testes de Telegram, inbound e eventos |
-| SEC-3 | A rota Web `/api/chat/sessions/telegram:<chat>/tool-approvals/<id>` ainda decide aprovações do Telegram (exige cookie Web e o `approval_id`), contrariando "só quem pediu" | Opus (`claude-agent/opus`) | em execução (`fix/e2-fup-sec3`) | — | rota recusa sessões `telegram:`, como já faz com `protected_` |
+| SEC-3 | A rota Web decidia aprovações de canais externos | Opus | **corrigido** em `0100af1` (Fable: correto; recusa antes do serviço, 404 uniforme, sem outro caminho Web); entra junto com o E2-FUP | — | — |
 | REV | Revisão independente de E1.3, E1.6, QA-1 e UI-1 | Fable | QA-1/UI-1 aprovadas com ressalvas; E1.3/E1.6 aguardam | entregas | parecer sem achados bloqueantes |
 | HYG | Triagem de 73 branches e de cerca de 30 worktrees antigas | Orquestrador | pronto | — | lista com destino de cada uma; nada é apagado sem confirmação |
 | E3 | Voz | — | fora da fase mínima | autorização própria | — |
@@ -116,7 +116,7 @@ alertas de taint do PR #145 em `worker_admin.py`/`worker_stream.py`. Triagem
 revisão (Fable). Marcar os falsos positivos como seguros exige a UI do Sonar
 (operadora).
 
-Próximos: #164 (`fix/ui-runtime-menu`, aguarda CI) → `fix/e2-fup-sec3` (em revisão pelo Fable) → `fix/fd1-publicacao-descritores` (Opus) → `ci/playwright-qa` (Astra, empilhado sobre o #164).
+Próximos: #164 (aguarda CI) → #165 (QA-CI, empilhado; aguarda CI e revisão) → `fix/e2-fup-sec3` (correção da média) → `fix/fd1-publicacao-descritores` (Opus).
 
 ## Bloqueios que dependem da usuária
 
