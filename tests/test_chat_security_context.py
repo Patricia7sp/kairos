@@ -91,7 +91,8 @@ def test_chat_denials_are_bound_to_turn_and_call(db, tmp_path, monkeypatch, sand
                 events = await collect(service, envelope)
                 assert events[-1].kind == "turn_end"
                 results = [event.tool_result for event in events if event.kind == "tool_result"]
-                assert results and all(result.is_error for result in results)
+                assert results
+                assert all(result.is_error for result in results)
                 assert current_context() is None
         finally:
             if sandbox:
@@ -102,9 +103,12 @@ def test_chat_denials_are_bound_to_turn_and_call(db, tmp_path, monkeypatch, sand
     assert workspace_event["code"] == "workspace.denied"
     assert one["code"] == two["code"] == "tool.denied"
     assert one["tool_call_id"] == "call_2"
-    assert two["tool_call_id"] and two["tool_call_id"] != one["tool_call_id"]
+    assert two["tool_call_id"]
+    assert two["tool_call_id"] != one["tool_call_id"]
     assert workspace_event["session_id"] == one["session_id"] == two["session_id"]
-    assert one["task_id"] and one["task_id"] == two["task_id"] != workspace_event["task_id"]
+    assert one["task_id"]
+    assert one["task_id"] == two["task_id"]
+    assert two["task_id"] != workspace_event["task_id"]
     assert one["project_id"].startswith("chat-unassigned-")
     assert one["project_id"] == workspace_event["project_id"]
     assert one["config_revision"] == "absent"
