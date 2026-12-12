@@ -78,6 +78,7 @@ _TOP_LEVEL_FIELDS: dict[str, frozenset[str]] = {
         {"approval_id", "requested_decision", "effective_decision", "code"}
     ),
     "approval_error": frozenset({"unsupported", "invalid"}),
+    "task_blocked": frozenset({"code"}),
 }
 
 # Nested values use a separate explicit vocabulary. It covers the pinned v2

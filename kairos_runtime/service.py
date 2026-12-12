@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -227,6 +228,7 @@ class AgentRuntimeService:
         async with self._lock(session_id):
             # Admission checks an existing key before lifecycle state, including interrupted.
             await self._authorize(session_id)
+            await self._expire_tasks(session_id)
             turn_id = await self.store.admit(session_id, idempotency_key, content)
             turn = await self.store.get_turn(turn_id)
             if turn["state"] == "queued" and turn_id not in self._tasks:
@@ -237,6 +239,14 @@ class AgentRuntimeService:
                 self._spawn(turn_id, self._execute(turn_id))
                 self._wake(session_id)
             return turn_id
+
+    async def _expire_tasks(self, session_id):
+        """Apply task deadlines to turns never dispatched; the store owns the terminal."""
+        for turn_id in await self.store.expired_undispatched_tasks(time.time()):
+            if (await self.store.get_turn(turn_id))["session_id"] != session_id:
+                continue
+            if await self.store.settle_undispatched_task(turn_id, time.time, cancel=False):
+                self._wake(session_id)
 
     def _spawn(self, turn_id, coroutine):
         task = asyncio.create_task(coroutine)
@@ -655,6 +665,14 @@ class AgentRuntimeService:
             if await self.leases.cancel_queued(turn_id):
                 self._wake(session_id)
                 return
+            if turn.get(
+                "runtime_task_id"
+            ) is not None and await self.store.settle_undispatched_task(
+                turn_id, time.time, cancel=True
+            ):
+                # Never dispatched: cancelling has no external effect to confirm.
+                self._wake(session_id)
+                return
             if turn["external_turn_id"] is None:
                 task = self._tasks.get(turn_id)
                 if task:
@@ -765,6 +783,10 @@ class AgentRuntimeService:
             if turn["id"] in self._tasks:
                 continue
             if turn.get("runtime_task_id") is not None and turn["send_state"] == "not_sent":
+                if turn["state"] == "queued" and await self.store.settle_undispatched_task(
+                    turn["id"], time.time, cancel=False
+                ):
+                    self._wake(turn["session_id"])
                 continue
             try:
                 session = await self._authorize(turn["session_id"])

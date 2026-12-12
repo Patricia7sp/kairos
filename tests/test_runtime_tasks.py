@@ -171,7 +171,7 @@ async def test_legacy_recovery_leaves_task_unsent_after_reopening(task_db, tmp_p
     task = admit(repo, "parent", "recovery")
     runtime = FakeRuntime()
     store = RuntimeStore(tmp_path / "state.db")
-    service = AgentRuntimeService(store, runtime, allowed_directories=(str(tmp_path),))
+    service = AgentRuntimeService(store, runtime, allowed_directories=(str(tmp_path / "export"),))
     try:
         await service.recover()
         assert (await store.get_turn(task.turn_id))["send_state"] == "not_sent"
@@ -180,5 +180,98 @@ async def test_legacy_recovery_leaves_task_unsent_after_reopening(task_db, tmp_p
             is None
         )
         assert not runtime.starts
+    finally:
+        await service.aclose()
+
+
+def _expire(db, task):
+    with db:
+        db.execute("UPDATE runtime_tasks SET deadline=1 WHERE id=?", (task.id,))
+
+
+def _blocked_codes(db, turn_id):
+    return [
+        row[0]
+        for row in db.execute(
+            "SELECT json_extract(payload_json,'$.code') FROM runtime_events "
+            "WHERE turn_id=? AND kind='task_blocked'",
+            (turn_id,),
+        )
+    ]
+
+
+def test_settle_only_touches_undispatched_task_turns(task_db):
+    db, repo = task_db
+    task = admit(repo, "parent", "pending")
+    assert repo.settle_undispatched_task(task.turn_id, time.time, cancel=False) is None
+    assert repo.get_turn(task.turn_id)["state"] == "queued"
+    legacy = repo.admit("child", "legacy", "turno comum")
+    assert repo.settle_undispatched_task(legacy, time.time, cancel=True) is None
+    assert repo.get_turn(legacy)["state"] == "queued"
+    _expire(db, task)
+    assert repo.settle_undispatched_task(task.turn_id, time.time, cancel=False) == "failed"
+    turn = repo.get_turn(task.turn_id)
+    assert (turn["state"], turn["send_state"]) == ("failed", "not_sent")
+    assert _blocked_codes(db, task.turn_id) == ["deadline_exceeded"]
+    assert repo.settle_undispatched_task(task.turn_id, time.time, cancel=True) is None
+
+
+@async_test
+async def test_cancel_of_undispatched_task_is_terminal_and_frees_session(task_db, tmp_path):
+    db, repo = task_db
+    task = admit(repo, "parent", "cancel")
+    runtime = FakeRuntime()
+    store = RuntimeStore(tmp_path / "state.db")
+    service = AgentRuntimeService(store, runtime, allowed_directories=(str(tmp_path / "export"),))
+    try:
+        with pytest.raises(RuntimeErrorInfo) as busy:
+            await service.submit("parent", "outro turno", "busy")
+        assert busy.value.code == "session_busy"
+        await service.cancel("parent", task.turn_id)
+        turn = await store.get_turn(task.turn_id)
+        assert (turn["state"], turn["send_state"]) == ("cancelled", "not_sent")
+        assert not runtime.starts
+        assert _blocked_codes(db, task.turn_id) == []
+        assert (await service.get("parent"))["state"] == "ready"
+        assert await service.submit("parent", "outro turno", "after")
+    finally:
+        await service.aclose()
+
+
+@async_test
+async def test_end_with_undispatched_task_cancels_it_and_ends_session(task_db, tmp_path):
+    _db, repo = task_db
+    task = admit(repo, "parent", "end")
+    runtime = FakeRuntime()
+    store = RuntimeStore(tmp_path / "state.db")
+    service = AgentRuntimeService(store, runtime, allowed_directories=(str(tmp_path / "export"),))
+    try:
+        await service.end("parent")
+        assert (await store.get_turn(task.turn_id))["state"] == "cancelled"
+        assert (await service.get("parent"))["state"] == "ended"
+        assert not runtime.starts
+    finally:
+        await service.aclose()
+
+
+@async_test
+async def test_expired_task_fails_before_dispatch_on_submit_and_recovery(task_db, tmp_path):
+    db, repo = task_db
+    expired = admit(repo, "parent", "expired")
+    stale = admit(repo, "child", "stale")
+    _expire(db, expired)
+    _expire(db, stale)
+    runtime = FakeRuntime()
+    store = RuntimeStore(tmp_path / "state.db")
+    service = AgentRuntimeService(store, runtime, allowed_directories=(str(tmp_path / "export"),))
+    try:
+        assert await service.submit("parent", "novo turno", "after-deadline")
+        assert (await store.get_turn(expired.turn_id))["state"] == "failed"
+        assert _blocked_codes(db, expired.turn_id) == ["deadline_exceeded"]
+        await service.recover()
+        assert (await store.get_turn(stale.turn_id))["state"] == "failed"
+        assert _blocked_codes(db, stale.turn_id) == ["deadline_exceeded"]
+        started = {turn_id for _session, turn_id, _content in runtime.starts}
+        assert not started & {expired.turn_id, stale.turn_id}
     finally:
         await service.aclose()

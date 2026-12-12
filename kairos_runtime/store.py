@@ -220,6 +220,16 @@ class RuntimeStore:
     async def cancel_queued_runtime_turn(self, turn_id: str, clock: Callable[[], float]) -> bool:
         return await self._call(lambda repo: repo.cancel_queued_runtime_turn(turn_id, clock))
 
+    async def settle_undispatched_task(
+        self, turn_id: str, clock: Callable[[], float], *, cancel: bool
+    ) -> str | None:
+        return await self._call(
+            lambda repo: repo.settle_undispatched_task(turn_id, clock, cancel=cancel)
+        )
+
+    async def expired_undispatched_tasks(self, now: float) -> tuple[str, ...]:
+        return await self._call(lambda repo: repo.expired_undispatched_tasks(now))
+
     async def _call(self, operation: Callable[[Any], _T]) -> _T:
         def run() -> _T:
             from kairos_state import (

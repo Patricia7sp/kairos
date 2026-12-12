@@ -1347,6 +1347,57 @@ class RuntimeRepository:
             self._conn.commit()
             return True
 
+    def settle_undispatched_task(
+        self, turn_id: str, clock: Callable[[], float], *, cancel: bool
+    ) -> str | None:
+        """Encerra sem efeito externo um turno de tarefa que nunca saiu da admissão.
+
+        O turno precisa estar `queued/not_sent`, sem lease de diretório, sem
+        entrada na fila e sem evento de despacho. Cancelamento termina em
+        `cancelled`; prazo vencido termina em `failed` com o código sanitizado
+        `deadline_exceeded`. Devolve o estado terminal ou `None` se nada mudou.
+        """
+        try:
+            self._begin()
+            now = clock()
+            row = self._conn.execute(
+                "SELECT task.deadline FROM runtime_turns t "
+                "JOIN runtime_tasks task ON task.turn_id=t.id "
+                "WHERE t.id=? AND t.state='queued' AND t.send_state='not_sent' "
+                "AND NOT EXISTS (SELECT 1 FROM runtime_directory_leases d WHERE d.turn_id=t.id) "
+                "AND NOT EXISTS (SELECT 1 FROM runtime_queue q WHERE q.turn_id=t.id) "
+                "AND NOT EXISTS (SELECT 1 FROM runtime_events e WHERE e.turn_id=t.id "
+                "AND e.kind IN ('dispatching','observation_attached'))",
+                (turn_id,),
+            ).fetchone()
+            if row is None or (not cancel and row["deadline"] > now):
+                self._conn.rollback()
+                return None
+            state = "cancelled" if cancel else "failed"
+            if not cancel:
+                self._append(
+                    turn_id,
+                    f"blocked:{turn_id}:deadline_exceeded",
+                    "task_blocked",
+                    {"code": "deadline_exceeded"},
+                )
+            self._finish(turn_id, state, "", None)
+        except BaseException:
+            self._conn.rollback()
+            raise
+        self._conn.commit()
+        return state
+
+    def expired_undispatched_tasks(self, now: float) -> tuple[str, ...]:
+        return tuple(
+            row[0]
+            for row in self._conn.execute(
+                "SELECT t.id FROM runtime_turns t JOIN runtime_tasks task ON task.turn_id=t.id "
+                "WHERE t.state='queued' AND t.send_state='not_sent' AND task.deadline<=?",
+                (now,),
+            )
+        )
+
     def _event(self, row: sqlite3.Row) -> RuntimeEvent:
         return RuntimeEvent(
             protocol_version=1,
