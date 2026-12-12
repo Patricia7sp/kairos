@@ -54,7 +54,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E1.1/E1.2/E1.4a | Política, snapshot e autoridade de leitura | — | feito | — | #137–#139 |
 | E1.4b-1 | Exceções de auditoria | — | feito (aceite de eficácia pendente) | — | #140–#141 |
 | E1.4b-2 | Aprovações do Chat vinculadas ao efeito, composição isolada, HTTPS, seleção de modelo | — | feito no código; **habilitação depende do aceite no destino** | operadora | #142–#150; matriz de escritores no deployment |
-| E2-L | Painel E2 de leitura (vínculo sessão↔projeto, projeção, rota Assistente) | Codex | em execução | — | `plans/2026-12-10-painel-e2.md` |
+| E2-L | Painel E2 de leitura (vínculo sessão↔projeto, projeção, rota Assistente) | Codex | sem commits desde 03:55 UTC; branch não publicada; **revisão independente da implementação em curso (Fable, somente leitura, snapshot `5eb036f`)** | — | `plans/2026-12-10-painel-e2.md` |
 | E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
 | E4.1 | TaskRecord tipo `runtime` | Codex | em execução | E4-D, E2-L | `plans/2026-12-10-tarefas-runtime-e41.md` |
 | E1.5 | AuditRun persistido e supervisionado | Codex | em execução | E4-D | testes `test_audit_{service,persistence,recovery,restore,limits}` |
@@ -74,7 +74,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | UI-3 | Tela Runtime consulta `/api/runtime/account` (503) com o runtime desabilitado | Astra ou Codex | aguarda | merge de E2-L (`views/runtime.js`, `runtime_api.py`) | `npm test --prefix qa` verde |
 | QA-CI | Incluir `npm test --prefix qa` no `scripts/ci.sh` e no CI | Orquestrador | aguarda | UI-3 corrigido (a suíte precisa nascer verde; vermelho permanente esconde regressão nova) | job verde no CI |
 | SONAR-JS | Enviar a cobertura do vitest (`kairos_web/ui/js`) ao Sonar; hoje todo PR de SPA reprova `new_coverage` (#148: 66,3%, #151: 0%) | Astra (`openai/gpt-6.3-astra`) | PR #158 em rascunho (`3ff45e3`); conferir o artefato e o gate no CI | — | lcov local com 80,46% das linhas em 25 arquivos; 8 arquivos abaixo de 80% |
-| UI-COV | Testes de comportamento para as views com pouca cobertura | Astra | Fable aprovou com ressalvas (29/38 mutações mortas; cancelamento por `signal` e corrida sem teste; `em-breve.js` sem escape); Astra corrige | #158 | mutações de cancelamento e de corrida morrem |
+| UI-COV | Testes de comportamento para as views com pouca cobertura | Astra | PR #160 (empilhado sobre o #158); Fable aprovou, ressalvas tratadas (18/18 mutações direcionadas mortas); bug de escape em `em-breve.js` corrigido | #158 | 271 testes; linhas da SPA 92,79% |
 | V0 | Harness de avaliação (12 cenários) | Terra (`openai/gpt-6.1-terra`) | PR #154 em rascunho (`79af032`); duas rodadas do Fable, ressalvas tratadas; baseline inconclusivo (4 aprovados, 8 indisponíveis) | — | proveniência e candidato defeituoso verificados pelo orquestrador |
 | V0-ganchos | Ganchos de produção para os 8 cenários indisponíveis | Opus | aguarda | E4.1–E4.3, E1.5 | novo baseline com os cenários executados |
 | ENV-1 | `uv run pytest` falhava na coleta (4 módulos importam `scripts`) | Orquestrador | PR #152 em rascunho | — | coleta de 4.720 testes; os 4 módulos com 39 aprovados |
@@ -93,17 +93,22 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 
 "Verde" significa todos os jobs aprovados **e** o Quality Gate do Sonar `OK`, conferido pela API (`qualitygates/project_status`). Contar jobs sem ler a lista inteira já produziu um registro errado aqui (D-ORQ.6).
 
-| PR | Conteúdo | CI |
-| --- | --- | --- |
-| #151 | Harness Playwright e correções de UI | jobs verdes; **Quality Gate do Sonar reprovado** (`new_coverage` 0%: a cobertura JS da SPA não é enviada; ver SONAR-JS) |
-| #152 | `pythonpath` do pytest | verde |
-| #153 | Allowlist no callback do Telegram (segurança alta) | verde |
-| #154 | Harness de avaliação V0 | segredo sintético agora derivado de semente (`e280332`); aguarda novo CI e Quality Gate |
-| #155 | Testes do Codex fixado e notas de ambiente | verde |
-| #156 | E1.3 | em execução |
-| #157 | E1.6 (inclui #153) | em execução |
+Estado conferido às 07:30 UTC de 12/12:
 
-Ordem sugerida: #153 → #152 → #155 → #151 → #154 → #156 → #157, rebaseando o #157 depois do #153.
+| PR | Conteúdo | Jobs | Quality Gate |
+| --- | --- | --- | --- |
+| #151 | Harness Playwright e correções de UI | verdes | ERROR `new_coverage` 0%: análise anterior à cobertura JS; reavaliar depois do #158 |
+| #152 | `pythonpath` do pytest | verdes | OK |
+| #153 | Allowlist no callback do Telegram (segurança alta) | verdes | OK |
+| #154 | Harness de avaliação V0 | verdes | OK (segredo sintético derivado de semente) |
+| #155 | Codex fixado nos testes + bootstrap pelo lock | em execução (commit `f106bfd`) | OK |
+| #156 | E1.3 perfis de runtime e dependências | verdes | OK |
+| #157 | E1.6 eventos de segurança (inclui #153) | verdes | OK |
+| #158 | Cobertura JS da SPA no Sonar | verdes | OK; o log do scanner mostra `Analysing [.../lcov.info]` sem caminhos não resolvidos |
+| #159 | Isolamento do `app.state` nos testes | verdes | OK; Luna refazendo com fixture independente da versão do pytest |
+| #160 | Testes das views da SPA (empilhado sobre o #158) | em execução | — |
+
+Ordem sugerida: #153 → #152 → #155 → #159 → #158 → #160 → #151 (reavaliar o gate) → #154 → #156 → #157 (rebase depois do #153).
 
 ## Bloqueios que dependem da usuária
 
