@@ -58,6 +58,7 @@ __all__ = [
     "looks_secret",
     "project_ref",
     "read_security_events",
+    "reset_degradation",
     "security_context",
     "valid_project_id",
 ]
@@ -256,6 +257,15 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             frozenset({"suppressed"}),
             frozenset({"rate_limited", "anonymous_budget"}),
             budget="summary",
+        ),
+        "security_journal.degradation_reset": EventSpec(
+            "security_journal",
+            "degradation_reset",
+            "global",
+            "not_applicable",
+            frozenset({"reset"}),
+            frozenset({"operator_reset"}),
+            timeline=True,
         ),
         "retention.config_invalid": EventSpec(
             "security_journal",
@@ -514,6 +524,24 @@ def _persist_degradation(home: Path, status: str, amount: int) -> None:
         # DELIBERADO: o diário pode ser exatamente o que falhou; a contagem em
         # memória (``degradation_snapshot``) continua registrando o evento.
         return
+
+
+def reset_degradation(home: Path) -> dict[str, Any]:
+    """Zera a degradação acumulada no disco e registra o reset como evento.
+
+    Devolve o acumulado anterior. O contador em memória do processo não muda.
+    """
+    from kairos_observability.security_journal import reset_degradation as reset_on_disk
+
+    previous = reset_on_disk(home)
+    outcome = emit_security_event(
+        "security_journal.degradation_reset",
+        result="reset",
+        reason="operator_reset",
+        target_ref="degradation",
+        home=home,
+    )
+    return {"previous": previous, "event": outcome.status}
 
 
 def degradation_snapshot() -> dict[str, Any]:

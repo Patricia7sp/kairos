@@ -131,6 +131,25 @@ class SecurityEventsCliTests(unittest.TestCase):
         self.assertTrue(status["journal"]["near_ceiling"])
         self.assertEqual(status["journal"]["max_bytes"], 65536)
 
+    def test_degradation_reset_is_explicit_and_recorded(self):
+        emit_security_event(
+            "workspace.denied",
+            result="denied",
+            reason="outside_root",
+            target_ref="workspace",
+            home=self.home,
+        )
+        code, out = _run("security-events", "status", "--json")
+        self.assertGreaterEqual(json.loads(out)["degradation"]["counts"]["unbound"], 1)
+        code, out = _run("security-events", "status", "--reset-degradation", "--json")
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(set(payload["degradation"]["counts"].values()), {0})
+        self.assertGreaterEqual(payload["reset_from"]["counts"]["unbound"], 1)
+        code, out = _run("security-events", "list", "--json")
+        codes = [event["code"] for event in json.loads(out)["events"]]
+        self.assertIn("security_journal.degradation_reset", codes)
+
     def test_status_without_journal_is_unavailable(self):
         code, out = _run("security-events", "status", "--json")
         self.assertEqual((code, json.loads(out)["state"]), (1, "unavailable"))

@@ -93,6 +93,18 @@ def _status(home: Path, args) -> int:
         read_degradation,
     )
 
+    reset_from = None
+    if getattr(args, "reset_degradation", False):
+        from kairos_security.events import reset_degradation
+
+        try:
+            reset_from = reset_degradation(home)["previous"]
+        except FileNotFoundError:
+            reset_from = None
+        except (OSError, ValueError, TypeError):
+            payload = {"state": "error", "error": "reset_failed"}
+            _emit(args, payload, ["Não foi possível zerar a degradação."])
+            return 1
     config_invalid = False
     try:
         policy = load_retention_policy(home)
@@ -115,6 +127,8 @@ def _status(home: Path, args) -> int:
         "journal": journal,
         "degradation": degradation,
     }
+    if reset_from is not None:
+        payload["reset_from"] = reset_from
     counts = " ".join(f"{key}={value}" for key, value in degradation["counts"].items())
     lines = [
         f"Uso: {journal['total_bytes']}/{journal['max_bytes']} B "
@@ -243,6 +257,12 @@ def add_arguments(subcommand: str, parser) -> None:
             "--tolerate-corruption",
             action="store_true",
             help="Isola linhas inválidas (com limitação explícita) em vez de recusar a leitura",
+        )
+    if subcommand == "status":
+        parser.add_argument(
+            "--reset-degradation",
+            action="store_true",
+            help="Zera a degradação acumulada (registra o reset no diário)",
         )
     if subcommand == "list":
         parser.add_argument("--project")

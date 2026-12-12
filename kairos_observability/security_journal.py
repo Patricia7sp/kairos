@@ -54,6 +54,7 @@ __all__ = [
     "read_segments",
     "record_degradation",
     "reference_digest",
+    "reset_degradation",
 ]
 
 MAX_LINE_BYTES = 4096
@@ -397,6 +398,24 @@ def record_degradation(home: Path, status: str, *, amount: int = 1) -> None:
             _DEGRADATION,
             {"counts": counts, "last_status": status, "last_at": moment},
         )
+
+
+def reset_degradation(home: Path) -> dict[str, Any]:
+    """Zera o acumulado e devolve o estado anterior; o chamador registra o reset."""
+    with security_directory(home, create=False, exclusive=True) as directory:
+        previous = _read_state(directory, _DEGRADATION)
+        moment = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        write_state(
+            directory,
+            _DEGRADATION,
+            {
+                "counts": dict.fromkeys(_DEGRADATION_KEYS, 0),
+                "last_status": None,
+                "last_at": moment,
+            },
+        )
+    counts = previous.get("counts", {}) if isinstance(previous, dict) else {}
+    return {"counts": {key: int(counts.get(key, 0)) for key in _DEGRADATION_KEYS}}
 
 
 def read_degradation(home: Path) -> dict[str, Any]:
