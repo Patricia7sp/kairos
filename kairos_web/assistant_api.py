@@ -90,9 +90,9 @@ async def project_session_access(request, session_id, *, sharing=False, stopping
             await _read_denied(request, "session")
             return denied, True
         if stopping:
-            return (
-                None if trusted_project_origin(request) else _error(403, "invalid_origin")
-            ), True
+            if trusted_project_origin(request):
+                return None, True
+            return await _untrusted_origin(request), True
         if await _project(request, binding["project_id"]):
             return None, True
         await _read_denied(request, "session")
@@ -126,6 +126,20 @@ async def _read_denied(request, surface):
         target_ref=f"assistant:{surface}",
         home=_application_home(request.app),
     )
+
+
+async def _browser_session_required(request):
+    from kairos_web.auth_events import record_auth_denied
+
+    await record_auth_denied(request, "browser_session_required")
+    return _error(401, "invalid_session_token")
+
+
+async def _untrusted_origin(request):
+    from kairos_web.auth_events import record_auth_denied
+
+    await record_auth_denied(request, "origin_mismatch")
+    return _error(403, "invalid_origin")
 
 
 def _error(status, kind):
@@ -255,7 +269,7 @@ _authority_errors = (RuntimeErrorInfo, OSError, sqlite3.Error, ValueError)
 async def list_projects(request: Request):
     principal = browser_operator(request)
     if principal is None:
-        return _error(401, "invalid_session_token")
+        return await _browser_session_required(request)
     try:
         return JSONResponse(
             {
@@ -273,7 +287,7 @@ async def list_projects(request: Request):
 async def project_revisions(project_id: str, request: Request):
     principal = browser_operator(request)
     if principal is None:
-        return _error(401, "invalid_session_token")
+        return await _browser_session_required(request)
     try:
         revisions = await _client(request).assistant_revisions(project_id)
         return JSONResponse({"revisions": revisions}, headers=_headers)
@@ -299,7 +313,7 @@ async def overview(
 
     principal = browser_operator(request)
     if principal is None:
-        return _error(401, "invalid_session_token")
+        return await _browser_session_required(request)
     try:
         project = await _project(request, project_id)
         if project is None:
@@ -359,7 +373,7 @@ async def overview(
 async def project_session(project_id: str, session_id: str, request: Request):
     principal = browser_operator(request)
     if principal is None:
-        return _error(401, "invalid_session_token")
+        return await _browser_session_required(request)
     try:
         if await _project(request, project_id) is None:
             await _read_denied(request, "session")

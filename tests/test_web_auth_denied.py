@@ -113,6 +113,38 @@ def test_websocket_without_or_with_bad_credential_is_recorded(web, route):
     assert_no_leak(home, WRONG_TOKEN)
 
 
+def test_assistant_requires_the_browser_session(web):
+    client, home = web
+    response = client.get(
+        "/api/assistant/projects", headers={server.TOKEN_HEADER: server.SESSION_TOKEN}
+    )
+    assert (response.status_code, response.json()) == (401, UNAUTHORIZED)
+    (event,) = auth_events(home)
+    assert (event["reason"], event["target_ref"]) == (
+        "browser_session_required",
+        "route:api.assistant.projects",
+    )
+    assert_no_leak(home)
+
+
+def test_project_session_from_untrusted_origin_is_recorded(web, monkeypatch):
+    client, home = web
+    monkeypatch.setenv("KAIROS_ASSISTANT_ORIGIN", "https://kairos.example")
+    client.cookies.set(server.SESSION_COOKIE, server.SESSION_TOKEN)
+    response = client.post(
+        "/api/runtime/sessions",
+        json={"project_id": "12345678-1234-4123-8123-123456789abc", "revision": "a" * 40},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert (response.status_code, response.json()) == (403, {"error": "invalid_origin"})
+    (event,) = auth_events(home)
+    assert (event["reason"], event["target_ref"]) == (
+        "origin_mismatch",
+        "route:api.runtime.sessions",
+    )
+    assert_no_leak(home, "evil.example")
+
+
 def test_burst_without_token_is_bounded_and_summarized(web):
     client, home = web
     for _ in range(500):
