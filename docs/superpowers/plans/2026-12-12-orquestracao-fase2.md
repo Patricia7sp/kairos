@@ -307,8 +307,16 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
   geram centenas de falhas falsas. Cada frente usa
   `TMPDIR=/home/paty7sp/.cache/kairos-orq-tmp/<frente>` e
   `uv run python -m pytest --basetemp="$TMPDIR/pt"`.
-- Cerca de 2 GB do `/tmp` são sobras da validação do PR #150 pela sessão Codex
-  (`/tmp/kairos-pr150-*`). Não foram removidas: pertencem a outra sessão.
+- **Limpeza de 12/12, 13:10 UTC (autorizada):** encerrados 19 processos órfãos da
+  sessão Codex (pytest e `codex-linux-sandbox` com 20 h a 2 dias de idade, na
+  worktree removida `e14b-texto` e em cópias temporárias da frente E2/E4.1/E1.5).
+  Todos saíram com SIGTERM. No `/tmp`, foram apagadas só a cache do uv
+  (`kairos-pr150-uv`, 1,5 GB) e `kairos-pr150-env`. Esta última, além da venv,
+  continha dados de cobertura da validação do PR #150 (já integrado), que **não**
+  foram preservados. As outras 20 pastas `kairos-*` (714 MB, incluindo pareceres
+  `kairos-fable52-*`) foram movidas para
+  `~/.cache/kairos-orq-tmp/arquivo-tmp-codex-20261212/`. O `/tmp` passou de 80%
+  para 18% de uso.
 
 ## Pendência de verificação levantada na revisão
 
