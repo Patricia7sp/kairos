@@ -383,7 +383,10 @@ class Scheduler:
             # Coleta em curso noutro detentor ou vaga ocupada. O atraso conta
             # desde a primeira ocorrência não coletada; acima do teto, a espera
             # vira falha (`audit_collection_stalled`), alertada uma vez.
-            since = state["pending_since"] or due.isoformat()
+            # Primeira ocorrência devida sem coleta (`next_run_at`), não a
+            # última: ocorrências puladas antes da espera também contam.
+            first = datetime.fromisoformat(job["next_run_at"]).astimezone(UTC)
+            since = state["pending_since"] or first.isoformat()
             waited = (now - datetime.fromisoformat(since)).total_seconds()
             state.update(pending_since=since, delay_seconds=max(0, int(waited)))
             if waited <= stall_after_seconds(job["schedule"], now):

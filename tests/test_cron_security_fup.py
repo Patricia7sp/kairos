@@ -2,14 +2,16 @@
 corrompido isolado, início da espera e mutações sobreviventes."""
 
 import json
+from datetime import timedelta
 
 import pytest
 import test_cron_security_monitor as base
-from test_cron_security_monitor import NOW, create_job
+from test_cron_security_monitor import NOW, Service, create_job, make_due, tick
 
 from kairos_cron.security_monitor import (
     MAX_STALL_SECONDS,
     activate_security_audit_job,
+    security_status,
     stall_after_seconds,
 )
 from kairos_security.events import load_security_events
@@ -56,3 +58,19 @@ def corrupt(store, job_id, **fields):
 def test_teto_da_espera_tem_minimo_e_maximo(schedule, expected):
     assert MAX_STALL_SECONDS == 86400
     assert stall_after_seconds(schedule, NOW) == expected
+
+
+# -- 4. a espera conta desde a primeira ocorrência sem coleta ----------------
+
+
+def test_espera_com_ocorrencias_puladas_conta_desde_a_primeira(audit):
+    store, job = activated(audit)
+    first = NOW - timedelta(minutes=90)
+    make_due(store, job["id"], first)  # 1 ocorrência pulada antes do tick
+    with audit.authority.collector_lock(recover=True, descriptor=True) as lease:
+        assert lease is not None
+        tick(audit, Service(), NOW)
+    status = security_status(store.get(job["id"]))
+    assert status["last_outcome"] == "pending" and status["missed_occurrences"] == 1
+    assert status["pending_since"] == first.isoformat()
+    assert status["delay_seconds"] == 90 * 60
