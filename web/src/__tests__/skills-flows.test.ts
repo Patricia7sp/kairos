@@ -10,7 +10,7 @@ const inventory = {
     {
       id: "finance/valor", name: "Avaliação", description: "Desconto <img>", category: "finance",
       source: "builtin", enabled: true, version: "1.0", author: "Ana", license: "MIT",
-      platforms: ["Linux", "Mac"], tags: ["ROI", "balanço"], related: ["caixa"],
+      platforms: ["Linux", "Mac"], tags: ["ROI", "balanço", "juros", "risco"], related: ["caixa"],
     },
     { id: "caixa", name: "Fluxo", category: "finance", source: "user", enabled: false },
     { id: "relatorio", name: "Resumo", description: "ROI diário", category: "meu-time", source: "user" },
@@ -91,16 +91,21 @@ describe("edição do SKILL.md", () => {
 
   it("mantém o rascunho após falha e fecha só ao confirmar a gravação", async () => {
     await mount();
-    http.mockResolvedValueOnce(json({ content: "# Valor\n</textarea><img>" }))
+    const content = "# Valor\nA &amp; B\n</textarea><img>";
+    http.mockResolvedValueOnce(json({ content }))
       .mockResolvedValueOnce(json({ error: "sem espaço" }, 503))
       .mockResolvedValueOnce(json({}));
-    el('[data-skill="finance/valor"] [data-detalhe]').click();
+    const card = el('[data-skill="finance/valor"]');
+    expect(card.textContent).toContain("juros");
+    expect(card.textContent).not.toContain("risco");
+    card.querySelector<HTMLButtonElement>("[data-detalhe]")!.click();
+    expect(el("dialog").textContent).toContain("risco");
     expect(el("dialog[open]").textContent).toContain("Linux, Mac");
     expect(el("dialog").textContent).toContain("Ana");
     expect(document.querySelector("dialog .k-skeleton")).not.toBeNull();
     expectRequest(1, "GET", "/api/skills/content?name=finance%2Fvalor");
     const editor = await vi.waitFor(() => el<HTMLTextAreaElement>("dialog textarea"));
-    expect(editor.value).toBe("# Valor\n</textarea><img>");
+    expect(editor.value).toBe(content);
     expect(document.querySelector("img")).toBeNull();
     expect(el("dialog").textContent).toContain("KAIROS_HOME/skills/finance/valor");
     editor.value = "# Revisada\n";

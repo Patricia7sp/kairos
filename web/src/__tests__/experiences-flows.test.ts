@@ -125,6 +125,13 @@ it("permite corrigir criação recusada e só limpa o formulário após confirma
   expect(submit.disabled).toBe(false);
 });
 
+it("não repete como observação o mesmo texto da correção", async () => {
+  await mount(list({ ...candidate, observation: candidate.correction }));
+  const row = el("tbody").textContent!;
+  expect(row.split(candidate.correction)).toHaveLength(2);
+  expect(row).not.toContain("Observação:");
+});
+
 it("permite repetir uma consulta indisponível e filtrar inclusive inválidas", async () => {
   http.mockResolvedValueOnce(json({ detail: "<img>manutenção" }, 503))
     .mockResolvedValueOnce(json(list()))
