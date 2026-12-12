@@ -30,6 +30,18 @@ from .redaction import sanitize_payload
 from .store import RuntimeStore
 
 
+def _emit_creation_denial() -> None:
+    """Evento E1.6 global: o projeto pedido vem do cliente e não é registrado."""
+    from kairos_security.events import emit_security_event
+
+    emit_security_event(
+        "assistant.project_denied",
+        result="denied",
+        reason="bind_refused",
+        target_ref="runtime:session_create",
+    )
+
+
 class AgentRuntimeService:
     def __init__(
         self,
@@ -101,13 +113,30 @@ class AgentRuntimeService:
 
         if self._project_authority is None:
             raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
+        import sqlite3
+
+        from kairos_filesystem.contract import FilesystemError
+
         try:
             project = await asyncio.to_thread(
                 self._project_authority.runtime_project,
                 WEB_PROJECT_OPERATOR,
                 project_id,
                 revision,
+                lock_timeout=self.store.authority_lock_timeout(),
             )
+        except BlockingIOError:
+            raise RuntimeErrorInfo(
+                "unavailable", "autoridade de projeto ocupada; tente novamente", True
+            ) from None
+        except AuthorityDenied:
+            await asyncio.to_thread(_emit_creation_denial)
+            raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
+        except (OSError, FilesystemError, sqlite3.Error):
+            raise RuntimeErrorInfo(
+                "unavailable", "autoridade de projeto indisponível", False
+            ) from None
+        try:
             return await self._create(
                 project.cwd, "read_only", source="web", session_id=session_id, project=project
             )

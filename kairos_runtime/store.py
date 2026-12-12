@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import os
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -18,9 +19,81 @@ __all__ = ["RuntimeStore"]
 _T = TypeVar("_T")
 
 
+#: Prazo, em segundos, para obter a trava da autoridade de projeto na admissão
+#: vinculada. Esgotado, a admissão devolve `unavailable` repetível.
+AUTHORITY_LOCK_TIMEOUT = 5.0
+
+
+def _authority_busy() -> RuntimeErrorInfo:
+    return RuntimeErrorInfo("unavailable", "autoridade de projeto ocupada; tente novamente", True)
+
+
+def _emit_binding_denial(session_id: str, bound, reason: str) -> None:
+    """Evento E1.6 da recusa, correlacionado à sessão e ao projeto do vínculo."""
+    from kairos_security.events import (
+        SecurityContext,
+        config_revision,
+        default_home,
+        emit_security_event,
+    )
+
+    home = default_home()
+    try:
+        context = SecurityContext(
+            home=home,
+            session_id=session_id,
+            project_id=bound.project,
+            policy_revision="unknown",
+            config_revision=config_revision(home),
+        )
+    except ValueError:
+        context = None
+    emit_security_event(
+        "runtime.project_denied",
+        result="denied",
+        reason=reason,
+        target_ref="runtime:turn_submit",
+        context=context,
+    )
+
+
+@contextmanager
+def _authority_guard(project_authority, session_id: str, bound, lock_timeout: float):
+    """Entra na guarda do vínculo traduzindo só as falhas da autoridade."""
+    import sqlite3
+
+    from kairos_filesystem.contract import FilesystemError
+    from kairos_tools.audit_store import AuthorityDenied
+
+    guard = project_authority.runtime_project_guard(
+        bound.principal, bound.project, bound.revision, lock_timeout=lock_timeout
+    )
+    with ExitStack() as stack:
+        try:
+            current = stack.enter_context(guard)
+        except AuthorityDenied:
+            _emit_binding_denial(session_id, bound, "grant_unavailable")
+            raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
+        except BlockingIOError:
+            raise _authority_busy() from None
+        except (OSError, FilesystemError, sqlite3.Error):
+            raise RuntimeErrorInfo(
+                "unavailable", "autoridade de projeto indisponível", False
+            ) from None
+        yield current
+
+
 class RuntimeStore:
-    def __init__(self, db_path: str | os.PathLike[str]) -> None:
+    def __init__(
+        self, db_path: str | os.PathLike[str], *, authority_lock_timeout: float | None = None
+    ) -> None:
         self._db_path = Path(db_path)
+        self._lock_timeout = authority_lock_timeout
+
+    def authority_lock_timeout(self) -> float:
+        if self._lock_timeout is not None:
+            return self._lock_timeout
+        return AUTHORITY_LOCK_TIMEOUT
 
     async def owned(self, turn_id, holder, generation, operation, *args, allow_expired=False):
         return await self._call(
@@ -82,9 +155,18 @@ class RuntimeStore:
             from kairos_tools.audit_store import require
 
             require(project_authority is not None and project.grant_ref)
-            with project_authority.runtime_project_guard(
-                project.principal, project.project, project.revision, grant=project.grant_ref
-            ) as current:
+            guard = project_authority.runtime_project_guard(
+                project.principal,
+                project.project,
+                project.revision,
+                grant=project.grant_ref,
+                lock_timeout=self.authority_lock_timeout(),
+            )
+            with ExitStack() as stack:
+                try:
+                    current = stack.enter_context(guard)
+                except BlockingIOError:
+                    raise _authority_busy() from None
                 require(current == project)
                 return create(repo, current)
 
@@ -121,17 +203,14 @@ class RuntimeStore:
                 return repo.admit(session_id, key, content)
             if project_authority is None:
                 raise RuntimeErrorInfo("unavailable", "runtime vinculado indisponível", False)
-            from kairos_tools.audit_store import AuthorityDenied
-
-            try:
-                with project_authority.runtime_project_guard(
-                    bound.principal, bound.project, bound.revision
-                ) as current:
-                    if current != bound:
-                        raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
+            with _authority_guard(
+                project_authority, session_id, bound, self.authority_lock_timeout()
+            ) as current:
+                if current == bound:
                     return repo.admit(session_id, key, content)
-            except AuthorityDenied:
-                raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False) from None
+            # Grava a recusa depois de soltar a trava da autoridade.
+            _emit_binding_denial(session_id, bound, "export_changed")
+            raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
 
         return await self._call(admit)
 

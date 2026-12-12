@@ -85,6 +85,10 @@ class EventSpec:
     timeline: bool = False
     #: Conta como negação para as regras de suspeita.
     denial: bool = False
+    #: Aplica a cota por minuto dos globais a um evento vinculado, com a sessão
+    #: na chave: uma sessão insistente não esgota o diário. O excedente entra no
+    #: resumo ``security_journal.suppressed``.
+    throttled: bool = False
     #: Orçamento no diário: ``auto`` deriva da correlação; ``summary`` debita
     #: da fatia de resumos do orçamento anônimo; ``retention`` (avisos e
     #: descartes) é o único que pode usar a folga acima do teto.
@@ -186,6 +190,31 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             # approval_requester_mismatch: remetente autorizado tentou decidir a
             # aprovação pedida por outro usuário (botão inline em grupo).
             frozenset({"sender_not_allowed", "approval_requester_mismatch"}),
+            frozenset({"config"}),
+            denial=True,
+        ),
+        # Admissão de turno em sessão vinculada recusada pelo broker: o vínculo
+        # persistido dá sessão e projeto, sem depender de contexto de tarefa.
+        "runtime.project_denied": EventSpec(
+            "runtime",
+            "project_binding",
+            "session",
+            "deny",
+            _DENIED,
+            frozenset({"grant_unavailable", "export_changed"}),
+            frozenset({"config"}),
+            denial=True,
+            throttled=True,
+        ),
+        # Leitura do Assistente ou criação vinculada recusada. Global: o projeto
+        # pedido vem do cliente e não é registrado; o alvo é a superfície fixa.
+        "assistant.project_denied": EventSpec(
+            "assistant",
+            "project_access",
+            "global",
+            "deny",
+            _DENIED,
+            frozenset({"read_refused", "bind_refused"}),
             frozenset({"config"}),
             denial=True,
         ),
@@ -810,9 +839,12 @@ def emit_security_event(
         else:
             target_home = bound.home if bound is not None else default_home()
         now = (clock or (lambda: datetime.now(UTC)))()
-        if spec.pool == "anonymous":
+        if spec.pool == "anonymous" or spec.throttled:
             flush_suppressed(target_home, clock=lambda: now, policy=policy, force=False)
-            if not _admit_global(target_home, code, reason, target_ref, now):
+            scope = (
+                target_ref if spec.correlation == "global" else f"{target_ref}|{bound.session_id}"
+            )
+            if not _admit_global(target_home, code, reason, scope, now):
                 _suppress(target_home, code, "rate_limited")
                 return _settle(EmitOutcome("suppressed", detail="rate_limited"))
         try:
