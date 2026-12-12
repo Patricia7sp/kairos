@@ -641,6 +641,9 @@ class TelegramInbound:
             )
             return
         if owner[1] != update.user_id:
+            _record_inbound_denial(
+                self.home, "inbound.sender_denied", "approval_requester_mismatch"
+            )
             await self._channel.answer_callback(
                 update.callback_query_id, "Somente quem fez o pedido pode decidir."
             )

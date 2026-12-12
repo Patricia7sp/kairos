@@ -183,7 +183,9 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             "global",
             "deny",
             _DENIED,
-            frozenset({"sender_not_allowed"}),
+            # approval_requester_mismatch: remetente autorizado tentou decidir a
+            # aprovação pedida por outro usuário (botão inline em grupo).
+            frozenset({"sender_not_allowed", "approval_requester_mismatch"}),
             frozenset({"config"}),
             denial=True,
         ),
