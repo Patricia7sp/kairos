@@ -20,17 +20,17 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
 from kairos_observability.security_journal import (
     RetentionPolicy,
+    day_files,
     load_retention_policy,
     open_private,
     security_directory,
-    segment_name,
     segment_sizes,
 )
 from kairos_observability.service_events import _write_all
@@ -53,7 +53,7 @@ _MAX_HOLDS = 64
 _MAX_HOLD_SPAN = timedelta(days=366)
 _HOLD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
-State = Literal["kept", "scheduled", "due", "held"]
+State = Literal["kept", "scheduled", "due", "held", "pending_warning"]
 Cause = Literal["age", "storage_pressure"]
 
 
@@ -86,6 +86,8 @@ class RetentionReport:
     holds: tuple[Hold, ...] = ()
     scheduled: tuple[date, ...] = ()
     discarded: tuple[date, ...] = ()
+    #: Candidatos cujo aviso não pôde ser gravado; não serão descartados.
+    warning_failed: tuple[date, ...] = ()
     error: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -121,6 +123,7 @@ class RetentionReport:
             ],
             "scheduled": [day.isoformat() for day in self.scheduled],
             "discarded": [day.isoformat() for day in self.discarded],
+            "warning_failed": [day.isoformat() for day in self.warning_failed],
         }
 
 
@@ -303,6 +306,7 @@ def _report(
     holds: list[Hold] | None = None,
     scheduled: tuple[date, ...] = (),
     discarded: tuple[date, ...] = (),
+    warning_failed: tuple[date, ...] = (),
     error: str | None = None,
 ) -> RetentionReport:
     segments = tuple(plan or ())
@@ -314,6 +318,7 @@ def _report(
         holds=tuple(holds or ()),
         scheduled=scheduled,
         discarded=discarded,
+        warning_failed=warning_failed,
         error=error,
     )
 
@@ -345,6 +350,33 @@ def retention_status(
     return _report("ready", applied, plan=plan, holds=holds, scheduled=scheduled)
 
 
+def _sweep(
+    home: Path, applied: RetentionPolicy, moment: datetime
+) -> tuple[list[SegmentState], list[Hold], list[SegmentState], list[SegmentState]]:
+    """Fase travada: descarta os ``due`` e separa os candidatos a aviso."""
+    candidates: list[SegmentState] = []
+    removed: list[SegmentState] = []
+    with security_directory(home, create=False, exclusive=True) as directory:
+        sizes = segment_sizes(directory)
+        holds = _load_holds(directory)
+        warned = _load_warned(directory)
+        plan = _plan(sizes, holds, warned, applied, moment)
+        for segment in plan:
+            if segment.state == "scheduled" and segment.day not in warned:
+                candidates.append(segment)
+            elif segment.state == "due":
+                for name in day_files(directory, segment.day):
+                    os.unlink(name, dir_fd=directory)
+                removed.append(segment)
+            if segment.state in ("held", "kept", "due"):
+                warned.pop(segment.day, None)
+        for day in set(warned) - set(sizes):
+            warned.pop(day)
+        _store_warned(directory, warned)
+        os.fsync(directory)
+    return plan, holds, candidates, removed
+
+
 def apply_retention(
     home: Path, *, policy: RetentionPolicy | None = None, now: datetime | None = None
 ) -> RetentionReport:
@@ -354,40 +386,37 @@ def apply_retention(
         moment = _now(now)
     except ValueError:
         return _report("error", error="invalid_policy")
-    newly_warned: list[SegmentState] = []
-    removed: list[SegmentState] = []
     try:
-        with security_directory(home, create=False, exclusive=True) as directory:
-            sizes = segment_sizes(directory)
-            holds = _load_holds(directory)
-            warned = _load_warned(directory)
-            plan = _plan(sizes, holds, warned, applied, moment)
-            for segment in plan:
-                if segment.state == "held":
-                    warned.pop(segment.day, None)
-                elif segment.state == "scheduled" and segment.day not in warned:
-                    warned[segment.day] = moment
-                    newly_warned.append(segment)
-                elif segment.state == "due":
-                    os.unlink(segment_name(segment.day), dir_fd=directory)
-                    warned.pop(segment.day, None)
-                    removed.append(segment)
-                elif segment.state == "kept":
-                    warned.pop(segment.day, None)
-            for day in set(warned) - set(sizes):
-                warned.pop(day)
-            _store_warned(directory, warned)
-            os.fsync(directory)
+        plan, holds, candidates, removed = _sweep(home, applied, moment)
     except FileNotFoundError:
         return _report("unavailable", applied)
     except (OSError, ValueError, TypeError):
         return _report("error", applied, error="unsafe_or_invalid_journal")
-    for segment in newly_warned:
-        _emit(home, "retention.discard_scheduled", "scheduled", segment, moment)
     for segment in removed:
-        _emit(home, "retention.discarded", "discarded", segment, moment)
+        _emit(home, "retention.discarded", segment, moment=moment, policy=applied)
+    # O aviso só conta se o evento foi gravado: sem registro, não há agendamento
+    # e a próxima passagem tenta avisar de novo.
+    announced = [
+        segment
+        for segment in candidates
+        if _emit(home, "retention.discard_scheduled", segment, moment=moment, policy=applied)
+    ]
+    failed = {segment.day for segment in candidates} - {segment.day for segment in announced}
+    if announced:
+        try:
+            with security_directory(home, create=False, exclusive=True) as directory:
+                warned = _load_warned(directory)
+                for segment in announced:
+                    warned.setdefault(segment.day, moment)
+                _store_warned(directory, warned)
+        except (OSError, ValueError, TypeError):
+            return _report("error", applied, error="warning_not_persisted")
     gone = {segment.day for segment in removed}
-    final = [segment for segment in plan if segment.day not in gone]
+    final = [
+        replace(segment, state="pending_warning") if segment.day in failed else segment
+        for segment in plan
+        if segment.day not in gone
+    ]
     return _report(
         "ready",
         applied,
@@ -395,20 +424,24 @@ def apply_retention(
         holds=holds,
         scheduled=tuple(segment.day for segment in final if segment.state == "scheduled"),
         discarded=tuple(sorted(gone)),
+        warning_failed=tuple(sorted(failed)),
     )
 
 
-def _emit(home: Path, code: str, result: str, segment: SegmentState, moment: datetime) -> None:
+def _emit(
+    home: Path, code: str, segment: SegmentState, *, moment: datetime, policy: RetentionPolicy
+) -> bool:
     from kairos_security.events import emit_security_event
 
-    emit_security_event(
+    return emit_security_event(
         code,
-        result=result,
+        result="discarded" if code == "retention.discarded" else "scheduled",
         reason=segment.cause or "age",
         target_ref=f"segment:{segment.day:%Y%m%d}",
         home=home,
         clock=lambda: moment,
-    )
+        policy=policy,
+    ).ok
 
 
 # -- holds ------------------------------------------------------------------------

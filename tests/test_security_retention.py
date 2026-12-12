@@ -120,6 +120,23 @@ class AgeRetentionTests(_Journal):
         on_time = apply_retention(self.home, policy=self.policy, now=expiry)
         self.assertEqual(on_time.discarded, (T0.date(),))
 
+    def test_warning_that_cannot_be_recorded_does_not_schedule(self):
+        from unittest import mock
+
+        from kairos_security import events
+
+        self.write_at(T0)
+        later = T0 + timedelta(days=31)
+        refused = events.EmitOutcome("storage_full")
+        with mock.patch.object(events, "emit_security_event", return_value=refused):
+            blocked = apply_retention(self.home, policy=self.policy, now=later)
+        self.assertEqual(blocked.scheduled, ())
+        self.assertEqual(blocked.warning_failed, (T0.date(),))
+        # Mesmo bem depois, sem aviso registrado nada é descartado.
+        retry = apply_retention(self.home, policy=self.policy, now=later + timedelta(days=3))
+        self.assertEqual((retry.scheduled, retry.discarded), ((T0.date(),), ()))
+        self.assertTrue(self.segment(T0.date()).exists())
+
     def test_recent_segments_are_kept(self):
         self.write_at(T0)
         report = apply_retention(self.home, policy=self.policy, now=T0 + timedelta(days=10))
