@@ -2,6 +2,12 @@
 
 import { api } from "../api.js";
 import { ChatClient, isProtectedChat } from "../chat-client.js";
+import { createModelPicker, modelPrice } from "./chat-picker.js";
+import { createChatHistory, sessionTitle, sessionsNavMarkup } from "./chat-history.js";
+import {
+  clearChatState, forgetSession, loadSearch, loadSelection, loadText, markPending, normalSession, pendingDelivery,
+  rememberDraft, rememberSession, restoreRoute, storeSearch, storeText,
+} from "./chat-state.js";
 import { icons } from "../icons.js";
 import { protectedModelsApi } from "../protected-models-api.js";
 import { mergeSelectionParameters } from "../selection-parameters.js";
@@ -32,23 +38,10 @@ const routingLabel = (selection) => {
     + (routing.data_collection === "allow" ? "" : ". Exclui endpoints que coletam dados para treinamento.");
 };
 
-const searchKey = (sessionId) => `kairos.chat.web-search.${sessionId}`;
-const loadSearch = (sessionId) => {
-  try { return sessionStorage.getItem(searchKey(sessionId)) === "true"; } catch { return false; }
-};
-const storeSearch = (sessionId, enabled) => {
-  try { sessionStorage.setItem(searchKey(sessionId), String(enabled)); } catch { /* Storage may be disabled. */ }
-};
-
-const draftKey = (sessionId) => `kairos.chat.draft.${sessionId}`;
-const storeDraft = (sessionId, selection) => {
-  try { sessionStorage.setItem(draftKey(sessionId), JSON.stringify(selection)); } catch { /* Storage may be disabled. */ }
-};
 const newSelection = (route, models) => {
   const provider = route.provider || models.default_provider;
   const model = route.model || models.default_model;
-  let draft = null;
-  try { draft = JSON.parse(sessionStorage.getItem(draftKey(route.sessionId)) || "null"); } catch { /* Ignore invalid drafts. */ }
+  const draft = loadSelection(route.sessionId);
   const matches = draft?.provider === provider && draft?.model === model
     && (!route.profile || draft.profile === route.profile);
   const profileName = route.profile || (matches ? draft.profile : "");
@@ -131,25 +124,6 @@ export function newConversationId(cryptoImpl = globalThis.crypto) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-const sessionsNavMarkup = (sessions) => `${sessions.map((session) => session.execution_kind === "agent_runtime"
-  ? `<a class="k-chat__session" href="#/runtime?session=${encodeURIComponent(session.id)}">
-    <strong>${esc(session.title || "Sessão Codex")}</strong><small>Agent Runtime · ${esc(session.runtime_state || "")}</small></a>`
-  : `<div class="k-chat__session-row">
-    <button class="k-chat__session" type="button" data-session-id="${esc(session.id)}"
-      aria-label="Abrir conversa ${esc(session.title || "sem título")}">
-      <strong>${esc(session.title || "Sem título")}</strong><small>${esc(session.model || "")}</small></button>
-    <details class="k-chat__session-menu" data-session-menu="${esc(session.id)}">
-      <summary aria-label="Opções da conversa ${esc(session.title || "sem título")}">⋯</summary>
-      <ul role="menu" aria-label="Ações da conversa">
-        <li><button type="button" role="menuitem" data-menu-action="rename">Renomear</button></li>
-        <li><button type="button" role="menuitem" data-menu-action="share">Compartilhar</button></li>
-        <li><button type="button" role="menuitem" data-menu-action="archive">Arquivar</button></li>
-        <li><button type="button" role="menuitem" data-menu-action="delete" class="k-chat__menu--perigo">Excluir</button></li>
-      </ul>
-    </details>
-  </div>`
-).join("") || "<p>Nenhuma conversa ainda.</p>"}`;
-
 export function chatShellMarkup({
   providers = [], sessions = [], models = [], selection = {}, connected = false, protectedMode = false,
 }) {
@@ -158,11 +132,33 @@ export function chatShellMarkup({
   const provider = selectedProvider(providers, selection);
   const disabled = !connected || (!protectedMode && provider?.configured !== true);
   return `<div class="k-chat${protectedMode ? " k-chat--protected" : ""}" data-chat>
-    <aside class="k-chat__sessions" aria-label="Conversas"${protectedMode ? " hidden" : ""}>
-      <button class="k-btn k-btn--primary" type="button" data-new-chat>Nova conversa</button>
-      <nav data-session-list>${sessionsNavMarkup(sessions)}</nav>
+    <aside class="k-chat__sessions" id="chat-history" aria-label="Conversas"${protectedMode ? " hidden" : ""}>
+      <div class="k-chat__history-head"><h2>Conversas</h2>
+        <button class="k-btn k-btn--ghost" type="button" aria-label="Fechar histórico" data-history-close>${icons.close}</button>
+      </div>
+      <button class="k-btn k-btn--primary" type="button" data-new-chat><span aria-hidden="true">＋</span> Nova conversa</button>
+      <label class="k-chat__filter">${icons.search}
+        <input class="k-input" type="search" data-session-search placeholder="Buscar conversas" aria-label="Buscar conversas">
+      </label>
+      <small role="status" data-history-notice></small>
+      <div class="k-chat__scroll">
+        <div data-chat-drafts></div>
+        <nav data-session-list aria-label="Histórico">${sessionsNavMarkup(sessions)}</nav>
+        <button type="button" class="k-btn k-btn--ghost" data-session-more hidden>Carregar mais</button>
+      </div>
     </aside>
     <section class="k-chat__conversation" aria-label="Conversa">
+      ${protectedMode ? "" : `<header class="k-chat__bar">
+        <button type="button" class="k-btn k-btn--ghost" data-history-open aria-controls="chat-history"
+          aria-expanded="false" aria-label="Abrir histórico">${icons.sessions}</button>
+        <h1 data-chat-title>Nova conversa</h1>
+        <a class="k-btn" data-change-model role="button" href="#/modelos" aria-haspopup="dialog">
+          <span class="k-sr">Trocar modelo</span>
+          ${icons.models}<span data-model-label></span><span aria-hidden="true">▾</span>
+        </a>
+        <button type="button" class="k-btn k-btn--ghost" data-context-toggle aria-label="Contexto do modelo"
+          aria-expanded="false" aria-controls="chat-context">${icons.config}</button>
+      </header>`}
       <div class="k-chat__messages" data-chat-messages aria-live="polite"></div>
       <div class="k-chat__blocked" role="status" data-chat-readiness>${protectedMode
         ? "O servidor define o modelo desta conversa."
@@ -172,9 +168,13 @@ export function chatShellMarkup({
           <a href="#/provedores">Configurar um provedor</a>`}</div>
       <form class="k-chat__composer" data-chat-form>
         <label class="k-sr" for="chat-message">Mensagem</label>
-        <textarea ${disabled ? "disabled" : ""} id="chat-message" name="content" rows="3"
-          placeholder="Escreva uma mensagem"></textarea>
-        <button class="k-btn k-btn--primary" ${disabled ? "disabled" : ""} type="submit">Enviar</button>
+        <textarea ${disabled ? "disabled" : ""} id="chat-message" name="content" rows="${protectedMode ? 3 : 1}"
+          autocomplete="off" placeholder="Escreva uma mensagem"></textarea>
+        <button class="k-btn k-btn--primary" ${disabled ? "disabled" : ""} type="submit" data-send>Enviar</button>
+        ${protectedMode ? "" : `<button class="k-btn" type="button" hidden data-chat-stop>Interromper <kbd>Esc</kbd></button>
+          <small class="k-chat__hint"><span>Teclado físico: Enter envia · Shift + Enter quebra a linha · ↑ recupera a última mensagem</span>
+            <button class="k-btn k-btn--ghost" type="button" data-newline>Inserir quebra de linha</button></small>
+          <small class="k-chat__delivery" role="status" data-delivery-warning hidden>Entrega incerta. Confira o histórico antes de reenviar a mensagem.</small>`}
         ${protectedMode ? `<button class="k-btn k-btn--ghost" ${disabled ? "disabled" : ""}
           type="submit" data-protected-create>Solicitar criação de arquivo</button>` : ""}
         <div class="k-chat__search"${protectedMode ? " hidden" : ""}>
@@ -186,16 +186,16 @@ export function chatShellMarkup({
       </form>
       <p class="k-chat__live" aria-live="polite" data-chat-status></p>
     </section>
-    <aside class="k-chat__context" aria-label="Contexto do modelo"${protectedMode ? " hidden" : ""}>
+    <aside class="k-chat__context" id="chat-context" aria-label="Contexto do modelo" hidden>
       <h2>Contexto</h2>
-      <dl><dt>Provider</dt><dd data-context-provider>${esc(selection.provider || "—")}</dd>
+      <dl><dt>Provedor</dt><dd data-context-provider>${esc(selection.provider || "—")}</dd>
         <dt>Modelo</dt><dd data-context-model>${esc(selected?.name || selection.model || "—")}</dd>
-        <dt>Preço de catálogo</dt><dd data-context-price>${selected?.is_free ? "Gratuito" : "Conforme catálogo"}</dd>
+        <dt>Preço de catálogo</dt><dd data-context-price>${modelPrice(selected, provider)}</dd>
         <dt>Capacidades</dt><dd data-context-capabilities>${selected?.capabilities?.tools ? "Ferramentas" : "Chat"}</dd>
         <dt>Último turno</dt><dd data-context-cost>Nenhum turno nesta conversa.</dd>
         <dt>Perfil do próximo turno</dt><dd data-context-profile>${esc(selection.profile || "Sem perfil")}</dd>
         <dt>Roteamento do próximo turno</dt><dd data-context-routing>${esc(routingLabel(selection))}</dd></dl>
-      <a class="k-btn k-btn--ghost" href="#/modelos" data-change-model>Trocar modelo</a>
+      ${protectedMode ? "" : '<a href="#/modelos" data-advanced-model>Perfis e parâmetros avançados</a>'}
     </aside>
   </div>`;
 }
@@ -271,6 +271,22 @@ const toolMarkup = (tool) => tool.status === "awaiting" || tool.status === "runn
   <summary>${esc(toolLabel(tool.name))} · ${toolStateLabel(tool)}</summary>
   ${toolResultMarkup(tool)}</details>`;
 
+const responseModel = (selection) => {
+  if (!selection?.model) return "";
+  return `<small data-turn-model>${esc([selection.provider, selection.model].filter(Boolean).join(" · "))}</small>`;
+};
+
+const usageMarkup = (usage) => {
+  const count = (value) => Number.isSafeInteger(value) && value >= 0;
+  const number = (value) => value.toLocaleString("pt-BR");
+  const parts = [];
+  if (count(usage?.input_tokens)) parts.push(`${number(usage.input_tokens)} de entrada`);
+  if (count(usage?.output_tokens)) parts.push(`${number(usage.output_tokens)} de saída`);
+  const label = parts.length ? `Tokens · ${parts.join(" · ")}`
+    : count(usage?.total_tokens) ? `${number(usage.total_tokens)} tokens` : "";
+  return label ? `<small data-turn-usage>${label}</small>` : "";
+};
+
 const messageMarkup = (message) => message.role === "tool"
   ? `<article class="k-chat-message k-chat-message--tool">${toolMarkup({
     name: message.tool_name, content: message.content,
@@ -280,15 +296,16 @@ const messageMarkup = (message) => message.role === "tool"
   <header>${message.role === "user" ? "Você" : "Kairos"}</header><p>${esc(message.content)}</p>
   ${message.role === "assistant" && message.is_interrupted === true
     ? '<p class="k-error" role="status">Resposta interrompida.</p>' : ""}
-  ${message.role === "assistant" ? `<small data-turn-cost>${esc(costLabel(message.cost))}</small>` : ""}</article>`;
+  ${message.role === "assistant" ? `${responseModel(message)}${usageMarkup(message.usage)}
+    <small data-turn-cost>${esc(costLabel(message.cost))}</small>` : ""}</article>`;
 
 export const turnMarkup = (turn) => `<article class="k-chat-message k-chat-message--assistant"${turn.status === "streaming" ? " data-active-turn" : ""}>
   <header>Kairos</header><p>${esc(turn.text)}${turn.status === "streaming" ? '<span class="k-chat__cursor" aria-hidden="true"></span>' : ""}</p>
-  ${turn.selection?.reason === "protected_binding" ? `<small>${esc(turn.selection.provider)} · ${esc(turn.selection.model)}</small>` : ""}
+  ${responseModel(turn.selection)}
   ${turn.reasoning ? `<details><summary>Raciocínio</summary><p>${esc(turn.reasoning)}</p></details>` : ""}
   ${turn.tools.map(toolMarkup).join("")}
   ${turn.error ? `<div class="k-error" role="alert">${esc(turn.error)}</div>` : ""}
-  ${turn.usage ? `<small>${Number(turn.usage.total_tokens || 0).toLocaleString("pt-BR")} tokens</small>` : ""}
+  ${usageMarkup(turn.usage)}
   <small data-turn-cost>${esc(costLabel(turn.cost))}</small>
   </article>`;
 
@@ -334,6 +351,8 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   let generation = 0;
   let probeGeneration = 0;
   let refreshProtectedSelection;
+  let historyPanel;
+  let handleEscape;
   const dispose = () => {
     if (disposed) return;
     disposed = true;
@@ -341,6 +360,8 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     probeGeneration += 1;
     if (frame != null) cancelAnimationFrame(frame);
     frame = null;
+    historyPanel?.dispose();
+    if (handleEscape) document.removeEventListener("keydown", handleEscape);
     if (refreshProtectedSelection) removeEventListener("focus", refreshProtectedSelection);
     client?.close();
   };
@@ -350,12 +371,12 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     return dispose;
   }
 
-  const route = parsedChatRoute();
-  const protectedMode = isProtectedChat(route.sessionId);
-  root.innerHTML = `<div class="k-page-head"><h1>${protectedMode ? "Chat protegido" : "Chat"}</h1>
+  const requestedRoute = parsedChatRoute();
+  const protectedMode = isProtectedChat(requestedRoute.sessionId);
+  root.innerHTML = `<div class="k-page-head"${protectedMode ? "" : " hidden"}><h1>Chat protegido</h1>
     ${protectedMode && protectedModels ? `<p><span data-next-protected-model></span>
       <a class="k-btn k-btn--ghost" href="#/modelos" data-protected-model-link>Trocar modelo</a></p>` : ""}
-    ${protectedMode ? "" : "<p>Conversas sobre o mesmo serviço usado pelo terminal.</p>"}</div>
+    </div>
     <div data-chat-load><div class="k-skeleton" style="height:60vh"></div></div>`;
   const nextModel = root.querySelector("[data-next-protected-model]");
   if (nextModel) {
@@ -381,6 +402,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     ? [{}, {}, {}]
     : await Promise.all([api.provedores(), api.modelos(), api.sessoes({ status: "abertas", limit: 50 })]);
   if (disposed || signal?.aborted) return dispose;
+  const route = protectedMode ? { sessionId: requestedRoute.sessionId } : restoreRoute(requestedRoute, sessionPayload);
   let selection = protectedMode ? {} : newSelection(route.wantsNew ? route : {}, modelPayload);
   load.innerHTML = chatShellMarkup({
     providers: providerPayload.providers || [], sessions: sessionPayload.sessions || [],
@@ -398,11 +420,30 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   signal?.addEventListener("abort", () => {
     for (const link of protectedModelLinks) link.removeAttribute("target");
   }, { once: true });
-  const firstModelSession = sessionPayload.sessions?.find((item) => item.execution_kind !== "agent_runtime");
-  let sessionId = route.wantsNew
-    ? (route.sessionId || newConversationId())
-    : (route.sessionId || firstModelSession?.id || newConversationId());
-  let persisted = protectedMode || (!route.wantsNew && Boolean(route.sessionId || firstModelSession));
+  const input = form.elements.content;
+  const title = chat.querySelector("[data-chat-title]");
+  const delivery = form.querySelector("[data-delivery-warning]");
+  const newline = form.querySelector("[data-newline]");
+  const stopButton = form.querySelector("[data-chat-stop]");
+  let sessionId = route.sessionId || newConversationId();
+  let persisted = !route.wantsNew;
+  let savingModel = false;
+  let lastMessage = "";
+  const resize = () => {
+    if (protectedMode) return;
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight + 2}px`;
+  };
+  const setInput = (value) => {
+    input.value = value;
+    if (delivery) delivery.hidden = !value || !pendingDelivery(sessionId);
+    resize();
+  };
+  const saveInput = () => {
+    if (!protectedMode && !storeText(sessionId, input.value)) {
+      status.textContent = "O navegador não pôde guardar o rascunho nesta aba.";
+    }
+  };
   let webSearch = !protectedMode && loadSearch(sessionId);
   const searchControl = form.elements.web_search;
   let turn = initialTurnState();
@@ -416,28 +457,43 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   let blockingLoadError = false;
 
   const updateNavigation = () => {
-    if (!persisted) storeDraft(sessionId, selection);
-    changeModel.href = protectedMode ? "#/modelos" : modelsHash(sessionId, selection, persisted);
-    changeModel.setAttribute("aria-disabled", String(busy));
+    if (!protectedMode) {
+      changeModel.href = modelsHash(sessionId, selection, persisted);
+      chat.querySelector("[data-advanced-model]").href = changeModel.href;
+      changeModel.setAttribute("aria-disabled", String(busy || sessionLoading || savingModel || blockingLoadError));
+      stopButton.hidden = !busy;
+      form.querySelector("[data-send]").hidden = busy;
+    }
     for (const link of protectedModelLinks) {
       link.target = busy ? "_blank" : "_self";
       link.rel = "noopener";
     }
-    for (const button of chat.querySelectorAll("[data-session-id], [data-new-chat], [data-menu-action]")) {
-      button.disabled = busy;
+    for (const button of chat.querySelectorAll("[data-session-id], [data-new-chat], [data-menu-action], [data-draft-id]")) {
+      button.disabled = busy || savingModel;
     }
     chat.querySelectorAll("[data-session-menu] > summary").forEach((summary) => {
       summary.setAttribute("aria-disabled", String(busy));
     });
   };
   const updateComposer = () => {
-    const disabled = !socketConnected || !ready || busy || sessionLoading || blockingLoadError;
+    const disabled = !socketConnected || !ready || busy || sessionLoading || blockingLoadError || savingModel;
     form.elements.content.disabled = disabled;
+    if (newline) newline.disabled = disabled;
     searchControl.disabled = protectedMode || disabled;
     searchControl.checked = webSearch;
     for (const button of form.querySelectorAll('button[type="submit"]')) button.disabled = disabled;
     updateNavigation();
+    readiness.dataset.ready = String(ready);
   };
+  if (!protectedMode) {
+    historyPanel = createChatHistory(chat, sessionPayload, {
+      currentId: () => sessionId, disposed: () => disposed,
+      onUpdate: (active) => {
+        if (active) title.textContent = sessionTitle(active);
+        updateNavigation();
+      },
+    });
+  }
   const showReadiness = (message, { retry = false, onRetry = null } = {}) => {
     readiness.replaceChildren();
     readiness.append(document.createTextNode(message));
@@ -487,13 +543,16 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     turn = initialTurnState();
     activeTurnNode = null;
   };
-  const restorePendingDraft = () => {
+  const restorePendingDraft = (uncertain = false) => {
     if (!pendingAdmission) return;
     const pending = pendingAdmission;
     pendingAdmission = null;
-    if (pending.sessionId !== sessionId || pending.generation !== generation || persisted) return;
+    if (pending.sessionId !== sessionId || pending.generation !== generation) return;
     pending.userNode?.remove();
-    form.elements.content.value = pending.content;
+    markPending(sessionId, uncertain);
+    setInput(pending.content);
+    delivery.hidden = !uncertain;
+    saveInput();
   };
   const consultProtected = async (session, approval, currentGeneration) => {
     try {
@@ -516,13 +575,17 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       if (disposed) return;
       socketConnected = true;
       updateComposer();
-      if (!blockingLoadError) status.textContent = "Conectado.";
+      if (!blockingLoadError) status.textContent = protectedMode ? "Conectado." : "Chat conectado ao servidor.";
     },
-    onAuthLost: () => { if (!disposed) location.reload(); },
+    onAuthLost: () => {
+      if (disposed) return;
+      if (!protectedMode) clearChatState();
+      location.reload();
+    },
     onClose: ({ reconnectable }) => {
       if (disposed) return;
       socketConnected = false;
-      restorePendingDraft();
+      restorePendingDraft(true);
       activeStream = null;
       busy = false;
       updateComposer();
@@ -541,11 +604,18 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       if (event.type === "turn_start" && pendingAdmission
           && event.session_id === pendingAdmission.sessionId
           && pendingAdmission.generation === generation) {
-        persisted = true;
+        lastMessage = pendingAdmission.content.trim();
         pendingAdmission = null;
-        try { sessionStorage.removeItem(draftKey(sessionId)); } catch { /* Storage may be disabled. */ }
-        replaceHash(`#/chat?session=${encodeURIComponent(sessionId)}`);
-        updateNavigation();
+        markPending(sessionId, false);
+        storeText(sessionId, "");
+        if (!persisted) {
+          persisted = true;
+          rememberSession(sessionId);
+          replaceHash(`#/chat?session=${encodeURIComponent(sessionId)}`);
+          title.textContent = "Conversa";
+          updateNavigation();
+          void historyPanel.reload();
+        }
       }
       turn = reduceTurn(turn, event);
       status.textContent = turn.status === "streaming" ? "Kairos está respondendo…"
@@ -554,7 +624,9 @@ export async function chatView(root, _route, { signal, protectedModels = false }
         flushTurn();
         if (turn.status === "error") restorePendingDraft();
         busy = false;
+        activeStream = null;
         updateComposer();
+        if (!protectedMode && document.activeElement === document.body) input.focus({ preventScroll: true });
         void refreshProtectedSelection?.();
       } else {
         scheduleTurn();
@@ -584,12 +656,15 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   };
 
   const syncSelection = () => {
+    if (protectedMode) return;
     chat.querySelector("[data-context-provider]").textContent = selection.provider || "—";
     const selected = (modelPayload.models || []).find((model) =>
       model.provider === selection.provider && model.id === selection.model);
     chat.querySelector("[data-context-model]").textContent = selected?.name || selection.model || "—";
-    chat.querySelector("[data-context-price]").textContent = selected?.is_free
-      ? "Gratuito" : "Conforme catálogo";
+    chat.querySelector("[data-model-label]").textContent = selected?.name || selection.model || "Escolher modelo";
+    changeModel.title = [selection.provider, selection.model].filter(Boolean).join(" · ");
+    chat.querySelector("[data-context-price]").textContent = modelPrice(selected,
+      selectedProvider(providerPayload.providers || [], selection));
     chat.querySelector("[data-context-capabilities]").textContent = selected?.capabilities?.tools
       ? "Ferramentas" : "Chat";
     chat.querySelector("[data-context-routing]").textContent = routingLabel(selection);
@@ -602,7 +677,11 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     const provider = selectedProvider(providerPayload.providers || [], selection);
     ready = false;
     if (!provider || provider.configured !== true) {
-      showReadiness(`O provider ${selection.provider || "selecionado"} não está configurado.`);
+      showReadiness(`O provedor ${selection.provider || "selecionado"} não está configurado. `);
+      const configure = document.createElement("a");
+      configure.href = "#/provedores";
+      configure.textContent = "Configurar um provedor";
+      readiness.append(configure);
       updateComposer();
       return;
     }
@@ -628,10 +707,11 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     updateComposer();
   };
 
-  const loadSession = async (id) => {
-    if (disposed || busy) return;
+  const loadSession = async (id, automatic = false) => {
+    if (disposed || busy || savingModel || protectedMode || isProtectedChat(id)) return;
     const currentGeneration = ++generation;
     const canRestoreActiveSelection = hasActiveSelection;
+    const unavailable = new Error("Essa conversa não está disponível no chat.");
     resetTurnRendering();
     activeStream = null;
     probeGeneration += 1;
@@ -641,7 +721,14 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     try {
       const [detail, payload] = await Promise.all([api.sessao(id), api.mensagens(id)]);
       if (disposed || signal?.aborted || currentGeneration !== generation) return;
+      if (!normalSession(detail) || detail.id !== id || (payload.session_id && payload.session_id !== id)
+          || payload.execution_kind === "agent_runtime") {
+        throw unavailable;
+      }
       sessionId = id;
+      title.textContent = sessionTitle(detail);
+      rememberSession(id);
+      historyPanel.markCurrent();
       webSearch = loadSearch(sessionId);
       persisted = true;
       selection = detail.selection || { provider: "", model: "", parameters: {} };
@@ -653,7 +740,11 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       hasActiveSelection = Boolean(selection.provider && selection.model);
       blockingLoadError = false;
       messages.innerHTML = (payload.messages || []).map(messageMarkup).join("");
-      const latestAssistant = [...(payload.messages || [])].reverse().find((message) => message.role === "assistant");
+      const recent = [...(payload.messages || [])].reverse();
+      const latestAssistant = recent.find((message) => message.role === "assistant");
+      lastMessage = recent.find((message) => message.role === "user")?.content || "";
+      setInput(loadText(sessionId));
+      messages.scrollTop = messages.scrollHeight;
       chat.querySelector("[data-context-cost]").textContent = latestAssistant
         ? costLabel(latestAssistant.turn_cost ?? latestAssistant.cost) : "Nenhum turno nesta conversa.";
       activeTurnNode = null;
@@ -662,12 +753,19 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       await probeSelectedProvider();
       if (disposed || signal?.aborted || currentGeneration !== generation) return;
       sessionLoading = false;
-      status.textContent = socketConnected ? "Conectado." : "";
+      status.textContent = socketConnected ? "Chat conectado ao servidor." : "";
       updateComposer();
       if (socketScope !== null) void connectSession();
     } catch (error) {
       if (disposed || signal?.aborted || currentGeneration !== generation) return;
       sessionLoading = false;
+      if (automatic && (error === unavailable || error.status === 404)) {
+        forgetSession(id);
+        const fallback = sessionPayload.sessions?.find((item) => item.id !== id && normalSession(item));
+        if (fallback) return loadSession(fallback.id);
+        startNewConversation();
+        return;
+      }
       status.textContent = error.message || "Falha ao carregar a conversa.";
       if (canRestoreActiveSelection) {
         blockingLoadError = false;
@@ -675,67 +773,68 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       } else {
         blockingLoadError = true;
         ready = false;
-        showReadiness(status.textContent, { retry: true, onRetry: () => loadSession(id) });
+        showReadiness(status.textContent, { retry: true, onRetry: () => loadSession(id, automatic) });
         updateComposer();
       }
     }
   };
 
-  const reloadSessions = async () => {
-    const frescas = await api.sessoes({ status: "abertas", limit: 50 });
-    if (disposed || signal?.aborted) return;
-    chat.querySelector("[data-session-list]").innerHTML = sessionsNavMarkup(frescas.sessions || []);
+  const showDraft = () => {
+    rememberDraft(sessionId, selection);
+    replaceHash(draftHash(sessionId, selection));
+    title.textContent = "Nova conversa";
+    lastMessage = "";
+    setInput(loadText(sessionId));
+    messages.replaceChildren();
+    chat.querySelector("[data-context-cost]").textContent = "Nenhum turno nesta conversa.";
+    historyPanel.markCurrent();
+    syncSelection();
   };
 
-  const startNewConversation = () => {
+  const startNewConversation = (id = newConversationId()) => {
+    if (protectedMode || busy || disposed || savingModel || isProtectedChat(id)) return;
     generation += 1;
     probeGeneration += 1;
     sessionLoading = false;
     resetTurnRendering();
     activeStream = null;
-    sessionId = newConversationId();
-    webSearch = false;
+    sessionId = id;
+    webSearch = loadSearch(id);
     persisted = false;
     hasActiveSelection = true;
     blockingLoadError = false;
-    status.textContent = socketConnected ? "Conectado." : "";
-    selection = newSelection({}, modelPayload);
-    messages.innerHTML = "";
-    chat.querySelector("[data-context-cost]").textContent = "Nenhum turno nesta conversa.";
-    replaceHash(draftHash(sessionId, selection));
-    syncSelection();
+    status.textContent = socketConnected ? "Chat conectado ao servidor." : "";
+    selection = newSelection({ ...loadSelection(id), sessionId: id }, modelPayload);
+    showDraft();
     void probeSelectedProvider();
-    void connectSession();
+    if (socketScope !== null) void connectSession();
     form.elements.content.focus();
   };
 
   const handleSessionMenu = async (id, action) => {
-    if (busy) return;
+    if (busy || savingModel || protectedMode || disposed) return;
     try {
       if (action === "rename") {
-        const atual = (sessionPayload.sessions || []).find((session) => session.id === id);
+        const atual = historyPanel.find(id);
         const resposta = prompt("Renomear conversa:", atual?.title || "");
         if (resposta === null) return;
         const nome = resposta.trim().slice(0, 120);
         await api.renomearSessao(id, nome || null);
-        await reloadSessions();
       } else if (action === "archive") {
         await api.atualizarSessao(id, { archived: true });
-        await reloadSessions();
       } else if (action === "share") {
         await abrirDialogoCompartilhamento(id);
       } else if (action === "delete") {
         const confirma = confirm("Excluir esta conversa? As mensagens serão apagadas e esta ação não pode ser desfeita.");
         if (!confirma) return;
         await api.excluirSessao(id);
-        await reloadSessions();
       }
-      if (sessionId === id && (action === "archive" || action === "delete")) {
-        status.textContent = socketConnected ? "Conectado." : "";
-        startNewConversation();
-        return;
+      if (disposed) return;
+      if (action === "archive" || action === "delete") {
+        forgetSession(id);
+        if (sessionId === id) startNewConversation();
       }
-      status.textContent = socketConnected ? "Conectado." : "";
+      if (action !== "share") await historyPanel.reload();
     } catch (error) {
       status.textContent = error.message || "Falha ao atualizar a conversa.";
     }
@@ -746,11 +845,10 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     ready = true;
     updateComposer();
   } else if (persisted) {
-    await loadSession(sessionId);
+    await loadSession(sessionId, route.automatic);
     if (disposed || signal?.aborted) return dispose;
   } else {
-    replaceHash(draftHash(sessionId, selection));
-    syncSelection();
+    showDraft();
     await probeSelectedProvider();
     if (disposed || signal?.aborted) return dispose;
   }
@@ -758,8 +856,13 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   await connectSession();
   if (disposed || signal?.aborted) return dispose;
 
+  const toggleHistory = (open) => {
+    chat.dataset.historyOpen = String(open);
+    chat.querySelector("[data-history-open]").setAttribute("aria-expanded", String(open));
+    if (open) chat.querySelector("[data-session-search]").focus();
+  };
   chat.querySelector("[data-session-list]").addEventListener("click", (event) => {
-    if (busy) return;
+    if (busy || protectedMode || savingModel) return;
     const itemMenu = event.target.closest("[data-menu-action]");
     if (itemMenu) {
       const linha = itemMenu.closest("[data-session-menu]");
@@ -768,7 +871,10 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       return;
     }
     const button = event.target.closest("[data-session-id]");
-    if (button && !busy) void loadSession(button.dataset.sessionId);
+    if (button) {
+      toggleHistory(false);
+      void loadSession(button.dataset.sessionId);
+    }
   });
   messages.addEventListener("click", (event) => {
     const button = event.target.closest("[data-approval]");
@@ -793,13 +899,143 @@ export async function chatView(root, _route, { signal, protectedModels = false }
         else status.textContent = error.message || "Falha ao confirmar a ferramenta.";
       });
   });
-  chat.querySelector("[data-new-chat]").addEventListener("click", () => {
-    if (busy) return;
-    startNewConversation();
-  });
-  changeModel.addEventListener("click", (event) => {
-    if (busy) event.preventDefault();
-  });
+  if (!protectedMode) {
+    const context = chat.querySelector("[data-context-toggle]");
+    const panel = chat.querySelector("[id=chat-context]");
+    const toggleContext = (open) => {
+      context.setAttribute("aria-expanded", String(open));
+      panel.hidden = !open;
+    };
+    context.addEventListener("click", () => toggleContext(panel.hidden));
+    chat.addEventListener("click", (event) => {
+      if (!context.contains(event.target) && !panel.contains(event.target)) toggleContext(false);
+    });
+    chat.querySelector("[data-history-open]").addEventListener("click", () => toggleHistory(true));
+    chat.querySelector("[data-history-close]").addEventListener("click", () => {
+      toggleHistory(false);
+      chat.querySelector("[data-history-open]").focus();
+    });
+    chat.querySelector("[data-new-chat]").addEventListener("click", () => {
+      toggleHistory(false);
+      startNewConversation();
+    });
+    chat.querySelector("[data-chat-drafts]").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-draft-id]");
+      if (!button) return;
+      toggleHistory(false);
+      startNewConversation(button.dataset.draftId);
+    });
+
+    const openPicker = createModelPicker(chat, {
+      catalog: modelPayload, providers: providerPayload.providers || [],
+      selected: () => selection, disposed: () => disposed,
+      refresh: (payload) => {
+        modelPayload.models = payload.models;
+        syncSelection();
+      },
+      choose: async (model) => {
+        if (disposed || busy || savingModel || blockingLoadError || sessionLoading) return;
+        const parameters = mergeSelectionParameters(modelPayload.default_parameters, selection.parameters);
+        if (model.provider === "openrouter") {
+          parameters.routing = {
+            data_collection: "deny", require_parameters: true, allow_fallbacks: true,
+            ...parameters.routing,
+          };
+        } else delete parameters.routing;
+        const next = { provider: model.provider, model: model.id, parameters };
+        savingModel = true;
+        updateComposer();
+        try {
+          if (persisted) {
+            const result = await api.selecionarModelo({
+              ...next, scope: "conversation", session_id: sessionId, profile: "",
+            });
+            if (disposed) return;
+            if (result?.status !== "updated" || result.selection?.provider !== next.provider
+                || result.selection?.model !== next.model || result.selection?.scope !== "conversation") {
+              throw new Error("O servidor não confirmou a troca de modelo.");
+            }
+          } else {
+            if (!rememberDraft(sessionId, next)) {
+              throw new Error("O navegador não pôde preservar a seleção do rascunho.");
+            }
+            replaceHash(draftHash(sessionId, next));
+          }
+          selection = next;
+          hasActiveSelection = true;
+          syncSelection();
+          await probeSelectedProvider();
+        } finally {
+          savingModel = false;
+          if (!disposed) updateComposer();
+        }
+      },
+    });
+    changeModel.addEventListener("keydown", (event) => {
+      if (event.key !== " ") return;
+      event.preventDefault();
+      if (!event.repeat) changeModel.click();
+    });
+    changeModel.addEventListener("click", (event) => {
+      event.preventDefault();
+      if (changeModel.getAttribute("aria-disabled") !== "true") openPicker();
+    });
+
+    const interrupt = () => {
+      if (!busy || disposed) return;
+      client.close();
+      socketScope = null;
+      socketConnected = false;
+      if (pendingAdmission) {
+        restorePendingDraft(true);
+      } else {
+        turn = { ...turn, status: "error", error: "Transmissão interrompida.",
+          tools: turn.tools.filter((tool) => !["running", "awaiting"].includes(tool.status)) };
+        flushTurn();
+      }
+      busy = false;
+      activeStream = null;
+      status.textContent = "Transmissão interrompida. Reconectando…";
+      void connectSession();
+    };
+    stopButton.addEventListener("click", interrupt);
+    handleEscape = (event) => {
+      if (event.target !== document.body && !chat.contains(event.target)) return;
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || event.repeat) return;
+      if (disposed || document.querySelector('[data-sidebar][data-open="true"], dialog[open]')) return;
+      if (chat.dataset.historyOpen === "true") toggleHistory(false);
+      else if (!panel.hidden) toggleContext(false);
+      else interrupt();
+    };
+    document.addEventListener("keydown", handleEscape);
+    input.addEventListener("input", () => {
+      if (!delivery.hidden) {
+        markPending(sessionId, false);
+        delivery.hidden = true;
+      }
+      resize();
+      saveInput();
+    });
+    newline.addEventListener("click", () => {
+      input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229 || event.shiftKey || event.ctrlKey || event.metaKey
+          || event.altKey || input.disabled || event.defaultPrevented) return;
+      if (event.key === "Enter") {
+        const touch = navigator.maxTouchPoints > 0 || globalThis.matchMedia?.("(pointer: coarse)").matches;
+        if (touch && (!event.code || event.code === "Unidentified")) return;
+        event.preventDefault();
+        if (!event.repeat) form.requestSubmit();
+      } else if (event.key === "ArrowUp" && !input.value && lastMessage) {
+        event.preventDefault();
+        setInput(lastMessage);
+        saveInput();
+      }
+    });
+  }
   searchControl.addEventListener("change", () => {
     if (searchControl.disabled) {
       searchControl.checked = webSearch;
@@ -810,19 +1046,23 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (busy || !socketConnected || !ready) return;
+    if (disposed || input.disabled || busy || !socketConnected || !ready) return;
     const content = form.elements.content.value.trim();
     if (!content) return;
     busy = true;
     updateComposer();
     messages.insertAdjacentHTML("beforeend", messageMarkup({ role: "user", content }));
     const userNode = messages.lastElementChild;
-    form.elements.content.value = "";
+    messages.scrollTop = messages.scrollHeight;
+    if (!protectedMode) {
+      pendingAdmission = { sessionId, content: input.value, userNode, generation };
+      saveInput();
+      markPending(sessionId, true);
+      stopButton.focus({ preventScroll: true });
+    }
+    setInput("");
     turn = initialTurnState();
     activeTurnNode = null;
-    if (!persisted) {
-      pendingAdmission = { sessionId, content, userNode, generation };
-    }
     activeStream = { sessionId, generation };
     const selectedModel = (modelPayload.models || []).find((model) =>
       model.provider === selection.provider && model.id === selection.model);

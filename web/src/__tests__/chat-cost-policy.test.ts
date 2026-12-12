@@ -174,6 +174,23 @@ describe("Chat optional web search", () => {
 });
 
 describe("Chat cost accounting", () => {
+  it("usa o modelo de cada resposta e mostra tokens por sentido sem repetir o total", async () => {
+    location.hash = "#/chat?session=saved";
+    backend({ persisted: true, messages: [{ role: "assistant", content: "histórico", model: "modelo-anterior",
+      provider: "outro", usage: { input_tokens: 17, output_tokens: 30, total_tokens: 47 } }] });
+    const root = await mount();
+    expect(root.querySelector("[data-turn-model]")?.textContent).toContain("outro · modelo-anterior");
+    expect(root.querySelector("[data-turn-usage]")?.textContent).toMatch(/17 de entrada.*30 de saída/);
+    expect(root.querySelector("[data-turn-usage]")?.textContent).not.toContain("47");
+    submit(root);
+    Socket.current.event({ type: "turn_start", session_id: "saved", model: "modelo-atual", provider: "openrouter" });
+    Socket.current.event({ type: "usage", session_id: "saved", usage: { total_tokens: 60 } });
+    Socket.current.event({ type: "turn_end", session_id: "saved" });
+    const latest = root.querySelector(".k-chat-message--assistant:last-child");
+    expect(latest?.querySelector("[data-turn-model]")?.textContent).toContain("openrouter · modelo-atual");
+    expect(latest?.querySelector("[data-turn-usage]")?.textContent).toBe("60 tokens");
+  });
+
   it("identifies a persisted interrupted response without exposing provider error details", async () => {
     location.hash = "#/chat?session=saved";
     backend({ persisted: true, messages: [{ role: "assistant", content: "Resposta parcial",

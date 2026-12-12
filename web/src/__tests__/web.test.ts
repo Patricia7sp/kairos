@@ -249,6 +249,12 @@ describe("página de provedores", () => {
     expect(markup).not.toContain("masked_identifier");
   });
 
+  it("distingue o acesso público de inferência e da assinatura de produto", () => {
+    expect(providerCardMarkup({ id: "openrouter", requires_credential: true })).toContain("catálogo público sem chave");
+    expect(providerCardMarkup({ id: "openai", requires_credential: true })).toContain("cobrança própria");
+    expect(providerCardMarkup({ id: "gemini", auth_methods: ["api_key", "oauth"] })).not.toContain("oauth");
+  });
+
   it("mostra Ollama sem formulário de credencial", () => {
     const markup = providerCardMarkup({
       id: "ollama",

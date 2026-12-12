@@ -1,0 +1,130 @@
+const { test, expect } = require('./servidor');
+test.use({ chatLocal: true, actionTimeout: 20000 });
+test.setTimeout(180000);
+
+// A API de fala não existe em todos os Chromium de CI. Simule apenas a fronteira do navegador.
+function prepararFala() {
+  window.SpeechRecognition = class extends EventTarget {
+    start() {
+      window.ultimaEscuta = this;
+      this.dispatchEvent(new Event('start'));
+    }
+    abort() { this.dispatchEvent(new Event('end')); }
+  };
+  window.SpeechSynthesisUtterance = class {
+    constructor(text) { this.text = text; }
+  };
+  Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: {
+    getVoices: () => [],
+    cancel: () => { window.ultimaLeitura = null; },
+    speak: fala => {
+      window.ultimaLeitura = fala;
+      fala.onstart?.();
+    },
+  } });
+}
+
+test('chat com serviço real, provedor HTTP local e histórico após F5', async ({ painel: { page } }, info) => {
+  const abrir = async id => {
+    await page.evaluate(rota => { location.hash = '#/' + rota; }, id);
+    await expect(page.locator('nav [aria-current="page"]')).toHaveAttribute('data-rota', id);
+  };
+  const provedor = page.locator('[data-provider="openrouter"]');
+  const verificar = async (valor, estado) => {
+    await provedor.locator('input[name=secret]').fill(valor);
+    await provedor.locator('[data-credential-form] button[type=submit]').click();
+    await expect(provedor.locator('[data-provider-status]')).toContainText('salva no cofre', { timeout: 20000 });
+    await provedor.locator('[data-test-provider]').click();
+    await expect(provedor.locator('[data-provider-connection]')).toHaveText(estado, { timeout: 20000 });
+  };
+  await abrir('provedores');
+  await verificar('invalida-qa', 'Falha na conexão');
+  page.once('dialog', dialog => dialog.accept());
+  await verificar('fixture-kairos-local', 'Conexão verificada');
+  await abrir('chat');
+  const campo = page.locator('[data-chat-form] textarea');
+  await expect(campo).toBeEnabled({ timeout: 20000 });
+  await campo.fill('Primeira linha');
+  await campo.press('Shift+Enter');
+  await campo.pressSequentially('Segunda linha');
+  await expect(campo).toHaveValue('Primeira linha\nSegunda linha');
+  await campo.press('Enter');
+  const historico = page.locator('[data-chat-messages]');
+  await expect(historico).toContainText('Resposta 1 de openrouter/free', { timeout: 25000 });
+  await expect(campo).toBeEnabled();
+  await campo.fill('Rascunho em andamento');
+  const url = page.url();
+  await page.reload();
+  await expect(historico).toContainText('Resposta 1 de openrouter/free', { timeout: 20000 });
+  await expect(campo).toHaveValue('Rascunho em andamento');
+  const trocar = page.getByRole('button', { name: /Trocar modelo/ });
+  await expect(trocar).toHaveAccessibleName(/Trocar modelo.*OpenRouter/i);
+  await trocar.press('Space');
+  await page.locator('[data-model-refresh]').click();
+  await page.locator('[data-model-search]').fill('Segundo modelo');
+  const modelo = page.locator('[data-pick-model="openrouter/qa/segundo:free"]');
+  await expect(modelo).toBeVisible();
+  await page.screenshot({ path: info.outputPath('seletor.png') });
+  await modelo.click();
+  await expect(page.locator('[data-model-label]')).toHaveText('Segundo modelo QA');
+  await expect(page).toHaveURL(url);
+  await campo.press('Enter');
+  await expect(historico).toContainText('Resposta 2 de qa/segundo:free', { timeout: 20000 });
+  const abrirHistorico = async () => {
+    if (await page.locator('button[data-history-open]').isVisible()) await page.locator('button[data-history-open]').click();
+  };
+  await abrirHistorico();
+  await page.locator('[data-session-menu] summary').first().click();
+  page.once('dialog', dialog => dialog.accept('Plano semanal'));
+  await page.locator('[data-menu-action="rename"]').first().click();
+  await expect(page.locator('[data-session-id]').first()).toContainText('Plano semanal');
+  await page.locator('[data-new-chat]').click();
+  await expect(historico).not.toContainText('Resposta 2');
+  await abrirHistorico();
+  await page.locator('[data-session-id]').first().click();
+  await expect(historico).toContainText('Resposta 2 de qa/segundo:free');
+  await page.reload();
+  await expect(page.locator('[data-chat-title]')).toHaveText('Plano semanal', { timeout: 20000 });
+  await expect(page.locator('[data-model-label]')).toHaveText('Segundo modelo QA');
+  await page.screenshot({ path: info.outputPath('conversa.png') });
+  await page.evaluate(prepararFala);
+  await abrir('voz');
+  const voz = page.locator('[data-voz]');
+  await expect(voz.locator('[data-history]')).toContainText('Resposta 2 de qa/segundo:free');
+  await voz.locator('[data-mic]').click();
+  await expect(voz.locator('[data-voice-notice]')).toBeVisible();
+  await expect(voz.locator('[data-accept-voice]')).toBeFocused();
+  await expect(voz.locator('[data-accept-voice]')).toBeInViewport();
+  expect(await voz.locator('[data-accept-voice]').evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+  await page.screenshot({ path: info.outputPath('consentimento.png') });
+  await voz.locator('[data-cancel-voice]').click();
+  await expect(voz.locator('[data-mic]')).toBeFocused();
+  expect(await page.evaluate(() => Boolean(window.ultimaEscuta))).toBe(false);
+  await voz.locator('[data-mic]').click();
+  await voz.locator('[data-accept-voice]').click();
+  await expect(voz.locator('[data-presence]')).toHaveAttribute('data-presence', 'listening');
+  await page.evaluate(() => {
+    const event = new Event('result');
+    event.results = [Object.assign([{ transcript: 'Revisar meu plano' }], { isFinal: true })];
+    window.ultimaEscuta.dispatchEvent(event);
+    window.ultimaEscuta.dispatchEvent(new Event('end'));
+  });
+  await expect(voz.locator('textarea')).toHaveValue('');
+  await expect(voz.locator('[data-use-transcript]')).toBeFocused();
+  await voz.locator('[data-use-transcript]').click();
+  await expect(voz.locator('textarea')).toHaveValue('Revisar meu plano');
+  await voz.locator('[data-speak]').check();
+  await voz.locator('button[type=submit]').click();
+  await expect(voz.locator('[data-history]')).toContainText('Resposta 3 de qa/segundo:free', { timeout: 20000 });
+  await expect(voz.locator('[data-presence]')).toHaveAttribute('data-presence', 'speaking');
+  expect(await page.evaluate(() => window.ultimaLeitura.text)).toBe('Resposta 3 de qa/segundo:free');
+  await voz.locator('[data-stop]').click();
+  expect(await page.evaluate(() => window.ultimaLeitura)).toBeNull();
+  await voz.locator('.k-voz__chat-link').click();
+  await expect(historico).toContainText('Resposta 3 de qa/segundo:free');
+  await expect(page.locator('[data-chat-title]')).toHaveText('Plano semanal');
+  await abrir('provedores');
+  page.once('dialog', dialog => dialog.accept());
+  await provedor.locator('[data-remove-credential]').click();
+  await expect(provedor.locator('[data-provider-status]')).toContainText('removida do cofre');
+});

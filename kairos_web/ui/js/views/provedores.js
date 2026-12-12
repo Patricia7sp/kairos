@@ -45,10 +45,22 @@ function settingsMarkup(provider) {
     </form>`;
 }
 
+function accessHint(provider) {
+  switch (provider.id || provider.provider) {
+    case "openrouter": return "Sincronize o catálogo público sem chave. Para conversar, use uma chave mesmo nos modelos gratuitos.";
+    case "openai": return "A API tem cobrança própria. O login do ChatGPT não está disponível nesta tela.";
+    case "anthropic": return "Use uma chave da API da Anthropic. Assinaturas do Claude não fornecem créditos aqui.";
+    case "gemini": return "Use uma chave da API Gemini. Cotas e cobrança dependem do projeto do Google.";
+    case "ollama": return "Servidor Ollama local. A disponibilidade depende dos modelos instalados no servidor.";
+    case "custom": return "Endpoint compatível com OpenAI. Confira a origem e as condições do serviço antes de enviar dados.";
+    default: return provider.requires_credential ? "Chave de API. Cotas e cobrança dependem do provedor." : "";
+  }
+}
+
 export function providerCardMarkup(provider) {
   const id = esc(provider.id || provider.provider);
   const configured = provider.configured === true;
-  const authMethods = Array.isArray(provider.auth_methods) ? provider.auth_methods : [];
+  const hint = accessHint(provider);
   return `<article class="k-card k-provider" data-provider="${id}">
     <header class="k-provider__head">
       <div><h2>${esc(provider.name || provider.provider)}</h2>
@@ -74,7 +86,7 @@ export function providerCardMarkup(provider) {
       <button class="k-btn k-btn--ghost" type="button" data-refresh-provider>Atualizar catálogo</button>
     </div>
     ${settingsMarkup(provider)}
-    ${authMethods.length ? `<details><summary>Métodos aceitos</summary><p>${authMethods.map(esc).join(", ")}</p></details>` : ""}
+    ${hint ? `<p class="k-provider__local">${esc(hint)}</p>` : ""}
   </article>`;
 }
 

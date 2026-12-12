@@ -608,6 +608,9 @@ def test_websocket_persiste_no_mesmo_home_que_rest_le(
         assert client.get("/api/sessions/s1").status_code == 200
         response = client.get("/api/sessions/s1/messages")
         assert response.status_code == 200
+        reply = response.json()["messages"][-1]
+        assert reply["provider"] == "openai"
+        assert reply["model"] == "gpt-4o"
         assert [(item["role"], item["content"]) for item in response.json()["messages"]] == [
             ("user", "oi"),
             ("assistant", "resposta"),
@@ -697,3 +700,39 @@ def test_sessao_agent_runtime_sem_host_recusa_nomeada_e_NAO_degrada_para_model(
     assert erro == {"error": public_error("unavailable")}
     assert codigo == 1012
     assert model_service.envelopes == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("early_frames", [0, 1, 2])
+async def test_disconnect_cancela_turno_antes_do_primeiro_delta(early_frames):
+    from starlette.websockets import WebSocketDisconnect
+
+    started = asyncio.Event()
+    closed = asyncio.Event()
+
+    class WaitingService:
+        async def stream(self, _envelope):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+                yield InteractionEvent.turn_end("stop")
+            finally:
+                closed.set()
+
+    class Disconnect(BlockingSendWebSocket):
+        queued = 0
+
+        async def receive_text(self):
+            if not self._received:
+                return await super().receive_text()
+            await started.wait()
+            if self.queued < early_frames:
+                self.queued += 1
+                return '{"type":"message","protocol":1,"content":"na fila"}'
+            raise WebSocketDisconnect(1000)
+
+    socket = Disconnect(WaitingService())
+    async with asyncio.timeout(2):
+        await server._chat_session(socket)
+    assert closed.is_set()
+    assert socket.closed_code == (1008 if early_frames > 1 else None)

@@ -123,7 +123,10 @@ class ProviderGateway:
         self._billing_routes = dict(billing_routes or {})
 
     async def refresh(self, provider: str) -> ProviderCatalogResult:
-        adapter = self._adapter_for_discovery(provider)
+        # A listagem pública não comprova acesso a inferência nem exige abrir o cofre.
+        adapter = self._adapter_for_discovery(
+            provider, credential_values={} if provider == "openrouter" else None
+        )
         try:
             models = tuple(await adapter.discover_models())
         except ProviderError:

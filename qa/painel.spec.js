@@ -38,7 +38,7 @@ function geometria() {
 
 test('auditoria do menu', async ({ painel: { page, erros } }, info) => {
   const rotas = await page.locator('nav [data-rota]').evaluateAll(links => links.map(a => a.dataset.rota));
-  expect(rotas).toEqual(expect.arrayContaining(['chat', 'visao-geral', 'assistente', 'modelos', 'provedores',
+  expect(rotas).toEqual(expect.arrayContaining(['voz', 'chat', 'visao-geral', 'assistente', 'modelos', 'provedores',
     'agendamentos', 'sessoes', 'ferramentas', 'registros', 'integracoes', 'experiencias', 'skills', 'ajustes', 'runtime']));
   for (const id of rotas) {
     await test.step(id, async () => {
@@ -99,7 +99,7 @@ test('teclado, formulários, filtros e persistência', async ({ painel: { page }
   } else {
     await atual.focus();
   }
-  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
   const destino = page.locator('nav :focus');
   await expect(destino).toHaveCount(1);
   const id = await destino.getAttribute('data-rota');
