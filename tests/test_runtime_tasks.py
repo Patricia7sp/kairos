@@ -186,14 +186,15 @@ async def test_legacy_recovery_leaves_task_unsent_after_reopening(task_db, tmp_p
 class _StableAuthority:
     """Autoridade cujo vínculo vigente é exatamente o gravado na sessão."""
 
-    def __init__(self, root):
+    def __init__(self, root, identity="identity"):
         self._root = root
+        self._identity = identity
 
     @contextmanager
     def runtime_project_guard(self, principal, project, revision, *, lock_timeout=None):
         stat = self._root.stat()
         yield RuntimeProject(
-            principal, project, revision, str(self._root), stat.st_dev, stat.st_ino, "identity"
+            principal, project, revision, str(self._root), stat.st_dev, stat.st_ino, self._identity
         )
 
 
@@ -336,3 +337,36 @@ def test_settle_refuses_task_turn_with_dispatch_evidence(task_db, evidence):
         assert repo.settle_undispatched_task(task.turn_id, time.time, cancel=cancel) is None
     turn = repo.get_turn(task.turn_id)
     assert (turn["state"], turn["send_state"]) == ("queued", "not_sent")
+
+
+@async_test
+async def test_changed_export_refuses_admission_and_emits_event(task_db, tmp_path, monkeypatch):
+    from kairos_security.events import read_security_events
+
+    home = tmp_path / "broker-home"
+    monkeypatch.setenv("KAIROS_HOME", str(home))
+    store = RuntimeStore(tmp_path / "state.db")
+    root = tmp_path / "export"
+    service = AgentRuntimeService(
+        store,
+        FakeRuntime(),
+        allowed_directories=(str(root),),
+        project_authority=_StableAuthority(root, identity="re-exported"),
+    )
+    try:
+        with pytest.raises(RuntimeErrorInfo) as denied:
+            await service.submit("parent", "turno", "changed-export")
+        assert denied.value.code == "project_not_found"
+        assert await store.nonterminal_turns() == ()
+    finally:
+        await service.aclose()
+    (event,) = [
+        event
+        for event in read_security_events(home)["events"]
+        if event["code"] == "runtime.project_denied"
+    ]
+    assert (event["session_id"], event["project_id"], event["reason"]) == (
+        "parent",
+        PROJECT,
+        "export_changed",
+    )
