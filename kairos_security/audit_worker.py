@@ -51,7 +51,6 @@ _PROFILE = AuditProfile.SNAPSHOT_STATIC
 MAX_FINDING_REFS = 48
 FINDING_REF_VERSION = 1
 FINDING_RULE = r"[A-Z][A-Z0-9-]{0,31}"
-_SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
 _FIELDS = ("home", "principal", "project", "revision", "grant", "scope", "timeout", "checkpoint")
 _SCOPE_FIELDS = ("export_identity", "fingerprint", "policy_epoch")
 
@@ -67,33 +66,40 @@ class AuditProcessCancelled(RuntimeError):
 def finding_refs(report, project: str) -> list[dict] | None:
     """Identificação sanitizada por achado: ``ref``, severidade, check e regra.
 
-    ``ref`` é o digest do fingerprint escopado ao projeto e ao perfil — sem
-    caminho, trecho ou segredo; não inclui revisão nem severidade, para que o
-    mesmo achado seja reconhecido em outra execução e um agravamento seja
-    visto como agravamento. ``None`` quando algum achado não é identificável
-    ou o total passa do teto.
+    ``ref`` é o digest do fingerprint e da ocorrência dele no relatório,
+    escopado ao projeto e ao perfil — sem caminho, trecho ou segredo; não
+    inclui revisão nem severidade, para que o mesmo achado seja reconhecido em
+    outra execução e um agravamento seja visto como agravamento. Cada
+    ocorrência tem a própria ``ref`` (o total bate com as contagens). ``None``
+    quando algum achado não é identificável ou o total passa do teto.
     """
     import re
 
-    refs: dict[str, dict] = {}
+    if len(report.findings) > MAX_FINDING_REFS:
+        return None
+    refs: list[dict] = []
+    seen: dict[str, int] = {}
     for finding in report.findings:
         check = finding.detector
         if check not in scanner.DETECTOR_VERSIONS:
             return None
+        occurrence = seen.get(finding.fingerprint, 0) + 1
+        seen[finding.fingerprint] = occurrence
         canonical = json.dumps(
-            [FINDING_REF_VERSION, project, str(_PROFILE), check, finding.fingerprint]
+            [FINDING_REF_VERSION, project, str(_PROFILE), check, finding.fingerprint, occurrence]
         )
-        ref = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
-        severity = str(finding.severity)
         rule = finding.id if isinstance(finding.id, str) else None
         if rule is not None and not re.fullmatch(FINDING_RULE, rule):
             rule = None
-        current = refs.get(ref)
-        if current is None or _SEVERITY_RANK[severity] > _SEVERITY_RANK[current["severity"]]:
-            refs[ref] = {"ref": ref, "severity": severity, "check": check, "rule": rule}
-    if len(refs) > MAX_FINDING_REFS:
-        return None
-    return [refs[ref] for ref in sorted(refs)]
+        refs.append(
+            {
+                "ref": hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32],
+                "severity": str(finding.severity),
+                "check": check,
+                "rule": rule,
+            }
+        )
+    return sorted(refs, key=lambda item: item["ref"])
 
 
 def collect_snapshot(authority, *, principal, project, revision, grant, scope, checkpoint=None):

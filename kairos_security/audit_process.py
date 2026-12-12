@@ -94,8 +94,15 @@ def _is_count(value) -> bool:
     return type(value) is int and 0 <= value < 2**31
 
 
-def _validate_result(result) -> dict:
-    if type(result) is not dict or set(result) != _RESULT_KEYS:
+def validate_audit_result(result, *, legacy: bool = False) -> dict:
+    """Contrato do resultado sanitizado; ``AuditProcessFailed("invalid_result")``.
+
+    ``legacy=True`` é para **ler** resultados persistidos antes da
+    identificação por achado: aceita a ausência de ``findings`` (o consumidor
+    compara por contagem). Resultado novo do coletor sempre traz o campo.
+    """
+    keys = set(result) if type(result) is dict else None
+    if keys != _RESULT_KEYS and not (legacy and keys == _RESULT_KEYS - {"findings"}):
         raise _invalid()
     if (
         type(result["profile_version"]) is not int
@@ -133,7 +140,8 @@ def _validate_result(result) -> dict:
         or not all(_is_count(v) for v in counts.values())
     ):
         raise _invalid()
-    _validate_findings(result["findings"], counts)
+    if "findings" in result:
+        _validate_findings(result["findings"], counts)
     return result
 
 
@@ -161,7 +169,8 @@ def _validate_findings(findings, counts) -> None:
             raise _invalid()
         refs.append(item["ref"])
         per_severity[item["severity"]] += 1
-    if refs != sorted(set(refs)) or any(per_severity[s] > counts[s] for s in per_severity):
+    # Uma ``ref`` por ocorrência: a lista identifica exatamente o que foi contado.
+    if refs != sorted(set(refs)) or per_severity != counts:
         raise _invalid()
 
 
@@ -217,7 +226,7 @@ def _validated_report(payload):
         raise _invalid()
     if type(outcome) is not str or outcome not in {o.value for o in PolicyOutcome}:
         raise _invalid()
-    result = _validate_result(payload["result"])
+    result = validate_audit_result(payload["result"])
     if outcome == PolicyOutcome.PASS and (
         state != ExecutionState.COMPLETED or not result["coverage_complete"]
     ):

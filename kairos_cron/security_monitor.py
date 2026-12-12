@@ -334,8 +334,10 @@ def _from_run(run) -> AuditSummary | AuditFailure:
     refs = result.get("findings") if isinstance(result, dict) else None
     try:
         identified = None
-        if refs is not None:
+        if refs is not None and len(refs) == sum(result["counts"].values()):
             identified = _pairs([[item["ref"], item["severity"]] for item in refs])
+        # Identificação que não cobre todas as contagens não serve para
+        # resolver achado: comparação por contagem.
         coverage = tuple(
             (check["id"], check["state"], check["error"], check["detector_version"])
             for check in result["checks"]
