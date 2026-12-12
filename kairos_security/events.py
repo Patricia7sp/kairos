@@ -207,6 +207,54 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             denial=True,
             throttled=True,
         ),
+        # Delegação de coleta recusada na admissão (E4.2). Correlacionada à
+        # sessão do pai do runtime; o objetivo e os grants nunca entram.
+        "task.delegation_denied": EventSpec(
+            "tasks",
+            "delegate",
+            "task",
+            "deny",
+            _DENIED,
+            frozenset(
+                {
+                    "invalid_request",
+                    "authority_not_migrated",
+                    "tool_denied",
+                    "destination_denied",
+                    "limit_denied",
+                    "limit_unenforceable",
+                    "profile_unavailable",
+                    "reference_denied",
+                    "credential_denied",
+                    "recursive_delegation",
+                    "delegation_not_granted",
+                    "parent_unavailable",
+                    "parent_cancelling",
+                    "dependency_denied",
+                    "grant_unavailable",
+                    "generation_changed",
+                    "deadline_exceeded",
+                }
+            ),
+            frozenset({"config"}),
+            denial=True,
+            throttled=True,
+        ),
+        # Filho admitido cujo efeito ou entrega foi bloqueado: antes de liberar
+        # o snapshot, depois dele (revogação) ou na validação da saída.
+        "task.delegation_blocked": EventSpec(
+            "tasks",
+            "delegated_effect",
+            "task",
+            "deny",
+            _DENIED,
+            frozenset(
+                {"grant_unavailable", "generation_changed", "deadline_exceeded", "output_invalid"}
+            ),
+            frozenset({"config"}),
+            denial=True,
+            throttled=True,
+        ),
         # Leitura do Assistente ou criação vinculada recusada. Global: o projeto
         # pedido vem do cliente e não é registrado; o alvo é a superfície fixa.
         "assistant.project_denied": EventSpec(

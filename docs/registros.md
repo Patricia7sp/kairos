@@ -113,6 +113,18 @@ evento por motivo, com `count`). Os dois são vinculados ao projeto do job e à
 tarefa `cron-<job>`; não são negações, então não usam `denial_scope` nem a cota
 por minuto, e o volume fica limitado a um alerta por tick devido do job.
 
+A delegação de coleta a uma tarefa filha (E4.2) gera `task.delegation_denied`
+quando a admissão é recusada (ferramenta, destino ou limite fora da interseção
+com o pai, referência de outro projeto, memória, credencial, delegação
+recursiva, pai sem direito de delegar ou em cancelamento, dependência fora dos
+irmãos, grant ancestral indisponível, troca de geração ou prazo) e
+`task.delegation_blocked` quando o efeito de um filho admitido é bloqueado
+antes ou depois de liberar o snapshot, ou quando a saída do filho falha na
+validação de contrato (`output_invalid`). Os dois se vinculam à sessão do pai,
+ao projeto e às tarefas pai e filha; objetivo e grants não entram. Uma recusa
+sem pai atribuível ao operador não gera evento, porque o projeto e o pai
+pedidos vêm do cliente.
+
 Tráfego sem credencial não esgota o diário: suas negações usam no máximo 20%
 do teto e 60 por minuto por tipo/alvo; o excedente é resumido em
 `security_journal.suppressed` com a contagem (até 5% do teto, no máximo um

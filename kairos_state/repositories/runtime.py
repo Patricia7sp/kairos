@@ -422,12 +422,14 @@ class RuntimeRepository:
                     raise _error("invalid_policy", "concessão de tarefa indisponível")
 
                 deadline = self._task_deadline(request, grant)
+                scope = self._task_scope(request, grant)
                 task_id = uuid.uuid4().hex
                 turn_id = self._admit_turn(request.session_id, f"task:{task_id}", request.content)
                 self._conn.execute(
                     "INSERT INTO runtime_tasks(id,turn_id,session_id,principal_id,project_id,revision,"
                     "parent_id,idempotency_key,request_digest,grant_ref,authority_generation,"
-                    "deadline,can_delegate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "deadline,can_delegate,scope_json,scope_digest) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         task_id,
                         turn_id,
@@ -442,6 +444,8 @@ class RuntimeRepository:
                         grant.generation,
                         deadline,
                         int(grant.can_delegate and request.parent_id is None),
+                        scope and scope.to_json(),
+                        scope and scope.digest(),
                     ),
                 )
                 self._conn.executemany(
@@ -483,6 +487,19 @@ class RuntimeRepository:
             if sibling is None:
                 raise _error("invalid_event", "dependência fora do escopo da tarefa pai")
         return min(parent["deadline"], grant.deadline)
+
+    def _task_scope(self, request: RuntimeTaskRequest, grant: RuntimeTaskGrant):
+        """Filho recebe a interseção com o escopo gravado no pai; pai sem escopo não delega."""
+        from kairos_integration.task_scope import TaskScope, intersect_scopes
+
+        if request.parent_id is None:
+            return grant.scope
+        row = self._conn.execute(
+            "SELECT scope_json FROM runtime_tasks WHERE id=?", (request.parent_id,)
+        ).fetchone()
+        if row is None or row["scope_json"] is None or grant.scope is None:
+            raise _error("invalid_policy", "tarefa pai indisponível para delegação")
+        return intersect_scopes(TaskScope.from_json(row["scope_json"]), grant.scope)
 
     def is_runtime_task(self, turn_id: str) -> bool:
         return (

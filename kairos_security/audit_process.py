@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import signal
 import subprocess
@@ -57,6 +58,47 @@ _RESULT_KEYS = {
     "counts",
     "findings",
 }
+
+
+#: Ambiente do coletor: só o que o interpretador e a medição de cobertura usam.
+#: Credenciais e tokens do processo pai nunca chegam ao filho.
+_WORKER_ENV = frozenset(
+    {
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "TMPDIR",
+        "KAIROS_HOME",
+        "COVERAGE_PROCESS_START",
+        "COVERAGE_FILE",
+        "KAIROS_COVERAGE_ROOT",
+    }
+)
+
+
+def worker_environment(environ) -> dict[str, str]:
+    """Allowlist explícita; um nome novo de variável não passa por omissão."""
+    return {key: value for key, value in environ.items() if key in _WORKER_ENV}
+
+
+def validate_report(execution_state, policy_outcome, result) -> tuple[str, str, dict]:
+    """Confere um relatório **persistido** contra o contrato da saída do filho.
+
+    Usa o modo legado de ``validate_audit_result``: um resultado gravado antes
+    dos achados identificados (E1.7) continua legível; com ``findings``, a
+    lista é validada contra as contagens como na saída nova.
+    """
+    return _validated_report(
+        {
+            "status": "ok",
+            "execution_state": execution_state,
+            "policy_outcome": policy_outcome,
+            "result": result,
+        },
+        legacy=True,
+    )
 
 
 class AuditProcessTimedOut(RuntimeError):
@@ -219,7 +261,7 @@ def _interpret(returncode: int, stdout: bytes) -> tuple[str, str, dict]:
     return _validated_report(payload)
 
 
-def _validated_report(payload):
+def _validated_report(payload, *, legacy=False):
     if set(payload) != {"status", "execution_state", "policy_outcome", "result"}:
         raise _invalid()
     state, outcome = payload["execution_state"], payload["policy_outcome"]
@@ -231,7 +273,7 @@ def _validated_report(payload):
         raise _invalid()
     if type(outcome) is not str or outcome not in {o.value for o in PolicyOutcome}:
         raise _invalid()
-    result = validate_audit_result(payload["result"])
+    result = validate_audit_result(payload["result"], legacy=legacy)
     if outcome == PolicyOutcome.PASS and (
         state != ExecutionState.COMPLETED or not result["coverage_complete"]
     ):
@@ -250,6 +292,7 @@ def run_snapshot(
     collector_fd: int,
     timeout: float,
     checkpoint: tuple[Path, Path, str],
+    task: str | None = None,
 ) -> tuple[str, str, dict]:
     """Coleta em processo filho. Retorna ``(execution_state, policy_outcome, result)``."""
     if type(collector_fd) is not int or collector_fd < 3:
@@ -275,6 +318,7 @@ def run_snapshot(
                 },
                 "timeout": float(timeout),
                 "checkpoint": [str(value) for value in checkpoint],
+                "task": task,
             },
             allow_nan=False,
         ).encode("utf-8")
@@ -293,6 +337,7 @@ def run_snapshot(
             pass_fds=(collector_fd,),
             close_fds=True,
             cwd=_ROOT,
+            env=worker_environment(os.environ),
         )
     except OSError:
         raise AuditProcessFailed("audit_execution_failed") from None

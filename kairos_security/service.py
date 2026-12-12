@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
@@ -25,7 +24,8 @@ from kairos_security.models import AuditProfile
 from kairos_state.audit_guard import AuditRestoreUnverified
 from kairos_state.repositories.audits import AuditCollectorMismatch, AuditRun, AuditRunRepository
 from kairos_tools.audit_store import AuditStateUnbound
-from kairos_tools.authorization import AuditAuthority, AuthorityDenied, SnapshotAccess, require
+from kairos_tools.authorization import AuditAuthority, AuthorityDenied, require
+from kairos_tools.authorization import scope_digest as _scope_digest
 
 _LOG = logging.getLogger(__name__)
 _PROFILE = AuditProfile.SNAPSHOT_STATIC
@@ -34,11 +34,6 @@ _REQUEST_KEY = r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]
 
 class AuditRunFailed(RuntimeError):
     """Falha operacional explícita, com código seguro para o chamador."""
-
-
-def _scope_digest(scope: SnapshotAccess) -> str:
-    binding = (scope.export_identity, scope.fingerprint, scope.policy_epoch)
-    return hashlib.sha256(json.dumps(binding).encode("ascii")).hexdigest()
 
 
 @contextmanager
@@ -132,19 +127,60 @@ class AuditService:
                     require(current == scope)
         return run_id
 
+    def collect_admitted(
+        self, run_id, *, principal, project, revision, grant, scope, collector_fd, timeout, task
+    ) -> None:
+        """Coleta de uma admissão já confirmada por outro serviço canônico (tarefa delegada).
+
+        O grant delegado só vale para a coleta cuja chave é ``task:<tarefa>``.
+        O registro terminal fecha o grant antes do commit; o de um resultado
+        revalida grant e escopo na mesma transação da autoridade.
+        """
+        with _storage_errors():
+            with self._authority.active_audit_state():
+                row = self._runs.get(run_id, principal)
+            require(
+                row is not None
+                and type(task) is str
+                and row["idempotency_key"] == f"task:{task}"
+                and (row["project"], row["revision"]) == (project, revision)
+            )
+            self._collect(
+                run_id,
+                principal=principal,
+                project=project,
+                revision=revision,
+                grant=grant,
+                scope=scope,
+                collector_fd=collector_fd,
+                timeout=timeout,
+                task=task,
+                owner=(principal, project, revision),
+            )
+
+    def block_admitted(self, run_id: str, code: str, *, task=None, owner=None) -> None:
+        """Encerra antes de liberar o snapshot: autorização ou prazo, com código sanitizado."""
+        require(code in ("authority_denied", "deadline_exceeded"))
+        with _storage_errors():
+            self._fail(run_id, code, task=task, owner=owner)
+
     def get(self, run_id: str, *, principal: str, grant: str) -> AuditRun:
         """A leitura exige o mesmo principal e permissão vigente de ler a revisão."""
-        with _storage_errors(), self._authorized_run(run_id, principal, grant) as admitted:
-            row = admitted
+        with _storage_errors():
+            with self._authorized_run(run_id, principal, grant) as admitted:
+                row = admitted
+            # A reconciliação roda fora da conexão da autoridade: fechar o grant
+            # de uma tarefa abre a autoridade para escrita.
             if row["execution_state"] == "running" and row["collector_inode"] is not None:
                 with self._authority.collector_lock(recover=True) as observed:
                     expected = (row["collector_device"], row["collector_inode"])
-                    if observed == expected and self._runs.interrupt(run_id, observed):
+                    if observed == expected and self._interrupt(run_id, observed, row):
                         _LOG.warning(
                             "Coleta de auditoria interrompida",
                             extra={"audit_error": "audit_interrupted", "run_id": run_id},
                         )
-                row = self._runs.get(run_id, principal)
+                with self._authority.active_audit_state():
+                    row = self._runs.get(run_id, principal)
                 require(row is not None)
             return AuditRun(
                 id=row["id"],
@@ -159,6 +195,18 @@ class AuditService:
                 error_code=row["error_code"],
                 cancel_requested_at=row["cancel_requested_at"],
             )
+
+    def _interrupt(self, run_id, observed, row) -> bool:
+        """Interrompe com a trava do coletor; o grant de tarefa fecha antes do registro."""
+        task = _task_of(row)
+        if task is not None:
+            self._authority.close_delegated(
+                task_id=task,
+                principal=row["principal"],
+                project=row["project"],
+                revision=row["revision"],
+            )
+        return self._runs.interrupt(run_id, observed)
 
     def cancel(self, run_id: str, *, principal: str, grant: str) -> None:
         """Grava a intenção. O coletor confirma o cancelamento quando parar."""
@@ -180,15 +228,38 @@ class AuditService:
             require(_scope_digest(scope) == row["scope_digest"])
             yield row
 
-    def _finish_if_cancelled(self, run_id):
+    def _finish_if_cancelled(self, run_id, *, task=None, owner=None):
         with self._authority.active_audit_state():
             if not self._runs.cancel_requested(run_id):
                 return False
+        self._close(task, owner)
+        with self._authority.active_audit_state():
             self._runs.finish(run_id, execution_state="cancelled", policy_outcome="unknown")
         return True
 
-    def _collect(self, run_id, *, principal, project, revision, grant, scope, collector_fd):
-        if self._finish_if_cancelled(run_id):
+    def _close(self, task, owner, scope=None):
+        if task is not None:
+            principal, project, revision = owner
+            self._authority.close_delegated(
+                task_id=task, principal=principal, project=project, revision=revision, scope=scope
+            )
+
+    def _collect(
+        self,
+        run_id,
+        *,
+        principal,
+        project,
+        revision,
+        grant,
+        scope,
+        collector_fd,
+        timeout=None,
+        task=None,
+        owner=None,
+    ):
+        marks = {"task": task, "owner": owner}
+        if self._finish_if_cancelled(run_id, **marks):
             return
         try:
             execution, outcome, result = self._run_snapshot(
@@ -199,16 +270,17 @@ class AuditService:
                 grant=grant,
                 scope=scope,
                 collector_fd=collector_fd,
-                timeout=self._timeout,
+                timeout=self._timeout if timeout is None else timeout,
                 checkpoint=(self._db_path, self._anchor, run_id),
+                task=task,
             )
         except AuthorityDenied:
-            self._fail(run_id, "authority_denied")
+            self._fail(run_id, "authority_denied", **marks)
             raise
         except AuditProcessCancelled:
-            if self._finish_if_cancelled(run_id):
+            if self._finish_if_cancelled(run_id, **marks):
                 return
-            self._fail(run_id, "invalid_result")
+            self._fail(run_id, "invalid_result", **marks)
             raise AuditRunFailed("invalid_result") from None
         except AuditProcessUnconfirmed:
             _LOG.warning(
@@ -227,6 +299,7 @@ class AuditService:
                 execution="failed",
                 outcome="unknown",
                 error_code="audit_timeout",
+                **marks,
             )
             if terminal == "cancelled":
                 return
@@ -237,7 +310,7 @@ class AuditService:
             raise AuditRunFailed("audit_timeout") from None
         except (AuditProcessFailed, InvalidAuditResult) as exc:
             code = "invalid_result" if str(exc) == "invalid_result" else "audit_execution_failed"
-            self._fail(run_id, code)
+            self._fail(run_id, code, **marks)
             raise AuditRunFailed(code) from None
         except (
             AuditRunFailed,
@@ -248,7 +321,7 @@ class AuditService:
         ):
             raise
         except Exception:  # noqa: BLE001 - falha da coleta fica explícita e sanitizada
-            self._fail(run_id, "audit_execution_failed")
+            self._fail(run_id, "audit_execution_failed", **marks)
             raise AuditRunFailed("audit_execution_failed") from None
         self._finish_result(
             run_id,
@@ -260,6 +333,7 @@ class AuditService:
             execution=execution,
             outcome=outcome,
             result=result,
+            **marks,
         )
 
     def _finish_result(
@@ -275,8 +349,22 @@ class AuditService:
         outcome,
         result=None,
         error_code=None,
+        task=None,
+        owner=None,
     ):
         try:
+            if task is not None:
+                # Revalida e fecha o grant da tarefa numa transação da autoridade,
+                # antes do commit terminal da coleta.
+                self._close(task, owner, scope)
+                with self._authority.active_audit_state():
+                    return self._runs.finish(
+                        run_id,
+                        execution_state=execution,
+                        policy_outcome=outcome,
+                        result=result,
+                        error_code=error_code,
+                    )
             with self._authority.snapshot_access(principal, project, revision, grant) as current:
                 require(current == scope)
                 return self._runs.finish(
@@ -287,10 +375,11 @@ class AuditService:
                     error_code=error_code,
                 )
         except AuthorityDenied:
-            self._fail(run_id, "authority_denied")
+            self._fail(run_id, "authority_denied", task=task, owner=owner)
             raise
 
-    def _fail(self, run_id, code):
+    def _fail(self, run_id, code, *, task=None, owner=None):
+        self._close(task, owner)
         with self._authority.active_audit_state():
             _LOG.warning(
                 "Falha em execução de auditoria", extra={"audit_error": code, "run_id": run_id}
@@ -298,3 +387,8 @@ class AuditService:
             self._runs.finish(
                 run_id, execution_state="failed", policy_outcome="unknown", error_code=code
             )
+
+
+def _task_of(row):
+    key = row["idempotency_key"]
+    return key[len("task:") :] if key.startswith("task:") else None

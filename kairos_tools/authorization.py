@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
+import math
 import os
 import queue
 import re
@@ -19,8 +23,17 @@ from kairos_filesystem.descriptors import open_directory, open_fd
 from kairos_filesystem.tree import capture_authorized_root, observed_mount_id, validate_capture
 from kairos_runtime.projects import read_export_manifest
 from kairos_runtime.reviews import fingerprint_files, safe_path
-from kairos_tools.audit_store import AuthorityDenied, AuthorityStore, Clock, boot_id, require
+from kairos_tools.audit_store import (
+    AuthorityDenied,
+    AuthorityNotMigrated,
+    AuthorityStore,
+    Clock,
+    boot_id,
+    delegations_enabled,
+    require,
+)
 
+_LOG = logging.getLogger(__name__)
 LIMITS = TreeLimits(32 << 20, 4 << 20, 4096, 32)
 DIRECTORY = os.O_DIRECTORY | os.O_RDONLY
 READ_SNAPSHOT = "read_snapshot"
@@ -28,6 +41,14 @@ APPROVE_EXCEPTION = "approve_audit_exception"
 REVOKE_EXCEPTION = "revoke_audit_exception"
 VIEW_ASSISTANT_PROJECT = "view_assistant_project"
 BIND_RUNTIME_PROJECT = "bind_runtime_project"
+#: Concessão administrativa ancestral da coleta delegada do perfil
+#: ``snapshot_static``. Não captura nada sozinha: só autoriza emitir o grant
+#: delegado de uma tarefa, distinto do grant de captura Web (``read_snapshot``).
+DELEGATE_SNAPSHOT_AUDIT = "delegate_snapshot_audit"
+#: Único adaptador interno que recebe grant delegado nesta entrega.
+AUDIT_COLLECTOR_ADAPTER = "audit_collector"
+_DELEGATED = re.compile(r"dg_[a-f0-9]{64}")
+_GRANT = re.compile(r"gr_[a-f0-9]{64}")
 WEB_PROJECT_OPERATOR = "web:operador"
 
 
@@ -62,6 +83,25 @@ class SnapshotAccess:
     export_identity: str
     fingerprint: str
     policy_epoch: int
+
+
+def scope_digest(scope: SnapshotAccess) -> str:
+    """Digest do escopo efetivo: exportação atestada, conteúdo e geração da política."""
+    binding = (scope.export_identity, scope.fingerprint, scope.policy_epoch)
+    return hashlib.sha256(json.dumps(binding).encode("ascii")).hexdigest()
+
+
+_digest_of = scope_digest  # o parâmetro homônimo de ``issue_delegated`` sombreia o nome
+
+
+@dataclass(frozen=True, slots=True)
+class DelegationAncestor:
+    """Grant ancestral vigente; a geração é a época da política da autoridade."""
+
+    ref: str = field(repr=False)
+    generation: str
+    expires: float
+    scope: SnapshotAccess
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +174,56 @@ def _scope_grants(db, now, principal, project, revision, *, action, ref=None):
     )
 
 
+def _has_delegations(db) -> bool:
+    return delegations_enabled(db)
+
+
+def _delegated_grant(db, now, principal, project, revision, *, ref, allow_closed=False):
+    """Grant delegado vigente só com o ancestral vigente, na mesma geração e escopo.
+
+    Um grant fechado com o término da tarefa não captura mais; ``allow_closed``
+    serve só à conferência da entrega do resultado já gravado.
+    """
+    if not _has_delegations(db):
+        return None
+    row = db.execute(
+        """SELECT d.*,a.issued AS a_issued,a.issued_boot_ns AS a_issued_boot_ns,
+            a.expires AS a_expires,a.deadline AS a_deadline,a.boot_id AS a_boot_id,
+            p.catalog,p.catalog_identity,e.root_identity,e.fingerprint
+        FROM delegated_grants d JOIN policy ON policy.singleton=1 AND d.epoch=policy.epoch
+        JOIN grants a ON a.id=d.ancestor AND a.action=? AND a.principal=d.principal
+            AND a.project=d.project AND a.revision=d.revision AND a.epoch=d.epoch AND a.revoked=0
+        JOIN projects p ON p.id=d.project JOIN exports e ON e.project=p.id AND e.revision=d.revision
+        WHERE d.id=? AND d.principal=? AND d.project=? AND d.revision=? AND d.action=?
+            AND d.adapter=? AND d.revoked=0 AND (d.closed=0 OR ?)""",
+        (
+            DELEGATE_SNAPSHOT_AUDIT,
+            ref,
+            principal,
+            project,
+            revision,
+            READ_SNAPSHOT,
+            AUDIT_COLLECTOR_ADAPTER,
+            int(allow_closed),
+        ),
+    ).fetchone()
+    if row is None or not (
+        now.within(
+            row["boot_id"], row["issued"], row["issued_boot_ns"], row["expires"], row["deadline"]
+        )
+        and now.within(
+            row["a_boot_id"],
+            row["a_issued"],
+            row["a_issued_boot_ns"],
+            row["a_expires"],
+            row["a_deadline"],
+        )
+    ):
+        return None
+    current = SnapshotAccess(row["root_identity"], row["fingerprint"], row["epoch"])
+    return row if scope_digest(current) == row["scope_digest"] else None
+
+
 class AuditAuthority(AuthorityStore):
     def register(self, catalog: Path, revision: str) -> str:
         require(catalog.is_absolute() and ".." not in catalog.parts)
@@ -178,6 +268,7 @@ class AuditAuthority(AuthorityStore):
                     REVOKE_EXCEPTION,
                     VIEW_ASSISTANT_PROJECT,
                     BIND_RUNTIME_PROJECT,
+                    DELEGATE_SNAPSHOT_AUDIT,
                 )
             )
             ref = "gr_" + secrets.token_hex(32)
@@ -202,15 +293,206 @@ class AuditAuthority(AuthorityStore):
 
     def revoke(self, ref: str):
         with self.connection(write=True) as db:
-            require(db.execute("UPDATE grants SET revoked=1 WHERE id=?", (ref,)).rowcount == 1)
+            if type(ref) is str and _DELEGATED.fullmatch(ref):
+                require(_has_delegations(db))
+                table = "delegated_grants"
+            else:
+                table = "grants"
+            require(db.execute(f"UPDATE {table} SET revoked=1 WHERE id=?", (ref,)).rowcount == 1)  # noqa: S608 - nome de tabela fixo, escolhido acima
 
     def invalidate_policy(self):
         with self.connection(write=True) as db:
             require(db.execute("UPDATE policy SET epoch=epoch+1 WHERE singleton=1").rowcount == 1)
 
+    def generation(self) -> str:
+        """Geração vigente da autoridade: a época da política."""
+        with self.connection() as db:
+            return str(db.execute("SELECT epoch FROM policy WHERE singleton=1").fetchone()[0])
+
+    def delegation_available(self) -> bool:
+        """Estado operacional: ``False`` numa autoridade v2, que recusa delegar."""
+        with self.connection() as db:
+            return delegations_enabled(db)
+
+    @contextmanager
+    def delegation_ancestor(self, principal, project, revision, ref):
+        """Concessão administrativa vigente para delegar a coleta da exportação atestada."""
+        require(type(ref) is str and _GRANT.fullmatch(ref))
+        with self.connection() as db:
+            if not delegations_enabled(db):
+                _LOG.warning(
+                    "Autoridade sem migração para grants delegados",
+                    extra={"authority_state": "delegation_unavailable"},
+                )
+                raise AuthorityNotMigrated()
+            row = next(
+                current_grants(
+                    db,
+                    Clock.read(),
+                    principal,
+                    project,
+                    revision,
+                    action=DELEGATE_SNAPSHOT_AUDIT,
+                    ref=ref,
+                ),
+                None,
+            )
+            require(row is not None)
+            self.require_active_audit_state(db)
+            _granted_export(row)
+            yield DelegationAncestor(
+                ref,
+                str(row["epoch"]),
+                float(row["expires"]),
+                SnapshotAccess(row["root_identity"], row["fingerprint"], row["epoch"]),
+            )
+
+    def issue_delegated(
+        self,
+        *,
+        task_id: str,
+        adapter: str,
+        action: str,
+        principal: str,
+        project: str,
+        revision: str,
+        scope_digest: str,
+        effective_digest: str,
+        ancestor: str,
+        deadline: float,
+    ) -> str:
+        """Grant próprio da tarefa, único por (tarefa, adaptador, ação).
+
+        A repetição devolve o mesmo grant com o mesmo prazo, desde que o ancestral
+        continue vigente e o vínculo seja idêntico; qualquer divergência é recusa.
+        """
+        require(
+            type(task_id) is str
+            and 0 < len(task_id) <= 128
+            and (adapter, action) == (AUDIT_COLLECTOR_ADAPTER, READ_SNAPSHOT)
+            and all(
+                type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in (scope_digest, effective_digest)
+            )
+            and type(deadline) in (int, float)
+            and math.isfinite(deadline)
+        )
+        with self.connection(write=True) as db:
+            now = Clock.read()
+            row = next(
+                current_grants(
+                    db,
+                    now,
+                    principal,
+                    project,
+                    revision,
+                    action=DELEGATE_SNAPSHOT_AUDIT,
+                    ref=ancestor,
+                ),
+                None,
+            )
+            require(row is not None)
+            self.require_active_audit_state(db)
+            current = SnapshotAccess(row["root_identity"], row["fingerprint"], row["epoch"])
+            require(_digest_of(current) == scope_digest)
+            require(_has_delegations(db))
+            binding = (
+                principal,
+                project,
+                revision,
+                scope_digest,
+                effective_digest,
+                ancestor,
+                row["epoch"],
+                deadline,
+            )
+            existing = db.execute(
+                """SELECT id,principal,project,revision,scope_digest,effective_digest,ancestor,epoch,
+                expires,revoked
+                FROM delegated_grants WHERE task_id=? AND adapter=? AND action=?""",
+                (task_id, adapter, action),
+            ).fetchone()
+            if existing is not None:
+                require(
+                    tuple(existing)[1:9] == binding
+                    and not existing["revoked"]
+                    and _delegated_grant(db, now, principal, project, revision, ref=existing["id"])
+                    is not None
+                )
+                return existing["id"]
+            require(now.utc < deadline <= row["expires"])
+            ref = "dg_" + secrets.token_hex(32)
+            db.execute(
+                """INSERT INTO delegated_grants (id,task_id,adapter,action,principal,project,revision,
+                scope_digest,effective_digest,ancestor,epoch,issued,issued_boot_ns,boot_id,expires,
+                deadline) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    ref,
+                    task_id,
+                    adapter,
+                    action,
+                    *binding[:7],
+                    now.utc,
+                    now.boot_ns,
+                    now.generation,
+                    deadline,
+                    now.deadline(deadline),
+                ),
+            )
+            return ref
+
+    def delegated_current(self, *, task_id, principal, project, revision) -> bool:
+        """Há grant delegado vigente da tarefa: existe, não revogado, na geração e no prazo."""
+        with self.connection() as db:
+            if not _has_delegations(db):
+                return False
+            row = db.execute(
+                "SELECT id FROM delegated_grants WHERE task_id=? AND adapter=? AND action=?",
+                (task_id, AUDIT_COLLECTOR_ADAPTER, READ_SNAPSHOT),
+            ).fetchone()
+            if row is None:
+                return False
+            current = _delegated_grant(
+                db, Clock.read(), principal, project, revision, ref=row["id"], allow_closed=True
+            )
+            return current is not None and current["task_id"] == task_id
+
+    def close_delegated(self, *, task_id, principal, project, revision, scope=None) -> None:
+        """Fecha o grant da tarefa antes do registro terminal da coleta.
+
+        Com ``scope``, a mesma transação revalida o grant vigente e o escopo
+        (entrega do resultado); sem ele, o fechamento é incondicional (falha,
+        cancelamento, interrupção). Sem grant emitido, não há o que fechar.
+        """
+        with self.connection(write=True) as db:
+            if not _has_delegations(db):
+                require(scope is None)
+                return
+            row = db.execute(
+                "SELECT id FROM delegated_grants WHERE task_id=? AND adapter=? AND action=?",
+                (task_id, AUDIT_COLLECTOR_ADAPTER, READ_SNAPSHOT),
+            ).fetchone()
+            if scope is not None:
+                require(row is not None)
+                current = _delegated_grant(
+                    db, Clock.read(), principal, project, revision, ref=row["id"]
+                )
+                require(
+                    current is not None
+                    and current["task_id"] == task_id
+                    and SnapshotAccess(
+                        current["root_identity"], current["fingerprint"], current["epoch"]
+                    )
+                    == scope
+                )
+            if row is not None:
+                db.execute("UPDATE delegated_grants SET closed=1 WHERE id=?", (row["id"],))
+
     def retire(self, project: str):
         """Retira o cadastro e seus grants; recadastro no mesmo catálogo recebe outro UUID."""
         with self.connection(write=True) as db:
+            if _has_delegations(db):
+                db.execute("DELETE FROM delegated_grants WHERE project=?", (project,))
             db.execute("DELETE FROM grants WHERE project=?", (project,))
             db.execute("DELETE FROM exports WHERE project=?", (project,))
             require(db.execute("DELETE FROM projects WHERE id=?", (project,)).rowcount == 1)
@@ -286,15 +568,34 @@ class AuditAuthority(AuthorityStore):
             )
 
     @contextmanager
-    def _snapshot_grant(self, principal, project, revision, grant, *, durable=False):
-        require(type(grant) is str and re.fullmatch(r"gr_[a-f0-9]{64}", grant))
+    def _snapshot_grant(self, principal, project, revision, grant, *, durable=False, task=None):
+        """Grant Web, ou grant delegado só na coleta da tarefa à qual pertence.
+
+        Um ``dg_`` sem a tarefa correspondente é recusado: ele não vale como
+        ``read_snapshot`` geral em submissão, leitura ou cancelamento Web.
+        """
+        require(type(grant) is str and (_GRANT.fullmatch(grant) or _DELEGATED.fullmatch(grant)))
+        delegated = _DELEGATED.fullmatch(grant) is not None
+        require(delegated == (task is not None))
         with self.connection() as db:
-            row = next(
-                current_grants(
-                    db, Clock.read(), principal, project, revision, action=READ_SNAPSHOT, ref=grant
-                ),
-                None,
-            )
+            if delegated:
+                require(isinstance(project, str) and project and isinstance(revision, str))
+                row = _delegated_grant(db, Clock.read(), principal, project, revision, ref=grant)
+                if row is not None and row["task_id"] != task:
+                    row = None
+            else:
+                row = next(
+                    current_grants(
+                        db,
+                        Clock.read(),
+                        principal,
+                        project,
+                        revision,
+                        action=READ_SNAPSHOT,
+                        ref=grant,
+                    ),
+                    None,
+                )
             if row is None:
                 raise AuthorityDenied()
             if durable:
@@ -302,14 +603,16 @@ class AuditAuthority(AuthorityStore):
             yield row
 
     @contextmanager
-    def snapshot_access(self, principal, project, revision, grant):
+    def snapshot_access(self, principal, project, revision, grant, *, task=None):
         """Vincula metadados de auditoria ao grant vigente e à exportação atestada no cadastro."""
-        with self._snapshot_grant(principal, project, revision, grant, durable=True) as row:
+        with self._snapshot_grant(
+            principal, project, revision, grant, durable=True, task=task
+        ) as row:
             yield SnapshotAccess(row["root_identity"], row["fingerprint"], row["epoch"])
 
     @contextmanager
-    def _guard(self, principal, project, revision, grant):
-        with self._snapshot_grant(principal, project, revision, grant) as row:
+    def _guard(self, principal, project, revision, grant, task=None):
+        with self._snapshot_grant(principal, project, revision, grant, task=task) as row:
             yield tuple(
                 row[k]
                 for k in (
@@ -325,12 +628,12 @@ class AuditAuthority(AuthorityStore):
                 )
             )
 
-    def capture(self, principal, project, revision, grant, inbox):
+    def capture(self, principal, project, revision, grant, inbox, *, task=None):
         """Só para adaptadores confiáveis; nunca passar o principal do payload."""
         require(type(inbox) is queue.Queue and inbox.maxsize > 0)
 
         def guard():
-            return self._guard(principal, project, revision, grant)
+            return self._guard(principal, project, revision, grant, task)
 
         try:
             with ExitStack() as stack:
