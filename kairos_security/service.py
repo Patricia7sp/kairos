@@ -68,6 +68,34 @@ def _storage_errors():
         raise AuditRunFailed(code) from None
 
 
+#: Projeção pública de um ``result_json`` gravado que não decodifica como objeto.
+RESULT_CORRUPT = "audit_result_corrupt"
+
+
+def _stored_outcome(row) -> tuple[str, str, dict | None, str | None]:
+    """Estado, política, resultado e erro de uma linha, com o resultado decodificado.
+
+    Fail closed: ``result_json`` que não é um objeto JSON (truncado, de outro
+    tipo, bytes que não são UTF-8) vira ``failed``/``unknown`` sem resultado e
+    com erro tipado. Nada do conteúdo nem do caminho vai para o log; o
+    registro gravado não é alterado — a leitura não repara a fonte.
+    """
+    stored = row["result_json"]
+    if stored is None:
+        return row["execution_state"], row["policy_outcome"], None, row["error_code"]
+    try:
+        result = json.loads(stored)
+    except (ValueError, TypeError, RecursionError):
+        result = None
+    if type(result) is not dict:
+        _LOG.warning(
+            "Resultado de auditoria gravado ilegível",
+            extra={"audit_error": RESULT_CORRUPT, "run_id": row["id"]},
+        )
+        return "failed", "unknown", None, RESULT_CORRUPT
+    return row["execution_state"], row["policy_outcome"], result, row["error_code"]
+
+
 class AuditService:
     def __init__(
         self, authority: AuditAuthority, db_path: Path, *, anchor: Path, timeout: float = 60.0
@@ -201,6 +229,7 @@ class AuditService:
                 with self._authority.active_audit_state():
                     row = self._runs.get(run_id, principal)
                 require(row is not None)
+            execution_state, policy_outcome, result, error_code = _stored_outcome(row)
             return AuditRun(
                 id=row["id"],
                 project=row["project"],
@@ -208,10 +237,10 @@ class AuditService:
                 profile=row["profile"],
                 started_at=row["started_at"],
                 ended_at=row["ended_at"],
-                execution_state=row["execution_state"],
-                policy_outcome=row["policy_outcome"],
-                result=json.loads(row["result_json"]) if row["result_json"] is not None else None,
-                error_code=row["error_code"],
+                execution_state=execution_state,
+                policy_outcome=policy_outcome,
+                result=result,
+                error_code=error_code,
                 cancel_requested_at=row["cancel_requested_at"],
             )
 
