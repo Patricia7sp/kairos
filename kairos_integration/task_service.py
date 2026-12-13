@@ -75,6 +75,21 @@ def _frozen(value):
     return value
 
 
+def _active(member) -> bool:
+    if member["kind"] == "audit":
+        return member["run_state"] == "running"
+    return member["turn_state"] not in RUNTIME_TERMINAL
+
+
+def _cancelled_after(member, state: str, requested_at: float) -> bool:
+    if state != "cancelled":
+        return False
+    moment = (
+        member["cancel_requested_at"] if member["kind"] == "audit" else member["turn_updated_at"]
+    )
+    return moment is not None and moment >= requested_at
+
+
 class _DeliveryBlocked(DelegationDenied):
     def __init__(self, code: str, row):
         super().__init__(code)
@@ -399,7 +414,10 @@ class TaskService:
         vaga pesada.
         """
         with _storage_errors():
-            self._tasks.tree(task_id, principal)
+            members, _requested_at = self._tasks.tree(task_id, principal)
+            if not any(_active(member) for member in members):
+                # Árvore já terminal: nada a cancelar, nenhuma intenção gravada.
+                return self.tree_status(task_id, principal=principal, grant=grant)
             self._tasks.record_cancel(task_id, principal)
         self._deliver_cancel(task_id, principal, grant)
         return self.tree_status(task_id, principal=principal, grant=grant)
@@ -463,7 +481,7 @@ class TaskService:
 
     def _deliver_cancel(self, root_id: str, principal: str, grant: str | None) -> None:
         with _storage_errors():
-            members, _requested = self._tasks.tree(root_id, principal)
+            members, _requested_at = self._tasks.tree(root_id, principal)
         for member in members:
             if member["kind"] == "audit":
                 if member["run_state"] == "running":
@@ -483,7 +501,8 @@ class TaskService:
 
     def tree_status(self, task_id: str, *, principal: str, grant: str) -> TreeStatus:
         with _storage_errors():
-            members, requested = self._tasks.tree(task_id, principal)
+            members, requested_at = self._tasks.tree(task_id, principal)
+        requested = requested_at is not None
         states = {}
         pending_runtime = False
         for member in members:
@@ -495,9 +514,15 @@ class TaskService:
                 states[member["id"]] = RUNTIME_TERMINAL.get(member["turn_state"], "running")
                 pending_runtime |= states[member["id"]] == "running"
         active = any(state == "running" for state in states.values())
-        if requested:
-            state = "running" if active else "cancelled"
+        if requested and active:
+            state = "running"
             cause = "cancel_pending" if pending_runtime else None
+        elif requested and any(
+            _cancelled_after(member, states[member["id"]], requested_at) for member in members
+        ):
+            # Só confirma cancelled quando a fonte de algum membro registrou o
+            # cancelamento pedido pela intenção; o resto segue o estado das fontes.
+            state, cause = "cancelled", None
         else:
             state, cause = states[task_id], None
         return TreeStatus(task_id, state, cause, requested, MappingProxyType(states))

@@ -214,19 +214,17 @@ class TaskRepository:
                 raise _denied("reference_denied")
             members = db.execute(
                 "SELECT t.id,t.kind,t.turn_id,t.session_id,t.audit_run_id,"
-                "u.state AS turn_state,r.execution_state AS run_state "
+                "u.state AS turn_state,u.updated_at AS turn_updated_at,"
+                "r.execution_state AS run_state,r.cancel_requested_at "
                 "FROM runtime_tasks t LEFT JOIN runtime_turns u ON u.id=t.turn_id "
                 "LEFT JOIN audit_runs r ON r.id=t.audit_run_id "
                 "WHERE t.id=? OR t.parent_id=? ORDER BY t.rowid",
                 (root_id, root_id),
             ).fetchall()
-            requested = (
-                db.execute(
-                    "SELECT 1 FROM task_cancel_requests WHERE task_id=?", (root_id,)
-                ).fetchone()
-                is not None
-            )
-            return [dict(row) for row in members], requested
+            intent = db.execute(
+                "SELECT requested_at FROM task_cancel_requests WHERE task_id=?", (root_id,)
+            ).fetchone()
+            return [dict(row) for row in members], (None if intent is None else intent[0])
 
     def admission_control(self):
         with self._state.connection() as db:

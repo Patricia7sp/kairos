@@ -387,3 +387,46 @@ def test_collector_killed_like_the_oom_killer_fails_and_frees_the_slot(delegatio
         == task_id
     )
     assert len(spawned) == 1
+
+
+# -- revisão do PR #180: cancelled só com cancelamento confirmado -----------------
+
+
+def _intents(delegation):
+    with delegation.db() as db:
+        return db.execute("SELECT COUNT(*) FROM task_cancel_requests").fetchone()[0]
+
+
+def test_cancel_after_the_tree_succeeded_keeps_succeeded_and_records_nothing(delegation):
+    child = delegation.delegate()
+    delegation.set_turn_state(delegation.parent, "completed")
+    tree = _cancel(delegation, delegation.parent)
+    assert tree.state == "succeeded" and not tree.cancel_requested
+    assert tree.members[child.id] in {"succeeded", "failed"}
+    assert _intents(delegation) == 0
+
+
+def test_cancel_after_the_tree_failed_keeps_failed(delegation, monkeypatch):
+    from kairos_security import snapshot as scanner
+
+    def broken(_snapshot):
+        raise RuntimeError("detector quebrado")
+
+    monkeypatch.setattr(scanner, "audit_snapshot", broken)
+    with pytest.raises(Exception, match="audit_execution_failed"):
+        delegation.delegate()
+    delegation.set_turn_state(delegation.parent, "failed")
+    tree = _cancel(delegation, delegation.parent)
+    assert tree.state == "failed" and _intents(delegation) == 0
+
+
+def test_kill_switch_does_not_label_cancelled_a_tree_that_finished_on_its_own(delegation):
+    calls = []
+    delegation.service._runtime_cancel = lambda session, turn: calls.append(turn)
+    delegation.set_turn_state(delegation.parent, "waiting_approval")
+    delegation.service.pause_admissions(operator="local:admin", reason="incident")
+    assert calls == [delegation.parent.turn_id]
+    # O runtime não cancelou: o turno terminou normalmente antes de ver o pedido.
+    delegation.set_turn_state(delegation.parent, "completed")
+    tree = _tree(delegation, delegation.parent)
+    assert tree.cancel_requested and tree.state == "succeeded"
