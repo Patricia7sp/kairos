@@ -354,3 +354,63 @@ def test_tree_cancellation_stops_the_scenario_and_preserves_evidence(clean, monk
     with pytest.raises(DelegationDenied) as after:
         clean.delegate()
     assert after.value.code == "parent_cancelling"
+
+
+# -- revisão do PR #182 ------------------------------------------------------------
+
+
+def _tamper(scenario, run_id, transform, **columns):
+    with closing(connect(scenario.state)) as db, db:
+        db.create_function("kairos_audit_writer", 0, lambda: 1)
+        (current,) = db.execute(
+            "SELECT result_json FROM audit_runs WHERE id=?", (run_id,)
+        ).fetchone()
+        sets = ", ".join(f"{name}=?" for name in columns)
+        db.execute(
+            f"UPDATE audit_runs SET result_json=?{', ' + sets if sets else ''} WHERE id=?",  # noqa: S608 - colunas fixas do teste
+            (json.dumps(transform(json.loads(current))), *columns.values(), run_id),
+        )
+
+
+def test_coverage_claimed_complete_with_a_failed_check_is_output_invalid(clean):
+    child = clean.delegate()
+    assert clean.conclusion().verdict == "no_blocking_findings"
+
+    def failed_check(data):
+        checks = [dict(check) for check in data["checks"]]
+        checks[0] |= {"state": "failed", "error": "detector_unavailable"}
+        return data | {"checks": checks, "coverage_complete": True}
+
+    _tamper(clean, child.audit_run_id, failed_check)
+    with pytest.raises(DelegationDenied) as refused:
+        clean.tasks.deliver_result(child.id, principal=PRINCIPAL)
+    assert refused.value.code == "output_invalid"
+    conclusion = clean.conclusion()
+    assert conclusion.verdict == "inconclusive"
+    assert conclusion.causes == ((child.id, "output_invalid"),)
+
+
+def test_completed_state_requires_complete_coverage():
+    from kairos_security.audit_process import AuditProcessFailed, validate_report
+
+    result = {
+        "profile_version": 1,
+        "policy_version": 2,
+        "threshold": "high",
+        "coverage_complete": False,
+        "checks": [
+            {"id": cid, "state": "completed", "error": None, "detector_version": 1}
+            for cid in ("snapshot_inventory", "snapshot_secrets", "snapshot_sast")
+        ],
+        "counts": {s: 0 for s in ("info", "low", "medium", "high", "critical")},
+    }
+    from kairos_security import snapshot
+
+    for check in result["checks"]:
+        check["detector_version"] = snapshot.DETECTOR_VERSIONS.get(check["id"])
+    from kairos_security.policy import AUDIT_POLICY_VERSION, PROFILE_VERSION
+
+    result |= {"profile_version": PROFILE_VERSION, "policy_version": AUDIT_POLICY_VERSION}
+    with pytest.raises(AuditProcessFailed):
+        validate_report("completed", "unknown", result)
+    assert validate_report("completed", "unknown", result | {"coverage_complete": True})
