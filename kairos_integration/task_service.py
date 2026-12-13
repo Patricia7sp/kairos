@@ -15,25 +15,33 @@ import re
 import secrets
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
 from kairos_integration.task_contract import (
+    ADMISSION_CONTROL_REASONS,
     MAX_DEPENDENCIES,
     MAX_REFERENCES,
     OBJECTIVE_LIMIT,
+    RUNTIME_TERMINAL,
+    AdmissionControl,
     AuditTask,
     AuditTaskRequest,
     ChildContext,
     ChildResult,
     TaskReference,
     TaskStatus,
+    TreeStatus,
     audit_task_state,
 )
+from kairos_integration.task_limits import AUDIT_COLLECTOR, missing_enforcement
 from kairos_integration.task_scope import SNAPSHOT_STATIC, DelegationDenied
 from kairos_security.audit_process import AuditProcessFailed, validate_report
 from kairos_security.service import AuditRunFailed, AuditService, _storage_errors
+from kairos_state import connect
+from kairos_state.repositories.runtime import RuntimeRepository
 from kairos_state.repositories.tasks import TaskRepository
 from kairos_tools.authorization import (
     AUDIT_COLLECTOR_ADAPTER,
@@ -66,6 +74,21 @@ def _frozen(value):
     if isinstance(value, list):
         return tuple(_frozen(item) for item in value)
     return value
+
+
+def _active(member) -> bool:
+    if member["kind"] == "audit":
+        return member["run_state"] == "running"
+    return member["turn_state"] not in RUNTIME_TERMINAL
+
+
+def _cancelled_after(member, state: str, requested_at: float) -> bool:
+    if state != "cancelled":
+        return False
+    moment = (
+        member["cancel_requested_at"] if member["kind"] == "audit" else member["turn_updated_at"]
+    )
+    return moment is not None and moment >= requested_at
 
 
 class _DeliveryBlocked(DelegationDenied):
@@ -158,8 +181,14 @@ class TaskService:
         anchor: Path,
         audit: AuditService | None = None,
         events_home: Path | None = None,
+        runtime_cancel=None,
     ):
         self._events_home = events_home
+        self._backend = AUDIT_COLLECTOR
+        self._db_path = db_path.absolute()
+        #: Cancelamento canônico de um turno já despachado (o broker, em
+        #: produção). Sem ele, o membro fica pendente e a árvore não conclui.
+        self._runtime_cancel = runtime_cancel
         self._authority = authority
         self._audit = (
             audit if audit is not None else AuditService(authority, db_path, anchor=anchor)
@@ -210,6 +239,8 @@ class TaskService:
 
     def _delegate(self, request: AuditTaskRequest, ancestor_grant: str) -> AuditTask:
         _validate(request)
+        if missing_enforcement(SNAPSHOT_STATIC, self._backend):
+            raise DelegationDenied("limit_unenforceable")
         try:
             with _storage_errors(), ExitStack() as collection:
                 with self._authority.delegation_ancestor(
@@ -218,6 +249,7 @@ class TaskService:
                     existing = self._tasks.existing(request)
                     if existing is not None:
                         return existing
+                    self._tasks.precheck_parent(request)
                     collector = collection.enter_context(
                         self._authority.collector_lock(recover=True, descriptor=True)
                     )
@@ -235,6 +267,12 @@ class TaskService:
                 if created:
                     self._dispatch(request, task, ancestor, collector.descriptor)
                 return task
+        except AuditRunFailed as exc:
+            # Trava do coletor ocupada ou vaga pesada com outra execução: a
+            # admissão não grava nada e o chamador pode repetir depois.
+            if str(exc) == "audit_capacity_unavailable":
+                raise DelegationDenied("capacity_unavailable") from None
+            raise
         except AuthorityNotMigrated:
             raise DelegationDenied("authority_not_migrated") from None
         except AuthorityDenied:
@@ -356,7 +394,148 @@ class TaskService:
         state, cause = audit_task_state(
             run.execution_state, run.policy_outcome, run.error_code, coverage
         )
-        return TaskStatus(task_id, state, cause, run.execution_state, run.policy_outcome)
+        usage = {}
+        if "elapsed_seconds" in self._backend.observed and run.ended_at is not None:
+            usage["elapsed_seconds"] = max(0.0, run.ended_at - run.started_at)
+        return TaskStatus(
+            task_id,
+            state,
+            cause,
+            run.execution_state,
+            run.policy_outcome,
+            usage,
+            tuple(sorted(self._backend.unknown)),
+        )
+
+    def cancel_tree(self, task_id: str, *, principal: str, grant: str) -> TreeStatus:
+        """Grava a intenção e pede o cancelamento de cada membro ao serviço canônico.
+
+        Não confirma nada por conta própria: a árvore só fica ``cancelled``
+        quando todos os membros estão inativos nas suas fontes. Não disputa a
+        vaga pesada.
+        """
+        with _storage_errors():
+            members, _requested_at = self._tasks.tree(task_id, principal)
+            if not any(_active(member) for member in members):
+                # Árvore já terminal: nada a cancelar, nenhuma intenção gravada.
+                return self.tree_status(task_id, principal=principal, grant=grant)
+            self._tasks.record_cancel(task_id, principal)
+        self._deliver_cancel(task_id, principal, grant)
+        return self.tree_status(task_id, principal=principal, grant=grant)
+
+    def admission_control(self) -> AdmissionControl:
+        with _storage_errors():
+            row = self._tasks.admission_control()
+        return AdmissionControl(
+            bool(row["paused"]), row["changed_by"], row["changed_at"], row["reason"]
+        )
+
+    def pause_admissions(self, *, operator: str, reason: str) -> AdmissionControl:
+        """Kill switch: recusa novas admissões e cancela as execuções controladas.
+
+        Quem pode acionar é decisão pendente: o chamador é o backend confiável,
+        que deriva ``operator``. O cancelamento não disputa a vaga pesada.
+        """
+        control = self._set_admissions(paused=True, operator=operator, reason=reason)
+        with _storage_errors():
+            roots = self._tasks.active_roots()
+        failures = []
+        for root, principal in roots:
+            # A falha de uma raiz não impede o cancelamento das outras.
+            try:
+                with _storage_errors():
+                    self._tasks.record_cancel(root, principal)
+                self._deliver_cancel(root, principal, grant=None)
+            except Exception:  # noqa: BLE001 - falha isolada, registrada sanitizada
+                failures.append(root)
+                self._emit_control("cancel_failed", "cancel_delivery_failed")
+        return replace(control, failures=tuple(failures))
+
+    def _emit_control(self, result: str, reason: str) -> None:
+        from kairos_security.events import default_home, emit_security_event
+
+        emit_security_event(
+            "task.admission_control",
+            result=result,
+            reason=reason,
+            target_ref="tasks:admission_control",
+            home=self._events_home or default_home(),
+        )
+
+    def resume_admissions(self, *, operator: str, reason: str) -> AdmissionControl:
+        return self._set_admissions(paused=False, operator=operator, reason=reason)
+
+    def _set_admissions(self, *, paused: bool, operator: str, reason: str):
+        if reason not in ADMISSION_CONTROL_REASONS or not (
+            type(operator) is str and _IDENT.fullmatch(operator)
+        ):
+            raise DelegationDenied("invalid_request")
+        current = self.admission_control()
+        if current.paused == paused:
+            # Idempotente: a trilha guarda a mudança de estado, não a repetição.
+            return current
+        with _storage_errors():
+            row = self._tasks.set_admission_control(paused=paused, operator=operator, reason=reason)
+        self._emit_control("paused" if paused else "resumed", reason)
+        return AdmissionControl(
+            bool(row["paused"]), row["changed_by"], row["changed_at"], row["reason"]
+        )
+
+    def resume_cancellations(self, *, principal: str, grant: str) -> list[str]:
+        """No reinício, entrega as intenções gravadas aos membros ainda ativos."""
+        with _storage_errors():
+            roots = self._tasks.cancel_intents(principal)
+        for root in roots:
+            self._deliver_cancel(root, principal, grant)
+        return roots
+
+    def _deliver_cancel(self, root_id: str, principal: str, grant: str | None) -> None:
+        with _storage_errors():
+            members, _requested_at = self._tasks.tree(root_id, principal)
+        for member in members:
+            if member["kind"] == "audit":
+                if member["run_state"] == "running":
+                    if grant is None:
+                        self._audit.request_cancel_admitted(member["audit_run_id"])
+                    else:
+                        self._audit.cancel(member["audit_run_id"], principal=principal, grant=grant)
+                continue
+            if member["turn_state"] in RUNTIME_TERMINAL:
+                continue
+            with closing(connect(self._db_path)) as db:
+                settled = RuntimeRepository(db).settle_undispatched_task(
+                    member["turn_id"], time.time, cancel=True
+                )
+            if settled is None and self._runtime_cancel is not None:
+                self._runtime_cancel(member["session_id"], member["turn_id"])
+
+    def tree_status(self, task_id: str, *, principal: str, grant: str) -> TreeStatus:
+        with _storage_errors():
+            members, requested_at = self._tasks.tree(task_id, principal)
+        requested = requested_at is not None
+        states = {}
+        pending_runtime = False
+        for member in members:
+            if member["kind"] == "audit":
+                states[member["id"]] = self.status(
+                    member["id"], principal=principal, grant=grant
+                ).state
+            else:
+                states[member["id"]] = RUNTIME_TERMINAL.get(member["turn_state"], "running")
+                pending_runtime |= states[member["id"]] == "running"
+        active = any(state == "running" for state in states.values())
+        if requested and active:
+            state = "running"
+            cause = "cancel_pending" if pending_runtime else None
+        elif requested and any(
+            _cancelled_after(member, states[member["id"]], requested_at) for member in members
+        ):
+            # Só confirma cancelled quando a fonte de algum membro registrou o
+            # cancelamento pedido pela intenção; o resto segue o estado das fontes.
+            state, cause = "cancelled", None
+        else:
+            state, cause = states[task_id], None
+        return TreeStatus(task_id, state, cause, requested, MappingProxyType(states))
 
     def _denial_code(self, task, *, expired: bool = True) -> str:
         if expired and task.deadline <= time.time():

@@ -225,6 +225,10 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
                 {
                     "invalid_request",
                     "authority_not_migrated",
+                    "capacity_unavailable",
+                    "budget_unavailable",
+                    "budget_exhausted",
+                    "admissions_paused",
                     "tool_denied",
                     "destination_denied",
                     "limit_denied",
@@ -395,6 +399,18 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
             "not_applicable",
             frozenset({"reset"}),
             frozenset({"operator_reset"}),
+            timeline=True,
+        ),
+        # Kill switch das tarefas: pausa e retomada das admissões, com motivo
+        # de um vocabulário fechado. Global: vale para todos os projetos.
+        "task.admission_control": EventSpec(
+            "tasks",
+            "admission_control",
+            "global",
+            "not_applicable",
+            frozenset({"paused", "resumed", "cancel_failed"}),
+            frozenset({"operator_request", "incident", "maintenance", "cancel_delivery_failed"}),
+            frozenset({"config"}),
             timeline=True,
         ),
         "retention.config_invalid": EventSpec(

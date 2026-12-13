@@ -653,11 +653,38 @@ Verificação: `uv run pytest -q tests/test_task_schema.py tests/test_task_autho
 
 Files: TaskService e admission.py; adapters do runtime/worker e limites existentes.
 
-- [ ] RED: duas admissões pesadas, prazo, orçamento, repetição, OOM, cancelamento durante aprovação, kill switch e crash durante efeito.
-- [ ] Uma execução pesada global na admissão/fila persistida comum existente, estendida conforme a nota TaskService; TaskRecord não mantém outra fila. Controles/interação têm precedência sobre novas admissões em background. Não preemptar efeito externo só por latência.
-- [ ] Declarar por backend limites impostos e uso observado. MAX_TOOL_CALLS atual não comprova limite interno do Codex; perfil que exige limite não disponível é recusado até haver enforcer verificável.
-- [ ] Cancelar propaga aos filhos/runner, coleta confirmação de inatividade e preserva evidência. Efeito externo prévio continua informado; morte incerta é interrupted/reconciliada.
-- [ ] Kill switch recusa novas admissões e cancela execuções controladas, com trilha; cancelamento não disputa a fila de trabalho.
+- [x] RED: duas admissões pesadas, prazo, orçamento, repetição, OOM, cancelamento durante aprovação, kill switch e crash durante efeito.
+- [x] Uma execução pesada global na admissão/fila persistida comum existente, estendida conforme a nota TaskService; TaskRecord não mantém outra fila. Controles/interação têm precedência sobre novas admissões em background. Não preemptar efeito externo só por latência.
+- [x] Declarar por backend limites impostos e uso observado. MAX_TOOL_CALLS atual não comprova limite interno do Codex; perfil que exige limite não disponível é recusado até haver enforcer verificável.
+- [x] Cancelar propaga aos filhos/runner, coleta confirmação de inatividade e preserva evidência. Efeito externo prévio continua informado; morte incerta é interrupted/reconciliada.
+- [x] Kill switch recusa novas admissões e cancela execuções controladas, com trilha; cancelamento não disputa a fila de trabalho.
+
+Estado (branch `feat/e43-fila-orcamento-cancelamento`, sem revisão independente nem CI):
+
+- **Migração 19:** `task_heavy_slot` (vaga pesada global durável: fonte `audit_run` ou `runtime_turn`, detentor e geração), `task_cancel_requests` (intenção idempotente de cancelar uma árvore) e `task_admission_control` (interruptor com autor, hora e motivo).
+- **Vaga pesada:** toda admissão de coleta (Web, cron ou delegada) toma a vaga na transação que grava a `AuditRun`; término, interrupção, limpeza de órfãs e restauração a liberam na transação do registro. Vaga ocupada recusa sem gravar (`audit_capacity_unavailable`/`capacity_unavailable`). Status, aprovação e cancelamento não disputam a vaga, e turnos interativos nunca a tomam. Nada é preemptado: a vaga só muda de dono quando a fonte registra o fim. A trava do coletor continua sendo a prova de inatividade da coleta; a vaga é o registro comum que o executor de tarefas `runtime` vai disputar.
+- **Limites por backend** (`kairos_integration/task_limits.py`): o coletor impõe prazo e limites de captura, observa a duração e declara memória e CPU como desconhecidas; o runtime do Codex não impõe prazo depois do despacho nem chamadas internas de ferramenta, então o perfil das tarefas `runtime` segue indisponível. Perfil com limite exigido não imposto é recusado com `limit_unenforceable`. O status traz o uso observado e lista o desconhecido.
+- **Orçamento:** o pai declara `budget_children` e `budget_heavy_seconds`, conferidos na transação de admissão sobre todos os filhos admitidos; sem orçamento explícito, a delegação é recusada (`budget_unavailable`).
+- **Cancelamento em árvore** (`TaskService.cancel_tree`): grava a intenção antes de pedir o cancelamento a cada membro no serviço canônico (intenção da `AuditRun`, `settle_undispatched_task` para turno nunca despachado, cancelador do runtime injetado para turno despachado). A árvore só fica `cancelled` com todos os membros inativos; com turno despachado ativo fica `running` com `cancel_pending`. Nenhum filho é admitido depois da intenção. `resume_cancellations` retoma a entrega no reinício.
+- **Kill switch** (`pause_admissions`/`resume_admissions`): recusa novas admissões de tarefas (delegação e `runtime`), cancela as execuções controladas sem grant de operador e sem disputar a vaga, e emite `task.admission_control`.
+- **Reinício e OOM:** queda no meio do efeito deixa a vaga com a coleta; a consulta reconcilia como `interrupted` e a libera, sem novo despacho. O worker real morto por `SIGKILL`, como pelo OOM killer, termina `failed` com `audit_execution_failed`, liberando vaga e grant.
+
+Correções da revisão independente do PR #180: a árvore só fica `cancelled` quando algum membro terminou cancelado na fonte depois da intenção (um pai concluído ou falho segue com o próprio estado, inclusive depois do kill switch), e `cancel_tree` sobre árvore já terminal é no-op, sem gravar intenção; filhos `runtime` passam pelo orçamento do pai e pelos limites do backend na mesma transação, e por isso todo filho `runtime` é recusado até haver enforcer no Codex; o laço do kill switch isola a falha de cada raiz (`cancel_failed`, motivo sanitizado) e devolve as raízes que falharam.
+
+Limites declarados desta entrega:
+
+- **O kill switch pausa só admissões de tarefas** (delegação e tarefa `runtime`) e cancela as execuções controladas. Coletas Web e do cron continuam sendo admitidas: estender a pausa a elas é decisão da usuária.
+- **Vaga com detentor `runtime_turn` não tem reconciliação.** Hoje só a coleta toma a vaga, e o término, a interrupção, a limpeza de órfãs e a restauração a liberam. O executor de tarefas `runtime`, quando existir, precisa trazer junto a liberação e a reconciliação da vaga que tomar.
+- **Pai cancelado pela pausa continua cancelado depois da retomada.** `resume_admissions` reabre as admissões, mas não reativa nada: um trabalho novo exige admissão deliberada.
+
+Decisões pendentes:
+
+1. **Valor padrão do orçamento** (filhos e segundos pesados por pai) e quem o define na concessão administrativa da tarefa raiz. Hoje pai sem orçamento não delega.
+2. **Quem pode acionar o kill switch** e por qual superfície (CLI local, Web com ação própria, cron). Hoje é API interna do backend confiável, sem superfície.
+3. **Limite de memória e CPU do coletor** (`RLIMIT`): o valor exige medir o consumo real do detector (pendência de E1.5). Até lá, memória e CPU ficam declaradas como desconhecidas, e perfil que as exija é recusado.
+4. **Cancelamento durante aprovação** de um turno `runtime` despachado: o mecanismo chama o cancelador canônico do broker e espera a confirmação da fonte, mas tarefas `runtime` ainda não são despachadas; o teste força o estado `waiting_approval` no turno do pai para exercitar a projeção.
+
+Verificação: `uv run pytest -q tests/test_task_control_schema.py tests/test_task_lifecycle.py`, mais as regressões de tarefas, runtime, auditoria e autoridade.
 
 ### E4.4 Primeiro cenário completo
 

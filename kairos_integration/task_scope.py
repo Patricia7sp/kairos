@@ -47,6 +47,10 @@ DENIAL_CODES = frozenset(
         "deadline_exceeded",
         "output_invalid",
         "result_unavailable",
+        "capacity_unavailable",
+        "budget_unavailable",
+        "budget_exhausted",
+        "admissions_paused",
     }
 )
 
@@ -84,6 +88,15 @@ def _limits(values: Mapping[str, float]) -> Mapping[str, float]:
             raise DelegationDenied("invalid_request")
         clean[key] = float(value)
     return MappingProxyType(dict(sorted(clean.items())))
+
+
+#: Orçamento do pai: teto de filhos e de segundos pesados (soma dos prazos dos
+#: filhos). Fica no pai, conferido na admissão, e não passa aos filhos.
+BUDGET_KEYS = frozenset({"budget_children", "budget_heavy_seconds"})
+
+
+def _without_budget(limits: Mapping[str, float]) -> dict[str, float]:
+    return {key: value for key, value in limits.items() if key not in BUDGET_KEYS}
 
 
 def snapshot_destination(project: str, revision: str) -> str:
@@ -210,14 +223,14 @@ def delegate_scope(
     if own not in wanted or wanted - (parent.destinations & {own}):
         raise DelegationDenied("destination_denied")
     merged = _merge_limits(
-        parent.limits, profile.limits, profile.fixed_limits, _limits(limits or {})
+        _without_budget(parent.limits), profile.limits, profile.fixed_limits, _limits(limits or {})
     )
     return TaskScope(profile.name, wanted_tools, wanted, merged)
 
 
 def intersect_scopes(parent: TaskScope, child: TaskScope) -> TaskScope:
     """Interseção de dois escopos do runtime: o menor limite comum vence."""
-    keys = set(parent.limits) | set(child.limits)
+    keys = (set(parent.limits) | set(child.limits)) - BUDGET_KEYS
     merged = {
         key: min(parent.limits.get(key, math.inf), child.limits.get(key, math.inf)) for key in keys
     }
