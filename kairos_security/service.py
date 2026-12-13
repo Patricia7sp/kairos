@@ -18,6 +18,7 @@ from kairos_security.audit_process import (
     AuditProcessTimedOut,
     AuditProcessUnconfirmed,
     run_snapshot,
+    validate_audit_result,
 )
 from kairos_security.audit_worker import AuditProcessCancelled, InvalidAuditResult
 from kairos_security.models import AuditProfile
@@ -72,28 +73,40 @@ def _storage_errors():
 RESULT_CORRUPT = "audit_result_corrupt"
 
 
-def _stored_outcome(row) -> tuple[str, str, dict | None, str | None]:
-    """Estado, política, resultado e erro de uma linha, com o resultado decodificado.
+def stored_outcome(
+    execution_state: str,
+    policy_outcome: str,
+    error_code: str | None,
+    result_json,
+    *,
+    run_id: str | None = None,
+    contract: bool = True,
+) -> tuple[str, str, dict | None, str | None]:
+    """``(estado, política, resultado, erro)`` de um registro gravado de coleta.
 
-    Fail closed: ``result_json`` que não é um objeto JSON (truncado, de outro
-    tipo, bytes que não são UTF-8) vira ``failed``/``unknown`` sem resultado e
-    com erro tipado. Nada do conteúdo nem do caminho vai para o log; o
-    registro gravado não é alterado — a leitura não repara a fonte.
+    Fail closed: ``result_json`` que não decodifica como objeto vira
+    ``failed``/``unknown`` sem resultado e com ``audit_result_corrupt``. Com
+    ``contract`` (leitura pelo serviço), o objeto também precisa cumprir o
+    contrato de resultados persistidos no modo legado, que aceita execuções
+    antigas. Sem ``contract``, quem chama valida o contrato e dá a própria
+    causa (a conclusão da E4.4 usa ``output_invalid``). Nada do conteúdo nem
+    do caminho vai para o log; o registro gravado não é alterado.
     """
-    stored = row["result_json"]
-    if stored is None:
-        return row["execution_state"], row["policy_outcome"], None, row["error_code"]
+    if result_json is None:
+        return execution_state, policy_outcome, None, error_code
     try:
-        result = json.loads(stored)
-    except (ValueError, TypeError, RecursionError):
-        result = None
-    if type(result) is not dict:
+        result = json.loads(result_json)
+        if type(result) is not dict:
+            raise TypeError("resultado gravado não é objeto")
+        if contract:
+            validate_audit_result(result, legacy=True)
+    except (AuditProcessFailed, ValueError, TypeError, KeyError, RecursionError):
         _LOG.warning(
             "Resultado de auditoria gravado ilegível",
-            extra={"audit_error": RESULT_CORRUPT, "run_id": row["id"]},
+            extra={"audit_error": RESULT_CORRUPT, "run_id": run_id},
         )
         return "failed", "unknown", None, RESULT_CORRUPT
-    return row["execution_state"], row["policy_outcome"], result, row["error_code"]
+    return execution_state, policy_outcome, result, error_code
 
 
 class AuditService:
@@ -229,7 +242,13 @@ class AuditService:
                 with self._authority.active_audit_state():
                     row = self._runs.get(run_id, principal)
                 require(row is not None)
-            execution_state, policy_outcome, result, error_code = _stored_outcome(row)
+            execution_state, policy_outcome, result, error_code = stored_outcome(
+                row["execution_state"],
+                row["policy_outcome"],
+                row["error_code"],
+                row["result_json"],
+                run_id=row["id"],
+            )
             return AuditRun(
                 id=row["id"],
                 project=row["project"],

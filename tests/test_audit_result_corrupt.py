@@ -48,6 +48,62 @@ def _finished_run(tmp_path):
     return service, selectors, state, run_id
 
 
+@pytest.mark.parametrize("kind", sorted(CORRUPTIONS))
+def test_get_projects_a_corrupt_result_as_failed_without_content(tmp_path, caplog, kind):
+    service, selectors, state, run_id = _finished_run(tmp_path)
+    _corrupt(state, run_id, CORRUPTIONS[kind])
+    caplog.set_level(logging.DEBUG)
+    run = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
+    assert (run.execution_state, run.policy_outcome) == ("failed", "unknown")
+    assert run.result is None
+    assert run.error_code == "audit_result_corrupt"
+    assert run.id == run_id
+    for text in (caplog.text, repr(run)):
+        assert MARKER not in text
+        assert str(tmp_path) not in text
+
+
+@pytest.mark.parametrize(
+    "transform",
+    [
+        lambda result: {"x": MARKER},
+        lambda result: result | {"counts": {"critical": MARKER}},
+        lambda result: result | {"checks": [MARKER]},
+        lambda result: result | {"threshold": MARKER},
+    ],
+    ids=["objeto_estranho", "contagens", "checks", "limiar"],
+)
+def test_get_refuses_an_object_outside_the_result_contract(tmp_path, caplog, transform):
+    import json
+
+    service, selectors, state, run_id = _finished_run(tmp_path)
+    current = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"]).result
+    _corrupt(state, run_id, json.dumps(transform(current)))
+    caplog.set_level(logging.DEBUG)
+    run = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
+    assert (run.execution_state, run.result, run.error_code) == (
+        "failed",
+        None,
+        "audit_result_corrupt",
+    )
+    assert_no_marker_in_logs(caplog)
+
+
+def test_get_still_reads_a_legitimate_older_result(tmp_path):
+    import json
+
+    from kairos_security.policy import AUDIT_POLICY_VERSION
+
+    service, selectors, state, run_id = _finished_run(tmp_path)
+    current = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"]).result
+    older = {key: value for key, value in current.items() if key != "findings"} | {
+        "policy_version": AUDIT_POLICY_VERSION - 1
+    }
+    _corrupt(state, run_id, json.dumps(older))
+    run = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
+    assert run.error_code is None and run.result == older
+
+
 def test_undecodable_text_column_is_a_typed_failure(tmp_path, caplog):
     service, selectors, state, run_id = _finished_run(tmp_path)
     with closing(sqlite3.connect(state)) as db, db:
