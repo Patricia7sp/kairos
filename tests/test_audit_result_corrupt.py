@@ -87,3 +87,44 @@ def test_task_status_of_a_corrupt_result_is_failed_with_typed_cause(tmp_path):
     assert (status.state, status.cause) == ("failed", "audit_result_corrupt")
     assert status.execution_state == "failed"
     assert MARKER not in repr(status)
+
+
+# -- prova de exceção (E1.4b): projeção e vínculos gravados ------------------------
+
+PROOF_CORRUPTIONS = {
+    "json_truncado": f'{{"version": 2, "findings": ["{MARKER}"',
+    "lista_no_lugar_de_objeto": f'["{MARKER}"]',
+    "bytes_nao_utf8": MARKER.encode() + b"\xff",
+}
+
+
+def _rewrite(audit, table, column, value):
+    with audit.authority.connection(write=True) as db:
+        db.execute(f"UPDATE {table} SET {column}=?", (value,))  # noqa: S608 - nomes fixos do teste
+
+
+@pytest.mark.parametrize("kind", sorted(PROOF_CORRUPTIONS))
+def test_corrupt_proof_projection_is_denied_not_raised(tmp_path, caplog, kind):
+    from test_audit_exception_authority import DENIED, Harness
+
+    audit = Harness(tmp_path)
+    proof, _, _ = audit.approved()
+    pending_proof = audit.call("observe")
+    pending = audit.call("prepare", audit.prepare_data(pending_proof))
+    caplog.set_level(logging.DEBUG)
+    _rewrite(audit, "audit_proofs", "projection", PROOF_CORRUPTIONS[kind])
+    assert audit.call("open_proof", {"run_id": proof["run_id"]}) == DENIED
+    assert audit.call("prepare", audit.prepare_data(pending_proof)) == DENIED
+    assert audit.call("confirm", {"intent_ref": pending["intent_ref"]}) == DENIED
+    assert MARKER not in caplog.text
+
+
+@pytest.mark.parametrize("value", ["[1, 2", f'{{"x": "{MARKER}"}}'])
+def test_corrupt_applied_ids_history_is_denied_not_raised(tmp_path, value):
+    from test_audit_exception_authority import DENIED, Harness
+
+    audit = Harness(tmp_path)
+    audit.approved()
+    current = audit.call("observe")
+    _rewrite(audit, "audit_assessments", "applied_ids", value)
+    assert audit.call("open_proof", {"run_id": current["run_id"]}) == DENIED

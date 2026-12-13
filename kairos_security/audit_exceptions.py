@@ -57,6 +57,31 @@ def _json(value):
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
 
 
+_REF_ID = re.compile(r"exception_[a-f0-9]{64}")
+
+
+def _stored_projection(text) -> dict:
+    """Projeção gravada da prova; ilegível ou de outro tipo é recusa, não exceção crua."""
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError, RecursionError):
+        raise AuthorityDenied() from None
+    require(type(value) is dict)
+    return value
+
+
+def _stored_applied_ids(text) -> list[str]:
+    """Vínculos gravados da avaliação: só uma lista de ids de exceção sai ao cliente."""
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError, RecursionError):
+        raise AuthorityDenied() from None
+    require(
+        type(value) is list and all(type(item) is str and _REF_ID.fullmatch(item) for item in value)
+    )
+    return value
+
+
 def _clock_valid(now, row, issued, issued_boot, *, expires, deadline):
     return now.within(row["boot_id"], row[issued], row[issued_boot], expires, deadline)
 
@@ -459,7 +484,7 @@ def open_proof(authority, principal, *, run_id):
         ).fetchone()
         if history is None:
             raise AuthorityDenied()
-        stored = json.loads(proof["projection"])
+        stored = _stored_projection(proof["projection"])
         selectable = (
             _proof_current(now, proof)
             and proof["profile_version"] == PROFILE_VERSION
@@ -482,7 +507,7 @@ def open_proof(authority, principal, *, run_id):
                 "coverage_complete": bool(history["coverage_complete"]),
                 "threshold": history["threshold"],
             }
-            | _public_assessment(stored, json.loads(history["applied_ids"]))
+            | _public_assessment(stored, _stored_applied_ids(history["applied_ids"]))
         )
 
 
@@ -509,7 +534,7 @@ def prepare(authority, principal, *, origin, run_id, finding_ref, reason_code, e
         now = Clock.read()
         proof, read = _proof(db, now, principal, run_id)
         require(_proof_current(now, proof) and proof["profile_version"] == PROFILE_VERSION)
-        projection = json.loads(proof["projection"])
+        projection = _stored_projection(proof["projection"])
         require(projection.get("version") == PROJECTION_VERSION)
         selected = [
             f for f in projection["findings"] if f.get("finding_ref") == finding_ref and "key" in f
@@ -606,7 +631,7 @@ def confirm(authority, principal, *, origin, intent_ref):
             _proof_current(now, proof)
             and _within_ttl(now, intent, "issued_at", "issued_boot_ns", INTENT_TTL)
             and now.boot_ns < intent["deadline_boot_ns"]
-            and json.loads(proof["projection"]).get("version") == PROJECTION_VERSION
+            and _stored_projection(proof["projection"]).get("version") == PROJECTION_VERSION
         )
         _janitor(db, now)
         _reserve(db)
