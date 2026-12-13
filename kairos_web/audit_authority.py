@@ -153,5 +153,14 @@ async def dispatch_audit_exception(request: Request, *, authority, origin: str, 
             raise AuthorityDenied()
     try:
         return await run_in_threadpool(handler, authority, _PRINCIPAL, **data)
-    except (OSError, ValueError, sqlite3.Error, audit_exceptions.CapacityExceeded):
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        sqlite3.Error,
+        audit_exceptions.CapacityExceeded,
+    ):
+        # Forma inesperada de dado gravado também é recusa sanitizada: a
+        # mensagem da exceção pode carregar o conteúdo, e nada dela sai.
         raise AuthorityDenied() from None

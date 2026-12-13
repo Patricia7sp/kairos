@@ -40,7 +40,7 @@ from kairos_integration.task_contract import (
 from kairos_integration.task_limits import AUDIT_COLLECTOR, missing_enforcement
 from kairos_integration.task_scope import SNAPSHOT_STATIC, DelegationDenied
 from kairos_security.audit_process import AuditProcessFailed, validate_report
-from kairos_security.service import AuditRunFailed, AuditService, _storage_errors
+from kairos_security.service import AuditRunFailed, AuditService, _storage_errors, stored_outcome
 from kairos_state import connect
 from kairos_state.repositories.runtime import RuntimeRepository
 from kairos_state.repositories.tasks import TaskRepository
@@ -81,19 +81,25 @@ def _recorded_child(child) -> tuple[str, str | None, str | None]:
     """``(estado, política, causa)`` de um filho pelo registro gravado da coleta."""
     if child["execution_state"] == "running":
         return "running", None, None
-    result = json.loads(child["result_json"]) if child["result_json"] is not None else None
-    coverage = bool(isinstance(result, dict) and result.get("coverage_complete"))
-    state, cause = audit_task_state(
-        child["execution_state"], child["policy_outcome"], child["error_code"], coverage
+    # Mesma decodificação protegida da leitura do serviço: registro ilegível
+    # vira ``failed``/``audit_result_corrupt`` e a conclusão fica
+    # ``inconclusive``. O contrato continua validado abaixo (``output_invalid``).
+    execution_state, policy_outcome, result, error_code = stored_outcome(
+        child["execution_state"],
+        child["policy_outcome"],
+        child["error_code"],
+        child["result_json"],
+        run_id=child["run_id"],
+        contract=False,
     )
+    coverage = bool(result and result.get("coverage_complete"))
+    state, cause = audit_task_state(execution_state, policy_outcome, error_code, coverage)
     if state != "succeeded":
         return state, None, cause or state
     if not child["bound"]:
         return state, None, "reference_denied"
     try:
-        _state, outcome, _data = validate_report(
-            child["execution_state"], child["policy_outcome"], result
-        )
+        _state, outcome, _data = validate_report(execution_state, policy_outcome, result)
     except (AuditProcessFailed, ValueError):
         return state, None, "output_invalid"
     return state, outcome, None
