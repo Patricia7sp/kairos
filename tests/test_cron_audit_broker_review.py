@@ -11,7 +11,7 @@ import pytest
 import test_cron_audit_broker as base
 from test_audit_service import PRINCIPAL, inline_snapshot
 from test_cron_audit_broker import _due, _serve
-from test_cron_security_monitor import Service, make_due
+from test_cron_security_monitor import NOW, Service, make_due
 
 from kairos_cron.audit_bridge import AuditBridge, decode_outcome
 from kairos_cron.scheduler import Scheduler
@@ -171,6 +171,53 @@ def test_chave_conhecida_confere_principal_projeto_e_digest(broker):
 
     intruders, legit = asyncio.run(run())
     assert all(answer["outcome"] == "failure" for answer in intruders)
+    assert legit["outcome"] == "run"
+
+
+def test_chave_alheia_com_grant_valido_de_outro_projeto_e_recusada(broker, tmp_path):
+    """Quem tem acesso legítimo a outro projeto não lê a coleta de uma chave alheia."""
+    import time
+
+    from test_security_snapshot import export
+
+    from kairos_cron.security_monitor import activation_record
+
+    other = tmp_path / "outro"
+    other.mkdir()
+    published = export(other, {"b.py": b"print('b')\n"})
+    project = broker.authority.register(other / "catalog", published["revision"])
+    grant = broker.authority.grant(
+        PRINCIPAL, project, published["revision"], expires=int(time.time()) + 120
+    )
+    foreign = {
+        "project": project,
+        "revision": published["revision"],
+        "activation_digest": activation_record(grant, NOW)["grant_digest"],
+    }
+
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=30)
+        _host, server = await _serve(broker.home, bridge)
+        client = RuntimeClient(broker.home / "run" / "runtime.sock")
+        key = _key(9)
+        entered, release = Event(), Event()
+        bridge.backend.service._run_snapshot = _slow(entered, release)
+        try:
+            bridge.grace = 0.2
+            assert (await client.audit_collect(**_params(broker, key)))["outcome"] == "pending"
+            release.set()
+            await asyncio.wait_for(asyncio.shield(bridge._tasks[key]), 30)
+            stolen = await client.audit_collect(**_params(broker, key, **foreign))
+            legit = await client.audit_collect(**_params(broker, key))
+            return stolen, legit
+        finally:
+            release.set()
+            await client.aclose()
+            server.close()
+            await server.wait_closed()
+
+    stolen, legit = asyncio.run(run())
+    assert stolen["outcome"] == "failure" and "run" not in stolen
     assert legit["outcome"] == "run"
 
 
