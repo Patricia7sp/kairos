@@ -67,7 +67,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E2-FUP + SEC-3 | Prazos da autoridade, `MutationFence`, eventos de recusa, aprovação Web restrita a sessões próprias | Opus (`claude-agent/opus`) | **na `main`** (#166, `bffe2e2`); Fable aprovou na 3ª rodada (estresse com 400 tarefas e cancelamentos aleatórios: 0 violações; invariantes do runtime mantidos); CI e gate `OK`; **em produção** (CI da `main` 49000107700 verde, deploy ok, `kairos` e `kairos-runtime-broker` healthy, `runtime status` ok) | — | — |
 | E4-D | Nota de desenho TaskService | Codex | em revisão (Fable revisou o desenho) | — | `specs/2026-12-10-task-service-design.md` aprovada |
 | E1.3 | Perfis `runtime_config` e `dependency_advisories` (parte local) | Opus (`claude-agent/opus`) | PR #156 em rascunho (`bcfc9ea`); Fable aprovou (2 rodadas) e a rodada final foi conferida pelo orquestrador | — | 104 testes de segurança; 48 mutações mortas |
-| E1.3-int | Ligar os perfis da E1.3 (dependências, `runtime_config`) ao `AuditService`, à Web e à CLI, anunciando como ativos só os ligados | Opus (`claude-agent/opus`, sessão da E1.3) | em execução (`feat/e13-int-perfis-ligados`, `.worktrees/e13-int`, base `67a16cd`); diagnóstico primeiro; advisories externos seguem bloqueados (sem egress) | E1.3, E1.5 | perfis anunciados como ativos só quando ligados |
+| E1.3-int | Ligar os perfis da E1.3 ao `AuditService`, Web e CLI | Opus (sessão da E1.3) | **PR #186** (`8980704`): anúncio honesto (`SERVICE_PROFILES` como fonte única; a CLI parou de oferecer `semanal-ampla`, sempre recusada). **Os perfis seguem desligados, por decisão da usuária:** o `runtime_config` precisa de canal (inspeção no administrador de workers ou atestado do `status`), autoridade sobre workers efêmeros e migração do `AuditRun`; as dependências dependem da fonte de advisories. Revisão curta do Fable em curso | E1.3, E1.5 | perfis anunciados como ativos só quando ligados |
 | E1.3-ext | Consulta externa de advisories | — | bloqueado | decisão da usuária sobre o serviço e o egress | — |
 | E1.6 | Eventos de segurança, retenção e investigação | Opus (`claude-agent/opus`) | PR #157 em rascunho (`fe484e5`, inclui o #153); Fable aprovou (2 rodadas) e a rodada final foi conferida pelo orquestrador com a sonda do revisor | #153 | 609 testes focados; inundação de 3.400 min: 43% do teto, retenção sem `warning_failed` |
 | E1.6-ctx | `security_context` por turno e `tool_call_id` no `InteractionService` | sessão Codex | **na `main`** (#168, `75dacc7`) | — | — |
@@ -153,22 +153,23 @@ Próximos: #165 (bloqueado pelo gate do Sonar; aguarda a operadora) → `fix/fd1
    - **Retentativa de coleta:** um filho interrompido mantém a conclusão `inconclusive` mesmo depois de uma nova coleta bem-sucedida. Substituir a coleta exige marcar a substituição.
    - **Coordenador sem LLM:** o turno da raiz não é despachado; depende da opção (c).
 6. **Persistência da autoridade entre deploys (AUTH-PERSIST):** o cadastro de projetos e os grants ficam presos à identidade da montagem do broker. Cada deploy (o Komodo recria o broker) e cada reinício do host exigem recadastro manual, e o monitor de auditoria não sobrevive. Decidir: identidade estável, recadastro automático atestado, ou aceitar a operação manual.
-7. **Ativação da coleta de auditorias em produção (PR #183, depois do merge):** passos manuais descritos em `docs/agendamentos.md`, seção "Implantação da coleta pelo broker":
+7. **Perfil `runtime_config` (E1.3-int, PR #186):** (a) canal: operação de inspeção sanitizada no administrador de workers, ou aceitar o atestado do `status` com divergência = `unknown`; (b) quem pode auditar qual worker (efêmero, por sessão); (c) migração do `AuditRun` para alvo de runtime. Dependências: junto com a decisão de advisories.
+8. **Ativação da coleta de auditorias em produção (PR #183, depois do merge):** passos manuais descritos em `docs/agendamentos.md`, seção "Implantação da coleta pelo broker":
    1. criar a âncora no host (`install -d -o 10000 -g 10000 -m 0700 /srv/kairos-audit-anchor`);
    2. no Komodo, definir `KAIROS_AUDIT_ANCHOR_HOST` e incluir o overlay `compose.audit-anchor.yaml`;
    3. provisionar o registro de auditoria com `kairos` e `runtime-broker` parados (breve indisponibilidade) e reaplicar a stack;
    4. criar e ativar o monitor dentro do broker, com o grant.
 
    O orquestrador só executa com autorização explícita da usuária. Sem esses passos, o monitor fica em `audit_unavailable` (visível).
-8. **SonarCloud (marcação manual):** os 3 falsos positivos de taint do
+9. **SonarCloud (marcação manual):** os 3 falsos positivos de taint do
    `worker_admin`/`worker_stream` (texto em
    `docs/superpowers/reports/2026-12-12-sonar-taint-worker-admin.md`), o quarto
    alerta de `_serve` se continuar aberto, e o `githubactions:S8541` do job `qa`
    no PR #165 (build editável do próprio projeto). Sem isso, o gate da `main`
    segue `ERROR` e o #165 não entra.
-9. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
+10. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
    pública, geração OpenRouter com `data_collection: deny`, Slack.
-10. **Retomada automática (autorizada em 12/12):** automação
+11. **Retomada automática (autorizada em 12/12):** automação
    `aut_26a54ac390016y92E6f6JN7Pwa` envia um prompt de retomada a esta sessão a
    cada 2 h até 19/12/2026 12:00 UTC. **Entrega validada:** o disparo de teste
    (`aut_26a54ac4a001BAGjDYT7SCmJX6`) chegou a esta sessão e foi registrado às 2026-12-12T13:00:47Z.
