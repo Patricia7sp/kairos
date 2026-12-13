@@ -103,6 +103,62 @@ def test_reativacao_comeca_episodio_novo_e_o_alerta_reaparece(broker):
     assert len(llm.envelopes) == 2  # a ativação abriu um episódio novo
 
 
+def test_receita_documentada_religa_o_monitor_depois_de_recriar_o_broker(broker):
+    """A receita de docs/agendamentos.md: retirar, recadastrar, monitor novo."""
+    from kairos_cron.security_monitor import (
+        activate_security_audit_job,
+        create_security_audit_job,
+    )
+    from kairos_tools.authorization import WEB_PROJECT_OPERATOR, AuthorityDenied
+
+    llm = Service()
+    _move_registration(broker)
+    assert _tick(broker, _due(broker), llm)["summary"]["failure"] == (
+        "audit_project_registration_stale"
+    )
+    # Recadastrar a mesma revisão sem retirar é recusado (identidade divergente).
+    catalog, revision = broker.home.parent / "catalog", broker.selectors["revision"]
+    with pytest.raises(AuthorityDenied):
+        broker.authority.register(catalog, revision)
+    # A receita.
+    broker.store.remove(broker.job["id"])
+    broker.authority.retire(broker.selectors["project"])
+    project = broker.authority.register(catalog, revision)
+    grant = broker.authority.grant(
+        WEB_PROJECT_OPERATOR, project, revision, expires=int(time.time()) + 120
+    )
+    job = create_security_audit_job(
+        broker.store,
+        broker.authority,
+        principal=WEB_PROJECT_OPERATOR,
+        project=project,
+        revision=revision,
+        grant=grant,
+        name="Auditoria diária",
+        schedule={"kind": "interval", "minutes": 60},
+        delivery={"target": "telegram:operadora"},
+    )
+    activate_security_audit_job(broker.store, broker.authority, job["id"], grant=grant)
+    assert project != broker.selectors["project"]
+    make_due(broker.store, job["id"], _due(broker))
+    asyncio.run(_serve_and_tick(broker))
+    status = security_status(broker.store.get(job["id"]))
+    assert status["summary"]["failure"] is None
+    assert status["summary"]["execution_state"] == "completed"
+
+
+async def _serve_and_tick(broker):
+    from datetime import UTC, datetime
+
+    bridge = AuditBridge.configured(broker.home, grace=30)
+    _host, server = await _serve(broker.home, bridge)
+    try:
+        await Scheduler(broker.home, Service(), audit_process="web").tick(now=datetime.now(UTC))
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
 # -- 2. destino de entrega obrigatório ------------------------------------
 
 
