@@ -769,12 +769,22 @@ def test_delivery_after_task_deadline_is_refused(delegation, tmp_path):
         {"destinations": "snapshot:x"},
         {"destinations": (None,)},
         {"depends_on": "abc"},
+        {"limits": (("timeout_seconds", float("inf")),)},
+        {"tools": ("",)},
+        {"destinations": ("",)},
     ],
 )
 def test_malformed_request_fields_are_refused_as_invalid_request(delegation, tmp_path, fields):
     home = _with_events(delegation, tmp_path)
     _refused(delegation, "invalid_request", **fields)
     assert [e["reason"] for e in _events(home, "task.delegation_denied")] == ["invalid_request"]
+
+
+@pytest.mark.parametrize("kind,ident", [("task", "id com espaço"), ("tarefa/../x", "abc")])
+def test_reference_with_malformed_identifier_is_invalid_request(delegation, kind, ident):
+    from kairos_integration.task_contract import TaskReference
+
+    _refused(delegation, "invalid_request", references=(TaskReference(kind, ident),))
 
 
 # -- revisão do PR #171: mutações sobreviventes -------------------------------

@@ -17,6 +17,7 @@ from kairos_security.policy import (
     ExecutionState,
     _assess_audit,
     assess_audit,
+    required_checks,
 )
 from kairos_tools.audit_store import AuthorityDenied, Clock, require
 from kairos_tools.authorization import (
@@ -81,7 +82,12 @@ _FINDING_OPTIONAL = frozenset(
 )
 _APPLICATION_KEYS = frozenset({"exception_id", "reason_code", "issued_at", "expires_at"})
 _CHECK_KEYS = frozenset({"check_id", "state", "error"})
-_CHECK_ID = re.compile(r"[a-z][a-z0-9_]{0,63}")
+#: Regras e checks aposentados que projeções antigas legítimas ainda citam.
+#: O contrato de leitura aceita o catálogo vigente mais estas listas; ao
+#: aposentar uma regra ou um check, acrescente-o aqui em vez de removê-lo do
+#: alcance da leitura — sem isso, provas antigas passam a ser recusadas.
+RETIRED_RULES: dict[str, frozenset[str]] = {}
+RETIRED_CHECK_IDS: frozenset[str] = frozenset()
 _LOCATION = re.compile(r"arquivo:[a-f0-9]{64}")
 _FINDING_REF = re.compile(r"finding_[a-f0-9]{64}")
 _FINDING_KEY = re.compile(r"[a-f0-9]{64}")
@@ -109,6 +115,14 @@ def _optional(value, check) -> bool:
 
 def _timestamp(value) -> bool:
     return type(value) in (int, float) and 0 <= value < 2**40
+
+
+def _known_check_ids() -> frozenset[str]:
+    return frozenset(required_checks(AuditProfile.SNAPSHOT_STATIC)) | RETIRED_CHECK_IDS
+
+
+def _known_rules(detector) -> frozenset[str]:
+    return frozenset(_RULES.get(detector, ())) | RETIRED_RULES.get(detector, frozenset())
 
 
 def _valid_projection(value) -> bool:
@@ -140,7 +154,7 @@ def _valid_check(check) -> bool:
     return (
         type(check) is dict
         and set(check) == _CHECK_KEYS
-        and _matches(check["check_id"], _CHECK_ID)
+        and _word(check["check_id"], _known_check_ids())
         and _word(check["state"], _CHECK_STATES)
         and _optional(check["error"], lambda error: _word(error, _CHECK_ERRORS))
     )
@@ -156,7 +170,7 @@ def _valid_finding(finding) -> bool:
     return (
         _word(finding["severity"], _SEVERITIES)
         and _optional(detector, lambda name: _word(name, _RULES))
-        and _optional(finding["rule"], lambda rule: _word(rule, _RULES.get(detector, ())))
+        and _optional(finding["rule"], lambda rule: _word(rule, _known_rules(detector)))
         and _optional(finding["detector_version"], _positive)
         and _optional(finding["location"], lambda path: _matches(path, _LOCATION))
         and _optional(finding.get("line_number"), _positive)

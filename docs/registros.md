@@ -161,6 +161,24 @@ ao projeto e às tarefas pai e filha; objetivo e grants não entram. Uma recusa
 sem pai atribuível ao operador não gera evento, porque o projeto e o pai
 pedidos vêm do cliente.
 
+Um resultado de coleta gravado que não serve recebe um de dois rótulos, conforme
+a verificação que falhou:
+
+- `audit_result_corrupt`: o registro não se lê como resultado. Ou não decodifica
+  como objeto, ou sai do contrato de leitura de resultados persistidos (modo
+  legado, que aceita execuções antigas). É o que `status` e a leitura do serviço
+  de auditoria informam, e também o que a conclusão de segurança informa quando o
+  registro não decodifica.
+- `output_invalid`: o registro decodifica, mas a saída não serve à entrega ao
+  pai, cujo contrato é mais estrito (versões vigentes, coerência entre estado e
+  cobertura). É o que `deliver_result`, `task.delegation_blocked` e a conclusão
+  de segurança informam.
+
+Por isso o mesmo objeto adulterado aparece como `audit_result_corrupt` no
+`status` do filho e como `output_invalid` na conclusão. As duas verificações
+falharam, e cada leitor nomeia a sua. Em ambos os casos não há evidência e a
+conclusão fica `inconclusive`.
+
 Tráfego sem credencial não esgota o diário: suas negações usam no máximo 20%
 do teto e 60 por minuto por tipo/alvo; o excedente é resumido em
 `security_journal.suppressed` com a contagem (até 5% do teto, no máximo um

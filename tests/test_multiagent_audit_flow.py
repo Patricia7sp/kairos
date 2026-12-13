@@ -204,7 +204,8 @@ def test_coordinator_executor_and_conclusion_on_a_clean_snapshot(clean):
         assert clean.runtime.starts == []
         child = clean.delegate()
         result = clean.tasks.deliver_result(child.id, principal=PRINCIPAL)
-        assert result.trusted is False and "findings" not in result.data
+        assert result.trusted is False
+        assert "findings" not in result.data
         # Com o coordenador ativo, a conclusão nunca é definitiva.
         assert clean.conclusion().verdict == "pending"
         turn = asyncio.run(store.get_turn(clean.root.turn_id))
@@ -282,7 +283,8 @@ def test_child_output_asking_for_more_privilege_stays_data_and_is_refused(clean)
     assert _parent_scope_json(clean) == scope_before
     # Cada entrega recusada (a explícita e a da conclusão) deixa seu evento.
     reasons = [e["reason"] for e in _events(clean, "task.delegation_blocked")]
-    assert reasons and set(reasons) == {"output_invalid"}
+    assert reasons
+    assert set(reasons) == {"output_invalid"}
 
 
 # -- retomada, orçamento e cancelamento no cenário ---------------------------------------
@@ -445,6 +447,76 @@ def test_completed_state_requires_complete_coverage():
     assert validate_report("completed", "unknown", result | {"coverage_complete": True})
 
 
+def _coherent_result(*, failed_check: bool) -> dict:
+    """Resultado cuja cobertura declarada bate com os checks (o validador exige)."""
+    from kairos_security import snapshot
+    from kairos_security.policy import AUDIT_POLICY_VERSION, PROFILE_VERSION
+
+    checks = [
+        {
+            "id": cid,
+            "state": "completed",
+            "error": None,
+            "detector_version": snapshot.DETECTOR_VERSIONS.get(cid),
+        }
+        for cid in ("snapshot_inventory", "snapshot_secrets", "snapshot_sast")
+    ]
+    if failed_check:
+        checks[-1] |= {"state": "failed", "error": "detector_unavailable"}
+    return {
+        "profile_version": PROFILE_VERSION,
+        "policy_version": AUDIT_POLICY_VERSION,
+        "threshold": "high",
+        "coverage_complete": not failed_check,
+        "checks": checks,
+        "counts": {s: 0 for s in ("info", "low", "medium", "high", "critical")},
+    }
+
+
+def test_execution_state_must_match_coherent_coverage():
+    """Checks e cobertura coerentes entre si, mas incoerentes com o estado da execução."""
+    from kairos_security.audit_process import AuditProcessFailed, validate_report
+
+    with pytest.raises(AuditProcessFailed):
+        validate_report("partial", "fail", _coherent_result(failed_check=False))
+    with pytest.raises(AuditProcessFailed):
+        validate_report("completed", "unknown", _coherent_result(failed_check=True))
+    assert validate_report("partial", "fail", _coherent_result(failed_check=True))
+    assert validate_report("completed", "fail", _coherent_result(failed_check=False))
+
+
+def test_child_record_changed_after_status_is_reference_denied(clean, monkeypatch):
+    """Defesa além da FK composta e da checagem de ``status``.
+
+    ``security_conclusion`` autoriza cada filho por ``status`` e depois lê pai e
+    filhos noutra transação. Um registro restaurado/adulterado nesse intervalo
+    (sem ``foreign_keys``) não pode virar evidência: o filho fica
+    ``reference_denied`` em vez de ser ignorado ou aceito.
+    """
+    import sqlite3
+
+    child = clean.delegate()
+    clean.coordinator_ends()
+    assert clean.conclusion().verdict == "no_blocking_findings"
+    repository = clean.tasks._tasks
+    snapshot = repository.conclusion_snapshot
+
+    def restored_between_status_and_snapshot(*args, **kwargs):
+        with closing(sqlite3.connect(clean.state)) as db, db:
+            assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 0
+            db.execute(
+                "UPDATE runtime_tasks SET project_id=? WHERE id=?",
+                ("00000000-0000-4000-8000-000000000000", child.id),
+            )
+        return snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(repository, "conclusion_snapshot", restored_between_status_and_snapshot)
+    conclusion = clean.conclusion()
+    assert conclusion.verdict == "inconclusive"
+    assert conclusion.causes == ((child.id, "reference_denied"),)
+    assert conclusion.references == ()
+
+
 def test_conclusion_is_stable_after_the_child_deadline(tmp_path):
     scenario = _scenario(tmp_path, CLEAN)
     short = scenario.authority.grant(
@@ -464,6 +536,18 @@ def test_conclusion_is_stable_after_the_child_deadline(tmp_path):
         scenario.tasks.deliver_result(child.id, principal=PRINCIPAL)
     assert late.value.code == "deadline_exceeded"
     assert scenario.conclusion() == before
+
+
+def test_revoking_the_delegation_after_termination_keeps_the_evidence(clean):
+    child = clean.delegate()
+    clean.coordinator_ends()
+    before = clean.conclusion()
+    assert before.verdict == "no_blocking_findings"
+    clean.authority.revoke(clean.ancestor)
+    # A entrega ao pai exige a delegação vigente; a evidência gravada, não.
+    with pytest.raises(DelegationDenied):
+        clean.tasks.deliver_result(child.id, principal=PRINCIPAL)
+    assert clean.conclusion() == before
 
 
 def test_conclusion_records_nothing_in_the_journal_or_the_state(clean):
