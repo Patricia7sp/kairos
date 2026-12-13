@@ -287,3 +287,54 @@ def test_migracao_v16_conserva_linhas_e_protecao_do_selo(tmp_path):
         )
         with pytest.raises(sqlite3.OperationalError, match="kairos_audit_writer"):
             migrated.execute("DELETE FROM audit_runs WHERE id=?", (run_id,))
+
+
+#: Embrulha o coletor real: repassa stdin, FD e código de saída e, no modo
+#: ``strip``, remove só ``findings`` do resultado — um coletor que voltou a
+#: emitir a saída anterior à identificação de achados (E1.7).
+_FINDINGS_FILTER = r"""
+import json, subprocess, sys
+
+mode, marker, *collector = sys.argv[1:]
+child = subprocess.run(
+    collector, stdin=sys.stdin, stdout=subprocess.PIPE, pass_fds=(int(collector[-1]),)
+)
+payload = json.loads(child.stdout)
+result = payload.get("result")
+with open(marker, "w") as file:
+    file.write(json.dumps(isinstance(result, dict) and "findings" in result))
+if mode == "strip" and isinstance(result, dict):
+    result.pop("findings", None)
+sys.stdout.write(json.dumps(payload))
+sys.exit(child.returncode)
+"""
+
+
+@pytest.mark.parametrize("mode", ["keep", "strip"])
+def test_coletor_novo_sem_findings_e_recusado_pelo_pai(tmp_path, monkeypatch, mode):
+    authority, selectors, state = make_audit_setup(tmp_path)
+    service = AuditService(authority, state, anchor=tmp_path / "admin")
+    real_spawn = subprocess.Popen
+    marker = tmp_path / "findings-presentes"
+
+    def filtered_collector(args, **kwargs):
+        assert "kairos_security.audit_worker" in args
+        return real_spawn(
+            [sys.executable, "-c", _FINDINGS_FILTER, mode, str(marker), *args], **kwargs
+        )
+
+    monkeypatch.setattr(audit_process.subprocess, "Popen", filtered_collector)
+    key = str(uuid4())
+    if mode == "keep":
+        run_id = service.submit(principal=PRINCIPAL, idempotency_key=key, **selectors)
+        run = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
+        assert run.execution_state == "partial" and "findings" in run.result
+    else:
+        # A saída nova do coletor é validada estrita: sem ``findings``, nada é
+        # gravado como resultado — a tolerância é só para relatórios persistidos.
+        with pytest.raises(AuditRunFailed, match="invalid_result"):
+            service.submit(principal=PRINCIPAL, idempotency_key=key, **selectors)
+        run_id = service.submit(principal=PRINCIPAL, idempotency_key=key, **selectors)
+        run = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
+        assert run.error_code == "invalid_result" and run.result is None
+    assert json.loads(marker.read_text()) is True, "a saída real do coletor traz findings"
