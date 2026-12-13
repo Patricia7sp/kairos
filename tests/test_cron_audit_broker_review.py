@@ -13,6 +13,7 @@ from test_cron_security_monitor import Service, make_due
 from kairos_cron.audit_bridge import AuditBridge
 from kairos_cron.scheduler import Scheduler
 from kairos_cron.security_monitor import security_status
+from kairos_runtime.client import RuntimeClient
 
 #: Fixture da suíte da ponte (autoridade, `AuditService` e SQLite reais).
 broker = base.broker
@@ -130,3 +131,40 @@ def test_teto_de_coletas_no_broker_e_espera_e_depois_stalled(broker):
     outcomes = asyncio.run(run())
     assert outcomes[:3] == [("pending", 0)] * 3
     assert outcomes[3] == ("collection_failed", 1)
+
+
+# -- 2. chave conhecida não pula a conferência ------------------------------
+
+
+def test_chave_conhecida_confere_principal_projeto_e_digest(broker):
+    entered, release = Event(), Event()
+
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=0.2)
+        bridge.backend.service._run_snapshot = _slow(entered, release)
+        _host, server = await _serve(broker.home, bridge)
+        client = RuntimeClient(broker.home / "run" / "runtime.sock")
+        key = _key(7)
+        try:
+            assert (await client.audit_collect(**_params(broker, key)))["outcome"] == "pending"
+            release.set()
+            task = bridge._tasks[key]
+            await asyncio.wait_for(asyncio.shield(task), 30)
+            intruders = []
+            for override in (
+                {"principal": "intruso"},
+                {"activation_digest": "f" * 64},
+                {"revision": "b" * 40},
+            ):
+                intruders.append(await client.audit_collect(**_params(broker, key, **override)))
+            legit = await client.audit_collect(**_params(broker, key))
+            return intruders, legit
+        finally:
+            release.set()
+            await client.aclose()
+            server.close()
+            await server.wait_closed()
+
+    intruders, legit = asyncio.run(run())
+    assert all(answer["outcome"] == "failure" for answer in intruders)
+    assert legit["outcome"] == "run"

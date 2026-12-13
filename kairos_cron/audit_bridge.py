@@ -139,6 +139,8 @@ class AuditBridge:
         self.max_inflight = MAX_INFLIGHT
         self.served = 0
         self._tasks: dict[str, asyncio.Task] = {}
+        #: Pedido de cada chave admitida, para conferir as consultas seguintes.
+        self._admitted: dict[str, dict[str, str]] = {}
 
     @classmethod
     def configured(cls, home, *, grace: float = 2.0) -> AuditBridge | None:
@@ -151,19 +153,36 @@ class AuditBridge:
         return cls(backend, grace=grace)
 
     async def admit(self, params: dict[str, Any]) -> dict | None:
-        """Sob a cerca compartilhada: resolve o grant com prazo e dispara a coleta.
+        """Sob a cerca compartilhada: confere o pedido e dispara a coleta.
 
-        Devolve um desfecho imediato (falha de autorização, espera por
-        capacidade) ou ``None`` quando a coleta foi disparada ou já existe.
+        Toda chamada resolve o grant ativado (autoridade com prazo), inclusive
+        para uma chave já admitida, que ainda precisa ter o mesmo principal,
+        projeto, revisão e digest: o desfecho de uma coleta só volta a quem a
+        pediu, com a autorização ainda vigente. Devolve um desfecho imediato
+        (recusa ou espera) ou ``None`` quando a coleta foi disparada ou já existe.
         """
-        from kairos_cron.security_monitor import _activated_read_grant
-
         values = _valid_params(params)
         key = values["idempotency_key"]
-        if key in self._tasks:
-            return None
-        if sum(not task.done() for task in self._tasks.values()) >= self.max_inflight:
+        admitted = self._admitted.get(key)
+        if admitted is not None and admitted != values:
+            return {"outcome": "failure", "code": "authority_denied", "run_id": None}
+        if key not in self._tasks and self._inflight() >= self.max_inflight:
             return dict(_PENDING)  # teto de coletas: espera, não falha
+        refusal = await self._resolve_grant(values)
+        if refusal is not None:
+            return refusal
+        if key not in self._tasks:
+            self._prune()
+            self._admitted[key] = values
+            self._tasks[key] = asyncio.create_task(
+                asyncio.to_thread(self._collect, values), name="audit-bridge-collect"
+            )
+        return None
+
+    async def _resolve_grant(self, values: dict[str, str]) -> dict | None:
+        """O grant vigente do digest, com prazo; recusa ou espera, ou ``None``."""
+        from kairos_cron.security_monitor import _activated_read_grant
+
         try:
             grant, any_current = await asyncio.to_thread(
                 _activated_read_grant,
@@ -181,10 +200,6 @@ class AuditBridge:
         if grant is None:
             code = "audit_activation_stale" if any_current else "authority_denied"
             return {"outcome": "failure", "code": code, "run_id": None}
-        self._prune()
-        self._tasks[key] = asyncio.create_task(
-            asyncio.to_thread(self._collect, values), name="audit-bridge-collect"
-        )
         return None
 
     def _collect(self, values: dict[str, str]):
@@ -209,16 +224,23 @@ class AuditBridge:
         except TimeoutError:
             return {"outcome": "pending"}
         except Exception:  # noqa: BLE001 - coleta indisponível é falha explícita
-            self._tasks.pop(key, None)
+            self._forget(key)
             return {"outcome": "failure", "code": "audit_execution_failed", "run_id": None}
-        self._tasks.pop(key, None)
+        self._forget(key)
         self.served += 1
         return encode_outcome(run_id, observed)
+
+    def _inflight(self) -> int:
+        return sum(not task.done() for task in self._tasks.values())
+
+    def _forget(self, key: str) -> None:
+        self._tasks.pop(key, None)
+        self._admitted.pop(key, None)
 
     def _prune(self) -> None:
         done = [key for key, task in self._tasks.items() if task.done()]
         for key in done[: max(0, len(self._tasks) - MAX_RESULTS)]:
-            self._tasks.pop(key, None)
+            self._forget(key)
 
 
 class BrokerAuditBackend:
