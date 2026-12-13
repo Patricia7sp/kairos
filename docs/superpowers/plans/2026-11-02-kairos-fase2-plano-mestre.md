@@ -370,6 +370,33 @@ Primeiro corte interno, sem rede e sem dependência nova (ver
 
 Até lá, nenhum dos dois perfis é anunciado como ativo.
 
+Integração (E1.3-int), descrita em
+[D-SEC.E13](../../decisoes.md#integração-e13-int):
+
+- **Feito.** `kairos_security/profiles.py`, sem importações, passou a ser a
+  fonte única do anúncio; `SERVICE_PROFILES` deriva dela.
+  - Dela derivam a disponibilidade das propostas do monitor, o perfil aceito
+    pelo monitor e as opções da CLI. A CLI deixou de oferecer `semanal-ampla`.
+  - Serviço, coletor, ponte e monitor desempacotam o conjunto: anunciar um
+    perfil sem ligá-los falha na importação.
+  - O `__init__` de `kairos_security` carrega os nomes públicos sob demanda,
+    então a partida da CLI não carrega o auditor nem `kairos_tools`.
+  - Testes de invariante cobrem o cron, a CLI (parser e ajuda), a ponte, a
+    trava e o perfil gravado pelo `AuditService`. A Web já recusava monitor
+    de auditoria.
+  - O contrato do resultado não mudou, então leituras legadas e a base do
+    monitor ficam intactas.
+- **Bloqueado por decisão.**
+  - `runtime_config` depende de três decisões: a operação de inspeção (ou a
+    aceitação do atestado) no canal do administrador de workers, necessário
+    na topologia mediada (`compose.worker-admin.yaml` tira o socket do
+    broker, que no `compose.yaml` base o tem); a
+    autoridade sobre o worker auditado; o registro de alvo de runtime no
+    `AuditRun`, cujo schema restringe o perfil a `snapshot_static`.
+  - `dependency_advisories` depende da fonte de advisories. Sem ela, o
+    inventário local ficaria permanentemente `unknown` ou mudaria a cobertura
+    de `snapshot_static`.
+
 ### E1.5 Persistência e supervisão de auditorias
 
 Files propostos: kairos_state/audit_schema.py, repositories/audits.py e kairos_security/service.py; migração em kairos_state/migrations.py; TaskService apenas se exigido pelo design prévio, sem outro executor. Antes de qualquer código/migração de TaskService/TaskRecord, concluir a nota de design indicada nos contratos, inclusive FK, dono de estado, admissão comum, cancelamento e recuperação.

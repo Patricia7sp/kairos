@@ -34,6 +34,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from kairos_security.profiles import SERVICE_PROFILE_NAMES
+
 __all__ = ["AuditBridge", "BrokerAuditBackend", "decode_outcome", "encode_outcome"]
 
 _LOG = logging.getLogger(__name__)
@@ -47,7 +49,9 @@ _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 #: Contenção (vaga, teto de coletas, trava da autoridade): espera, não falha.
 _WAIT_CODES = frozenset({"audit_capacity_unavailable", "audit_storage_busy"})
 _PENDING = {"outcome": "pending"}
-_PROFILE = "snapshot_static"
+#: Desempacotado de ``SERVICE_PROFILE_NAMES``: anunciar outro perfil sem ligar este
+#: consumidor falha na importação, em vez de o anúncio mentir.
+(_PROFILE,) = SERVICE_PROFILE_NAMES
 _RUN_ID = re.compile(r"run_[a-f0-9]{64}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 _KEY = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")

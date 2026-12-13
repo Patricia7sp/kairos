@@ -148,7 +148,9 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
   vigente. Propostas: `diaria-leve` (`0 6 * * *`, perfil `snapshot_static`) e
   `semanal-ampla` (`0 5 * * 1`), esta **recusada** enquanto o `AuditService`
   não oferecer `dependency_advisories`/`runtime_config` — rodar o perfil leve com
-  o nome "ampla" seria alegar cobertura inexistente.
+  o nome "ampla" seria alegar cobertura inexistente. A disponibilidade deriva
+  de `SERVICE_PROFILES`; a CLI só oferece (e só lista na ajuda) as propostas
+  disponíveis.
 - **Ativação registrada.** `audit-activate` grava em `monitor_state.activation`
   o digest do grant revalidado e o horário, na mesma escrita que libera a
   agenda; pausar apaga o registro. A ativação também abre um episódio novo: a

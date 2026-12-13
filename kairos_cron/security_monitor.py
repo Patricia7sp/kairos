@@ -34,6 +34,8 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from kairos_security.profiles import SERVICE_PROFILE_NAMES
+
 __all__ = [
     "MAX_STALL_SECONDS",
     "MONITOR_TYPE",
@@ -67,7 +69,9 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 MONITOR_TYPE = "security_audit"
-_PROFILE = "snapshot_static"
+#: Desempacotado de ``SERVICE_PROFILE_NAMES``: anunciar outro perfil sem ligar este
+#: consumidor falha na importação, em vez de o anúncio mentir.
+(_PROFILE,) = SERVICE_PROFILE_NAMES
 #: Do mais grave ao menos grave.
 _SEVERITIES = ("critical", "high", "medium", "low", "info")
 _RANK = {severity: len(_SEVERITIES) - i for i, severity in enumerate(_SEVERITIES)}
@@ -94,23 +98,32 @@ MAX_STALL_SECONDS = 86400
 #: Sobre a coleta de recuperação: contar além disto não informa mais nada.
 _MAX_MISSED = 100_000
 
+
+def _served(profiles: tuple[str, ...]) -> bool:
+    """Todos os perfis da agenda são executados pelo AuditService."""
+    return all(profile in SERVICE_PROFILE_NAMES for profile in profiles)
+
+
 #: Agendas propostas. Nascem **desativadas**; ativar exige o grant vigente.
-#: A ampla depende de perfis que o AuditService ainda não oferece
-#: (``dependency_advisories``, ``runtime_config``) e é recusada até lá —
-#: rodar o perfil leve sob o nome "ampla" seria alegar cobertura inexistente.
+#: ``available`` deriva de ``SERVICE_PROFILES``: a ampla depende de perfis que
+#: o AuditService ainda não executa (``dependency_advisories``,
+#: ``runtime_config``; D-SEC.E13) e é recusada até lá — rodar o perfil leve sob
+#: o nome "ampla" seria alegar cobertura inexistente.
+_SCHEDULES: Mapping[str, tuple[Mapping[str, str], tuple[str, ...]]] = {
+    "diaria-leve": ({"kind": "cron", "expr": "0 6 * * *"}, (_PROFILE,)),
+    "semanal-ampla": (
+        {"kind": "cron", "expr": "0 5 * * 1"},
+        (_PROFILE, "dependency_advisories", "runtime_config"),
+    ),
+}
 PROPOSALS: Mapping[str, Mapping[str, Any]] = {
-    "diaria-leve": {
-        "schedule": {"kind": "cron", "expr": "0 6 * * *"},
-        "profiles": (_PROFILE,),
+    name: {
+        "schedule": schedule,
+        "profiles": profiles,
         "enabled": False,
-        "available": True,
-    },
-    "semanal-ampla": {
-        "schedule": {"kind": "cron", "expr": "0 5 * * 1"},
-        "profiles": (_PROFILE, "dependency_advisories", "runtime_config"),
-        "enabled": False,
-        "available": False,
-    },
+        "available": _served(profiles),
+    }
+    for name, (schedule, profiles) in _SCHEDULES.items()
 }
 
 DEFAULT_PROMPT = (
@@ -605,7 +618,11 @@ def validate_security_monitor(monitor: object) -> dict:
         "profile",
     }:
         raise ValueError("monitor de auditoria inválido")
-    if monitor["type"] != MONITOR_TYPE or monitor["profile"] != _PROFILE:
+    if (
+        monitor["type"] != MONITOR_TYPE
+        or monitor["profile"] != _PROFILE
+        or not _served((monitor["profile"],))
+    ):
         raise ValueError("monitor de auditoria inválido")
     principal, project, revision = monitor["principal"], monitor["project"], monitor["revision"]
     if not isinstance(principal, str) or not _IDENT.fullmatch(principal):

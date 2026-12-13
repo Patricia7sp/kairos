@@ -29,8 +29,12 @@ import sys
 from pathlib import Path
 
 from kairos_security import snapshot as scanner
-from kairos_security.models import AuditProfile
-from kairos_security.policy import AUDIT_POLICY_VERSION, PROFILE_VERSION, assess_audit
+from kairos_security.policy import (
+    AUDIT_POLICY_VERSION,
+    PROFILE_VERSION,
+    SERVICE_PROFILES,
+    assess_audit,
+)
 from kairos_state.audit_guard import AuditRestoreUnverified
 from kairos_state.repositories.audits import AuditRunRepository
 from kairos_tools.audit_store import AuditStateUnbound
@@ -45,7 +49,9 @@ EXIT_FAILED = 5
 EXIT_CANCELLED = 6
 EXIT_UNVERIFIED = 7
 EXIT_BUSY = 8
-_PROFILE = AuditProfile.SNAPSHOT_STATIC
+#: Desempacotado de ``SERVICE_PROFILES``: anunciar outro perfil sem ligar este
+#: consumidor falha na importação, em vez de o anúncio mentir.
+(_PROFILE,) = SERVICE_PROFILES
 #: Teto de achados identificados no resultado; acima dele a lista é ``None``
 #: (tudo ou nada) e o consumidor compara por contagem. Cabe em ``RESULT_LIMIT``.
 MAX_FINDING_REFS = 48

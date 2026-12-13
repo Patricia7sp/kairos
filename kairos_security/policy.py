@@ -11,6 +11,7 @@ from kairos_security.models import (
     SecurityReport,
     Severity,
 )
+from kairos_security.profiles import SERVICE_PROFILE_NAMES
 
 _LOCAL = (
     "permissions",
@@ -27,6 +28,9 @@ _REQUIRED = {
     AuditProfile.DEPENDENCY_ADVISORIES: ("dependency_inventory", "dependency_advisories"),
     AuditProfile.RUNTIME_CONFIG: ("runtime_configuration", "runtime_isolation"),
 }
+#: Perfis que o AuditService executa de fato, derivados da fonte única
+#: ``kairos_security.profiles`` (D-SEC.E13).
+SERVICE_PROFILES = frozenset(AuditProfile(name) for name in SERVICE_PROFILE_NAMES)
 PROFILE_VERSION = 1
 
 
