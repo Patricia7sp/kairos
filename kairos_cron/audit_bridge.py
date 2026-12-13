@@ -42,6 +42,9 @@ MAX_INFLIGHT = 8
 #: Resultados prontos guardados para a próxima consulta.
 MAX_RESULTS = 64
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+#: Contenção (vaga, teto de coletas, trava da autoridade): espera, não falha.
+_WAIT_CODES = frozenset({"audit_capacity_unavailable", "audit_storage_busy"})
+_PENDING = {"outcome": "pending"}
 _RUN_ID = re.compile(r"run_[a-f0-9]{64}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 _KEY = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
@@ -90,6 +93,10 @@ def decode_outcome(value: object):
             return unavailable
         if run_id is not None and (not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id)):
             return unavailable
+        if code in _WAIT_CODES:
+            # Vaga ou trava ocupada é espera, como no caminho local: entra no
+            # teto de `audit_collection_stalled`, nunca vira alerta de falha.
+            return run_id, None
         return run_id, AuditFailure(code)
     if outcome == "run" and set(value) == {"outcome", "run"}:
         run = value["run"]
@@ -128,6 +135,8 @@ class AuditBridge:
     def __init__(self, backend, *, grace: float = 2.0) -> None:
         self.backend = backend
         self.grace = grace
+        self.authority_timeout = AUTHORITY_TIMEOUT
+        self.max_inflight = MAX_INFLIGHT
         self.served = 0
         self._tasks: dict[str, asyncio.Task] = {}
 
@@ -153,8 +162,8 @@ class AuditBridge:
         key = values["idempotency_key"]
         if key in self._tasks:
             return None
-        if sum(not task.done() for task in self._tasks.values()) >= MAX_INFLIGHT:
-            return {"outcome": "failure", "code": "audit_capacity_unavailable", "run_id": None}
+        if sum(not task.done() for task in self._tasks.values()) >= self.max_inflight:
+            return dict(_PENDING)  # teto de coletas: espera, não falha
         try:
             grant, any_current = await asyncio.to_thread(
                 _activated_read_grant,
@@ -163,10 +172,10 @@ class AuditBridge:
                 values["project"],
                 values["revision"],
                 values["activation_digest"],
-                lock_timeout=AUTHORITY_TIMEOUT,
+                lock_timeout=self.authority_timeout,
             )
         except BlockingIOError:
-            return {"outcome": "failure", "code": "audit_storage_busy", "run_id": None}
+            return dict(_PENDING)  # trava da autoridade ocupada: espera, não falha
         except Exception:  # noqa: BLE001 - autoridade indisponível, sanitizada
             return {"outcome": "failure", "code": "authority_denied", "run_id": None}
         if grant is None:

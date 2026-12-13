@@ -223,10 +223,16 @@ def test_resposta_fora_do_contrato_e_indisponivel():
         {"outcome": "pending", "extra": 1},
     ):
         assert decode_outcome(value)[1].code == "audit_unavailable"
+    # Códigos de espera chegam como espera (``pending``), nunca como falha.
+    for code in ("audit_capacity_unavailable", "audit_storage_busy"):
+        assert decode_outcome({"outcome": "failure", "code": code, "run_id": None}) == (
+            None,
+            None,
+        )
     run_id, failure = decode_outcome(
-        {"outcome": "failure", "code": "audit_capacity_unavailable", "run_id": None}
+        {"outcome": "failure", "code": "audit_timeout", "run_id": None}
     )
-    assert run_id is None and failure.code == "audit_capacity_unavailable"
+    assert run_id is None and failure.code == "audit_timeout"
 
 
 def test_pedido_invalido_no_socket_nao_coleta(broker):

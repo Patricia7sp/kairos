@@ -1,0 +1,132 @@
+"""Revisão do PR #183 (E1.7-impl): espera pelo broker, admissão conferida,
+`run` conferido no cliente, teto concorrente, âncora e desligamento."""
+
+import asyncio
+from datetime import timedelta
+from threading import Event, Thread
+
+import test_cron_audit_broker as base
+from test_audit_service import PRINCIPAL, inline_snapshot
+from test_cron_audit_broker import _due, _serve
+from test_cron_security_monitor import Service, make_due
+
+from kairos_cron.audit_bridge import AuditBridge
+from kairos_cron.scheduler import Scheduler
+from kairos_cron.security_monitor import security_status
+
+#: Fixture da suíte da ponte (autoridade, `AuditService` e SQLite reais).
+broker = base.broker
+
+
+def _digest(broker):
+    return broker.store.get(broker.job["id"])["monitor_state"]["activation"]["grant_digest"]
+
+
+def _params(broker, key, **overrides):
+    return {
+        "principal": PRINCIPAL,
+        "project": broker.selectors["project"],
+        "revision": broker.selectors["revision"],
+        "activation_digest": _digest(broker),
+        "idempotency_key": key,
+        **overrides,
+    }
+
+
+def _key(i):
+    return f"{i:08x}-0000-4000-8000-{i:012x}"
+
+
+class _HeldAuthority:
+    """Segura a trava da autoridade numa thread até ``release``."""
+
+    def __init__(self, authority):
+        self.authority, self.held, self.release = authority, Event(), Event()
+        self.thread = Thread(target=self._hold, daemon=True)
+
+    def _hold(self):
+        with self.authority.connection(write=True):
+            self.held.set()
+            self.release.wait(30)
+
+    def __enter__(self):
+        self.thread.start()
+        assert self.held.wait(10)
+        return self
+
+    def __exit__(self, *exc):
+        self.release.set()
+        self.thread.join(10)
+
+
+def _slow(entered, release, calls=None):
+    def snapshot(*args, **kwargs):
+        if calls is not None:
+            calls.append(None)
+        entered.set()
+        assert release.wait(30)
+        return inline_snapshot(*args, **kwargs)
+
+    return snapshot
+
+
+# -- 1. códigos de espera da admissão são espera, com teto ------------------
+
+
+def test_trava_da_autoridade_ocupada_e_espera_e_depois_stalled(broker):
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=5)
+        bridge.authority_timeout = 0.2
+        _host, server = await _serve(broker.home, bridge)
+        llm = Service()
+        outcomes = []
+        try:
+            start = _due(broker)
+            with _HeldAuthority(broker.authority):
+                for hour in range(4):
+                    moment = start + timedelta(hours=hour)
+                    make_due(broker.store, broker.job["id"], moment)
+                    async with asyncio.timeout(15):
+                        await Scheduler(broker.home, llm, audit_process="web").tick(now=moment)
+                    status = security_status(broker.store.get(broker.job["id"]))
+                    outcomes.append((status["last_outcome"], len(llm.envelopes)))
+            return outcomes, status
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    outcomes, status = asyncio.run(run())
+    assert outcomes[:3] == [("pending", 0)] * 3
+    assert outcomes[3] == ("collection_failed", 1)
+    assert status["summary"]["failure"] == "audit_collection_stalled"
+
+
+def test_teto_de_coletas_no_broker_e_espera_e_depois_stalled(broker):
+    entered, release = Event(), Event()
+
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=0.2)
+        bridge.max_inflight = 1
+        bridge.backend.service._run_snapshot = _slow(entered, release)
+        _host, server = await _serve(broker.home, bridge)
+        llm = Service()
+        outcomes = []
+        try:
+            assert await bridge.admit(_params(broker, _key(1))) is None
+            assert await asyncio.to_thread(entered.wait, 10)
+            start = _due(broker)
+            for hour in range(4):
+                moment = start + timedelta(hours=hour)
+                make_due(broker.store, broker.job["id"], moment)
+                await Scheduler(broker.home, llm, audit_process="web").tick(now=moment)
+                status = security_status(broker.store.get(broker.job["id"]))
+                outcomes.append((status["last_outcome"], len(llm.envelopes)))
+            return outcomes
+        finally:
+            release.set()
+            server.close()
+            await server.wait_closed()
+
+    outcomes = asyncio.run(run())
+    assert outcomes[:3] == [("pending", 0)] * 3
+    assert outcomes[3] == ("collection_failed", 1)
