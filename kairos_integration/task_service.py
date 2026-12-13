@@ -16,6 +16,7 @@ import secrets
 import time
 import uuid
 from contextlib import ExitStack, closing
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
@@ -438,18 +439,33 @@ class TaskService:
         control = self._set_admissions(paused=True, operator=operator, reason=reason)
         with _storage_errors():
             roots = self._tasks.active_roots()
+        failures = []
         for root, principal in roots:
-            with _storage_errors():
-                self._tasks.record_cancel(root, principal)
-            self._deliver_cancel(root, principal, grant=None)
-        return control
+            # A falha de uma raiz não impede o cancelamento das outras.
+            try:
+                with _storage_errors():
+                    self._tasks.record_cancel(root, principal)
+                self._deliver_cancel(root, principal, grant=None)
+            except Exception:  # noqa: BLE001 - falha isolada, registrada sanitizada
+                failures.append(root)
+                self._emit_control("cancel_failed", "cancel_delivery_failed")
+        return replace(control, failures=tuple(failures))
+
+    def _emit_control(self, result: str, reason: str) -> None:
+        from kairos_security.events import default_home, emit_security_event
+
+        emit_security_event(
+            "task.admission_control",
+            result=result,
+            reason=reason,
+            target_ref="tasks:admission_control",
+            home=self._events_home or default_home(),
+        )
 
     def resume_admissions(self, *, operator: str, reason: str) -> AdmissionControl:
         return self._set_admissions(paused=False, operator=operator, reason=reason)
 
     def _set_admissions(self, *, paused: bool, operator: str, reason: str):
-        from kairos_security.events import default_home, emit_security_event
-
         if reason not in ADMISSION_CONTROL_REASONS or not (
             type(operator) is str and _IDENT.fullmatch(operator)
         ):
@@ -460,13 +476,7 @@ class TaskService:
             return current
         with _storage_errors():
             row = self._tasks.set_admission_control(paused=paused, operator=operator, reason=reason)
-        emit_security_event(
-            "task.admission_control",
-            result="paused" if paused else "resumed",
-            reason=reason,
-            target_ref="tasks:admission_control",
-            home=self._events_home or default_home(),
-        )
+        self._emit_control("paused" if paused else "resumed", reason)
         return AdmissionControl(
             bool(row["paused"]), row["changed_by"], row["changed_at"], row["reason"]
         )

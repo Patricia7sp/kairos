@@ -202,3 +202,5 @@ class AdmissionControl:
     changed_by: str | None
     changed_at: float | None
     reason: str | None
+    #: Raízes cujo cancelamento falhou na última pausa; as demais seguiram.
+    failures: tuple[str, ...] = ()

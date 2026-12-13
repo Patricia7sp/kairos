@@ -454,3 +454,33 @@ def test_runtime_child_needs_limits_the_codex_backend_enforces(delegation):
     with pytest.raises(RuntimeErrorInfo, match="enforcer"):
         delegation.runtime_task("runtime-child", "filho-runtime", parent=delegation.parent.id)
     assert delegation.count("runtime_tasks") == 1
+
+
+def test_kill_switch_isolates_a_failing_root_and_keeps_going(delegation, tmp_path):
+    from kairos_security.events import read_security_events
+
+    home = tmp_path / "eventos-pausa"
+    delegation.service._events_home = home
+    other = delegation.runtime_task("spare", "outra-raiz")
+    deliver = delegation.service._deliver_cancel
+
+    def flaky(root_id, principal, grant):
+        if root_id == delegation.parent.id:
+            raise OSError("/caminho/privado indisponível")
+        return deliver(root_id, principal, grant)
+
+    delegation.service._deliver_cancel = flaky
+    control = delegation.service.pause_admissions(operator="local:admin", reason="incident")
+    assert control.paused and control.failures == (delegation.parent.id,)
+    tree = delegation.service.tree_status(
+        other.id, principal=PRINCIPAL, grant=delegation.selectors["grant"]
+    )
+    assert tree.state == "cancelled"
+    events = [
+        (event["result"], event["reason"])
+        for event in read_security_events(home)["events"]
+        if event["code"] == "task.admission_control"
+    ]
+    assert sorted(events) == [("cancel_failed", "cancel_delivery_failed"), ("paused", "incident")]
+    journal = "".join(path.read_text() for path in home.rglob("*") if path.is_file())
+    assert "/caminho/privado" not in journal
