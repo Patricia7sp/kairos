@@ -412,6 +412,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 
 - **13/12 00:57 UTC (retomada automática):** a `main` está em `0501e67` (#180), com CI e deploy verdes, gate `OK` e `/api/health` ok. Três agentes ativos (Opus na E1.7-impl com a suíte completa rodando, Opus no FD-2 com a compatibilidade do manifesto, Fable revisando o #181), mais o orquestrador: no teto, nada novo despachado. Fila de merge: #179 (aguarda CI e gate da branch atualizada) → #181 (após a revisão) → #178 (após a correção e a revisão). Prontos aguardando vaga: E4.4, E1.3-int, FD-3.
 
+- **13/12 02:58 UTC (retomada automática):** a `main` está em `b144503` (#184), com o CI e o deploy em execução, gate `OK` e `/api/health` ok. Três agentes ativos (Fable na 3ª rodada da E1.7-impl/#183 e do FD-2/#178; Opus nas baixas da E4.4 e do AUD-JSON), no teto. Limpeza das frentes integradas: worktrees e branches locais e remotas removidas (`fix/e42-fup-entrega-versoes`@`ff18edc`, `feat/e43-fila-orcamento-cancelamento`@`35c2b02`, `fix/e43-fup-arvore`@`cd8f01b`, `feat/e44-cenario-auditoria`@`3930abd`, `fix/aud-json-resultado-corrompido`@`cf4aa12`, `feat/e16-int-auth-denied`@`1c64969`). Fila: #183 e #178 depois da 3ª rodada. Prontos aguardando vaga: FD-3 (depois do #178) e E1.3-int. Decisões da usuária pendentes: AUTH-PERSIST, analista e retentativa da E4.4, orçamento e kill switch da E4.3, advisories.
+
 ## Como retomar
 
 1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
