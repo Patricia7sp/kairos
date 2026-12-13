@@ -66,9 +66,11 @@ jobs:
           uv run coverage run -m pytest -q -rs -m "not runtime_live" --deselect tests/test_container.py::RealImageTests
           uv run coverage combine
           uv run coverage xml
-      # O /tmp pode ser tmpfs (padrão do Ubuntu desde 25.10), que não reusa números
-      # de inode: lá os cenários de identidade do FD-2/FD-3 pulam. Este passo os
-      # roda no disco do runner e falha se ele não reusar inodes (D-FS.FD3).
+      # Os cenários de identidade do FD-2/FD-3 só exercitam a correção onde o FS
+      # reusa números de inode. No ubuntu-26.04 o /tmp é ext4 (run 49085451138), e
+      # eles já rodam no passo acima; se a imagem passar a montar /tmp como tmpfs
+      # (padrão do Ubuntu desde 25.10), lá eles pulariam. Este passo os roda no
+      # disco do runner e falha se ele não reusar inodes (D-FS.FD3).
       - name: Reuso de inode no disco do runner
         env:
           KAIROS_REUSE_TMPDIR: ${{ runner.temp }}

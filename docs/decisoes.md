@@ -3314,8 +3314,15 @@ restabelecida. Restabelecer é gravar um registro novo com prova da raiz atual:
 **Cobertura no CI.** Os cenários de reuso só exercitam a correção onde o sistema
 de arquivos reusa números de inode (ext2/3/4, xfs); em tmpfs e btrfs pulam com
 motivo, e onde o FS reusa e o reuso não reproduz (5 homes, 10 s cada) o teste
-falha em vez de pular. O job de testes roda `scripts/inode-reuse-tests.sh`, que
-aponta o `TMPDIR` para o disco do runner e recusa um disco que não reusa inodes.
+falha em vez de pular. No runner `ubuntu-26.04` o `/tmp` é ext4, e os cenários
+rodam no pytest principal. Para não depender disso, o job de testes também roda
+`scripts/inode-reuse-tests.sh`, que aponta o `TMPDIR` para o disco do runner e
+recusa um disco que não reusa inodes. A instalação restaurada é verificada por
+asserção direta (o handle projetado é o da raiz restaurada), não por reuso: a
+raiz restaurada nasce no staging, e a escolha de grupo do alocador do ext4 ali
+variou com a ocupação do disco (no runner o reuso não reproduzia). Os testes de
+overlay e bind mount do FD-1 (`unshare -Urm`) pulam no runner, que não permite
+namespace de usuário sem privilégio; o stub de overlay cobre a regra.
 
 **Corrigido: baixas do FD-2.** Versão não inteira em `schema_version` soltava
 `ValueError` cru; agora `read_schema_version` levanta `DatabaseError` e a leitura
