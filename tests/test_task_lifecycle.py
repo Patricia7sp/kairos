@@ -544,3 +544,46 @@ def test_pause_between_precheck_and_admission_is_honoured_in_the_transaction(del
     delegation.service._tasks.precheck_parent = pause_after_precheck
     _refused(delegation, "admissions_paused")
     assert _slot(delegation)["source_id"] is None and delegation.delegated_grants() == []
+
+
+# -- E4.3-fup: precedência do estado do pai na árvore cancelada -------------------
+
+
+def _child_cancelled_by_intent_with_dispatched_parent(delegation, monkeypatch):
+    """Pai já despachado (em aprovação) e um filho em coleta; cancela a árvore."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    delegation.service._runtime_cancel = lambda session, turn: None
+    delegation.set_turn_state(delegation.parent, "waiting_approval")
+    entered, release = _hold_collection(delegation, monkeypatch)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(delegation.delegate)
+        assert entered.wait(20)
+        _cancel(delegation, delegation.parent)
+        release.set()
+        child = future.result(20)
+    assert _tree(delegation, delegation.parent).members[child.id] == "cancelled"
+    return child
+
+
+@pytest.mark.parametrize("parent_end", ["failed", "interrupted"])
+def test_parent_terminal_other_than_success_prevails_over_a_cancelled_child(
+    delegation, monkeypatch, parent_end
+):
+    _child_cancelled_by_intent_with_dispatched_parent(delegation, monkeypatch)
+    delegation.set_turn_state(delegation.parent, parent_end)
+    tree = _tree(delegation, delegation.parent)
+    assert tree.cancel_requested and tree.state == parent_end
+
+
+def test_parent_succeeded_with_a_child_cancelled_by_intent_is_cancelled(delegation, monkeypatch):
+    _child_cancelled_by_intent_with_dispatched_parent(delegation, monkeypatch)
+    delegation.set_turn_state(delegation.parent, "completed")
+    assert _tree(delegation, delegation.parent).state == "cancelled"
+
+
+def test_parent_cancelled_by_the_intent_is_cancelled(delegation):
+    delegation.delegate()
+    tree = _cancel(delegation, delegation.parent)
+    assert tree.members[delegation.parent.id] == "cancelled"
+    assert tree.state == "cancelled"
