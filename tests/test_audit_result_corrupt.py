@@ -61,6 +61,7 @@ def test_get_projects_a_corrupt_result_as_failed_without_content(tmp_path, caplo
     for text in (caplog.text, repr(run)):
         assert MARKER not in text
         assert str(tmp_path) not in text
+    assert_no_marker_in_logs(caplog, str(tmp_path))
 
 
 @pytest.mark.parametrize(
@@ -117,6 +118,7 @@ def test_undecodable_text_column_is_a_typed_failure(tmp_path, caplog):
         service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
     assert str(failed.value) in {"audit_result_corrupt", "audit_storage_failed"}
     assert MARKER not in caplog.text
+    assert_no_marker_in_logs(caplog)
 
 
 def test_task_status_of_a_corrupt_result_is_failed_with_typed_cause(tmp_path):
@@ -166,9 +168,14 @@ def test_corrupt_proof_projection_is_denied_not_raised(tmp_path, caplog, kind):
     assert audit.call("prepare", audit.prepare_data(pending_proof)) == DENIED
     assert audit.call("confirm", {"intent_ref": pending["intent_ref"]}) == DENIED
     assert MARKER not in caplog.text
+    assert_no_marker_in_logs(caplog)
 
 
-@pytest.mark.parametrize("value", ["[1, 2", f'{{"x": "{MARKER}"}}'])
+@pytest.mark.parametrize(
+    "value",
+    ["[1, 2", f'{{"x": "{MARKER}"}}', f'["{MARKER}"]', f'["exception_{MARKER}"]'],
+    ids=["truncado", "objeto", "lista_de_texto_livre", "prefixo_valido_texto_livre"],
+)
 def test_corrupt_applied_ids_history_is_denied_not_raised(tmp_path, value):
     from test_audit_exception_authority import DENIED, Harness
 
