@@ -416,6 +416,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 
 - **#176 (`feat/consumo-da-conversa`, da usuária)** entrou na `main` em `e1944ea` (consumo acumulado da conversa no Chat); CI da `main` verde.
 
+- **13/12 04:58 UTC (retomada automática):** a `main` está em `e1944ea` (#176 da usuária), com CI e deploy verdes, gate `OK` e `/api/health` ok. Nenhum agente ativo: só o observador do CI do #178. Fila de merge: #178 (FD-2, com backup prévio da migração 20) e depois #186 (E1.3-int). Limpeza: `fix/e44-audjson-baixas`@`aefeec1`, `feat/e17-impl-auditoria-broker`@`c49f5c6`, . PR #187 (`feat/descoberta-gratuitos`) é de outra sessão. Itens prontos: só o FD-3, depois do #178. Todo o resto depende de decisões da usuária (AUTH-PERSIST, `runtime_config`, advisories, analista da E4.4, orçamento e kill switch da E4.3, passos manuais da coleta).
+
 ## Como retomar
 
 1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
