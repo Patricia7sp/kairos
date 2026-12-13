@@ -107,6 +107,45 @@ def test_public_discovery_does_not_open_vault_or_send_authorization(tmp_path):
     asyncio.run(run())
 
 
+def test_preco_omitido_na_atualizacao_nao_apaga_tarifa_antes_do_vencimento(tmp_path):
+    import asyncio
+    from decimal import Decimal
+
+    from kairos_providers.composition import build_provider_gateway
+
+    record = {
+        "id": "openrouter/free",
+        "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+        "pricing": {"request": "0.01"},
+    }
+
+    def factory():
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"data": [record]}))
+        )
+
+    async def run():
+        async with build_provider_gateway(tmp_path, client_factory=factory) as gateway:
+            first = await gateway.refresh("openrouter")
+            ref = first.models[0].ref
+            assert not first.models[0].is_free
+        record["pricing"] = {"prompt": "0", "completion": "0"}
+        async with build_provider_gateway(tmp_path, client_factory=factory) as gateway:
+            partial = await gateway.refresh("openrouter")
+            assert not partial.models[0].is_free
+            assert partial.models[0].price.prompt == 0
+            assert partial.models[0].price.request == Decimal("0.01")
+            assert partial.expires_at <= first.expires_at
+        async with build_provider_gateway(tmp_path, client_factory=factory) as gateway:
+            assert not gateway.catalog.find(ref).is_free
+            record["pricing"]["request"] = "0"
+            confirmed = await gateway.refresh("openrouter")
+            assert confirmed.models[0].is_free
+            assert gateway.catalog.find(ref).is_free
+
+    asyncio.run(run())
+
+
 def test_public_catalog_does_not_enable_generation_without_key():
     import asyncio
 

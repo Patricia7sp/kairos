@@ -51,6 +51,22 @@ origem do catálogo e preço conhecido. Previews ficam ocultos por padrão.
 OpenRouter oferece o filtro **Somente gratuitos**; gratuidade é atributo do
 catálogo, não promessa de disponibilidade ou limite da conta.
 
+No chat comum, abra o seletor e clique em **Buscar gratuitos do OpenRouter**.
+A ação consulta o [catálogo público](https://openrouter.ai/docs/api_reference/models)
+sem enviar uma chave. Ela limpa a busca e o filtro de favoritos e mostra
+as opções gratuitas do OpenRouter. Se a atualização ao vivo falhar, confira
+o aviso sobre os dados locais. Só a escolha de uma opção troca o modelo.
+Para enviar mensagens, configure uma chave em **Provedores**.
+
+O Kairos reconhece os identificadores `:free` e `openrouter/free` apenas
+no OpenRouter. Uma tarifa diferente de zero para entrada, saída ou requisição
+exclui o modelo do filtro, mesmo com um desses identificadores. Nos demais
+casos, os três preços precisam estar disponíveis e zerados. Ao reabrir,
+uma tarifa do catálogo em cache ainda válido tem precedência sobre a curadoria.
+Se o OpenRouter omitir uma tarifa antes informada, o Kairos mantém o valor
+diferente de zero até o vencimento original ou uma nova cotação explícita.
+Um zero antigo não preenche um preço desconhecido.
+
 Os filtros **Raciocínio** e **Contexto mínimo** usam os metadados devolvidos
 pelo catálogo. Um modelo só passa pelo filtro de raciocínio quando declara um
 parâmetro compatível (`reasoning`, `include_reasoning` ou

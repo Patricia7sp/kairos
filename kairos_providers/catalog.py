@@ -20,6 +20,14 @@ _ORIGIN_PRIORITY = {
 }
 
 
+# A curadoria pode definir o nome, mas a tarifa observada no provedor é mais atual.
+_PRICE_PRIORITY = {
+    CatalogOrigin.CURATED: 0,
+    CatalogOrigin.CACHE: 1,
+    CatalogOrigin.DYNAMIC: 2,
+}
+
+
 def _complete_capabilities(
     primary: ModelCapabilities, fallback: ModelCapabilities
 ) -> ModelCapabilities:
@@ -61,6 +69,23 @@ class CatalogSnapshot:
     def is_valid(self, now: float) -> bool:
         return now <= self.expires_at
 
+    def reconcile_prices(self, previous: CatalogSnapshot | None) -> CatalogSnapshot:
+        """Nenhuma tarifa reaproveitada pode sobreviver à validade de sua fonte."""
+        if previous is None or not previous.is_valid(self.fetched_at):
+            return self
+        prices = {model.ref: model.price for model in previous.models}
+        merged = []
+        expires_at = self.expires_at
+        for model in self.models:
+            old = prices.get(model.ref)
+            price = model.price.with_known_charges(old) if old is not None else model.price
+            if price == model.price:
+                merged.append(model)
+            else:
+                merged.append(replace(model, price=price))
+                expires_at = min(expires_at, previous.expires_at)
+        return replace(self, models=tuple(merged), expires_at=expires_at)
+
 
 class UnknownModelError(LookupError):
     """Indica que a referência não existe no catálogo disponível."""
@@ -71,36 +96,34 @@ class ModelCatalog:
         self._clock = clock
         self._models: dict[ProviderModelRef, CatalogModel] = {}
         self._priorities: dict[ProviderModelRef, int] = {}
+        self._price_priorities: dict[ProviderModelRef, int] = {}
         self._snapshots: dict[str, CatalogSnapshot] = {}
 
     def merge(self, models: Iterable[CatalogModel], *, origin: CatalogOrigin) -> None:
         priority = _ORIGIN_PRIORITY[origin]
+        price_priority = _PRICE_PRIORITY[origin]
         for incoming in models:
-            current = self._models.get(incoming.ref)
-            origins = incoming.origins | {origin}
-            if current is not None:
-                origins |= current.origins
-            if current is None or priority >= self._priorities[incoming.ref]:
-                capabilities = (
-                    incoming.capabilities
-                    if current is None
-                    else _complete_capabilities(incoming.capabilities, current.capabilities)
-                )
-                model = incoming if current is None else _complete_model_metadata(incoming, current)
-                self._models[incoming.ref] = replace(
-                    model,
-                    capabilities=capabilities,
-                    origins=frozenset(origins),
-                )
-                self._priorities[incoming.ref] = priority
-            else:
-                self._models[incoming.ref] = replace(
-                    _complete_model_metadata(current, incoming),
-                    capabilities=_complete_capabilities(
-                        current.capabilities, incoming.capabilities
-                    ),
-                    origins=frozenset(origins),
-                )
+            ref = incoming.ref
+            current = self._models.get(ref)
+            if current is None:
+                self._models[ref] = replace(incoming, origins=incoming.origins | {origin})
+                self._priorities[ref] = priority
+                self._price_priorities[ref] = price_priority
+                continue
+            primary, fallback = current, incoming
+            if priority >= self._priorities[ref]:
+                primary, fallback = incoming, current
+                self._priorities[ref] = priority
+            price = current.price
+            if price_priority >= self._price_priorities[ref]:
+                price = incoming.price
+                self._price_priorities[ref] = price_priority
+            self._models[ref] = replace(
+                _complete_model_metadata(primary, fallback),
+                price=price,
+                capabilities=_complete_capabilities(primary.capabilities, fallback.capabilities),
+                origins=current.origins | incoming.origins | {origin},
+            )
 
     def load_snapshot(self, snapshot: CatalogSnapshot) -> None:
         now = self._clock()

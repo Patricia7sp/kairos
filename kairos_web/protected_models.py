@@ -45,16 +45,11 @@ def _has_nonzero_price(model: CatalogModel) -> bool:
     )
 
 
-def _provider_confirms_free(model: CatalogModel) -> bool:
-    if model.ref.provider == "openrouter":
-        return model.is_free
-    return model.price.prompt == model.price.completion == model.price.request == 0
-
-
 def _paid_choices_allowed(default: CatalogModel | None) -> bool | None:
     if default is None:
         return None
-    if _provider_confirms_free(default):
+    # Uma tarifa em conflito com o identificador nunca autoriza novas despesas.
+    if default.has_free_identifier or default.is_free:
         return False
     return True if _has_nonzero_price(default) else None
 
@@ -90,10 +85,6 @@ class ProtectedModels:
             return catalog
         return None
 
-    @staticmethod
-    def _free(model: CatalogModel) -> bool:
-        return _provider_confirms_free(model) and not _has_nonzero_price(model)
-
     def _record_catalog(self, result: ProviderCatalogResult) -> None:
         self._catalog_result = result
         if self._allows_paid is False or self._valid_catalog() is None:
@@ -119,7 +110,7 @@ class ProtectedModels:
                 model.ref.provider == self._default.provider
                 and model.is_selectable()
                 and model.capabilities.tools is True
-                and (self._allows_paid is True or self._free(model))
+                and (self._allows_paid is True or model.is_free)
             )
         }
 
@@ -165,7 +156,7 @@ class ProtectedModels:
                 {
                     **model_reference(model.ref),
                     "name": model.display_name,
-                    "free": self._free(model),
+                    "free": model.is_free,
                 }
                 for model in sorted(
                     options.values(),
