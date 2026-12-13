@@ -2,13 +2,14 @@
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 import uuid
 from pathlib import Path
+
+from inode_reuse import recreate_on_same_inode, run_with_reuse
 
 SKILL = "---\nname: {name}\ndescription: Skill legada de teste.\n---\n# {body}\n"
 
@@ -18,7 +19,13 @@ class InstallationFixture(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.home = self.root / "home"
+        self.homes = 0
+        self.fresh_home()
+
+    def fresh_home(self):
+        """Home novo: o anterior fica para o tempdir apagar."""
+        self.homes += 1
+        self.home = self.root / f"home-{self.homes}"
         self.target = self.home / "skills" / "legacy-a"
 
     def cli(self, *args):
@@ -48,41 +55,22 @@ class InstallationFixture(unittest.TestCase):
         target.mkdir(parents=True)
         (target / "SKILL.md").write_text(SKILL.format(name="legacy-a", body=body), encoding="utf-8")
 
-    def recreate_on_same_inode(self, body):
-        """Apaga a árvore e recria outra com o mesmo número de inode na raiz.
+    def recreate_on_same_inode(self, body, *, birthplace=None):
+        """Troca a árvore por outra com o mesmo número de inode na raiz (ou NoReuse)."""
+        recreate_on_same_inode(
+            self.target, lambda target: self.write(target, body), birthplace=birthplace
+        )
 
-        O ext4 entrega o inode livre mais baixo; candidatos com outro número ficam
-        ocupando o buraco até o alvo voltar. False se não houve reuso.
-        """
-        wanted = self.target.stat().st_ino
-        shutil.rmtree(self.target)
-        holders = []
-        try:
-            for index in range(400):
-                self.write(self.target, body)
-                if self.target.stat().st_ino == wanted:
-                    return True
-                holder = self.target.parent / f".ocupante-{index}"
-                self.target.rename(holder)
-                holders.append(holder)
-            return False
-        finally:
-            for holder in holders:
-                shutil.rmtree(holder)
-
-    def adopted_then_replaced(self):
-        """Adota, troca a árvore por outra no mesmo inode de raiz; None sem reuso."""
-        self.write(self.target, "original")
-        self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+    def with_reuse(self, scenario):
+        """Roda `scenario` até reproduzir o reuso; falha onde o FS reusa e não reproduziu."""
         if not self.handle_supported():
             self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD1)")
-        if not self.recreate_on_same_inode("substituta"):
-            self.skipTest("o sistema de arquivos não reusou o inode; cenário não reproduzido")
+        run_with_reuse(self, scenario, fresh_home=self.fresh_home, root=self.root)
 
     def handle_supported(self):
         from kairos_filesystem.descriptors import trusted_handle
 
-        fd = os.open(self.target, os.O_PATH)
+        fd = os.open(self.root, os.O_PATH)
         try:
             return trusted_handle(fd) is not None
         finally:
@@ -91,37 +79,45 @@ class InstallationFixture(unittest.TestCase):
 
 class InstallationIdentityTests(InstallationFixture):
     def test_replaced_tree_reusing_the_root_inode_is_not_the_adopted_installation(self):
-        self.adopted_then_replaced()
-        result = self.cli("skills", "remove", "legacy-a", "--yes", "--json")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Origem não comprovada", result.stderr)
-        self.assertIn("substituta", (self.target / "SKILL.md").read_text())
-        self.ok("skills", "history")
+        def scenario():
+            self.write(self.target, "original")
+            self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+            self.recreate_on_same_inode("substituta")
+            result = self.cli("skills", "remove", "legacy-a", "--yes", "--json")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Origem não comprovada", result.stderr)
+            self.assertIn("substituta", (self.target / "SKILL.md").read_text())
+            self.ok("skills", "history")
+
+        self.with_reuse(scenario)
 
     def test_readoption_of_a_replaced_tree_starts_a_new_installation(self):
-        self.write(self.target, "original")
-        if not self.handle_supported():
-            self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD1)")
-        first = self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
-        self.ok("skills", "unadopt", "legacy-a", "--yes", "--json")
-        if not self.recreate_on_same_inode("substituta"):
-            self.skipTest("o sistema de arquivos não reusou o inode; cenário não reproduzido")
-        second = self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
-        self.assertNotEqual(second["installation_id"], first["installation_id"])
-        self.assertEqual(second["installation_id"], second["adoption_id"])
+        def scenario():
+            self.write(self.target, "original")
+            first = self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+            self.ok("skills", "unadopt", "legacy-a", "--yes", "--json")
+            self.recreate_on_same_inode("substituta")
+            second = self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+            self.assertNotEqual(second["installation_id"], first["installation_id"])
+            self.assertEqual(second["installation_id"], second["adoption_id"])
+
+        self.with_reuse(scenario)
 
     def test_restored_installation_keeps_the_root_handle_of_its_proof(self):
-        self.write(self.target, "original")
-        if not self.handle_supported():
-            self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD1)")
-        self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
-        removed = self.ok("skills", "remove", "legacy-a", "--yes", "--json")
-        self.ok("skills", "rollback", removed["operation_id"], "--json")
-        if not self.recreate_on_same_inode("substituta"):
-            self.skipTest("o sistema de arquivos não reusou o inode; cenário não reproduzido")
-        result = self.cli("skills", "remove", "legacy-a", "--yes", "--json")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Origem não comprovada", result.stderr)
+        def scenario():
+            self.write(self.target, "original")
+            self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+            removed = self.ok("skills", "remove", "legacy-a", "--yes", "--json")
+            self.ok("skills", "rollback", removed["operation_id"], "--json")
+            # A raiz restaurada nasceu no staging (restore_tree) antes de ser publicada.
+            self.recreate_on_same_inode(
+                "substituta", birthplace=self.home / ".skill-mutations" / "staging"
+            )
+            result = self.cli("skills", "remove", "legacy-a", "--yes", "--json")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Origem não comprovada", result.stderr)
+
+        self.with_reuse(scenario)
 
     def test_readoption_of_the_same_tree_keeps_the_installation(self):
         self.write(self.target, "original")
@@ -228,19 +224,22 @@ class PreviousClientTests(InstallationFixture):
         self.ok("skills", "history")
 
     def test_previous_client_refuses_a_ledger_with_a_new_root_on_a_reused_inode(self):
-        self.write(self.target, "original")
-        if not self.handle_supported():
-            self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD1)")
-        self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
-        self.ok("skills", "unadopt", "legacy-a", "--yes", "--json")
-        if not self.recreate_on_same_inode("substituta"):
-            self.skipTest("o sistema de arquivos não reusou o inode; cenário não reproduzido")
-        self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
-        before = (self.home / "state.db").read_bytes()
-        for args in (("skills", "history"), ("skills", "unadopt", "legacy-a", "--yes", "--json")):
-            with self.subTest(args=args):
-                result = self.old(*args)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertNotIn("incoerente", result.stderr)
-                self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual((self.home / "state.db").read_bytes(), before)
+        def scenario():
+            self.write(self.target, "original")
+            self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+            self.ok("skills", "unadopt", "legacy-a", "--yes", "--json")
+            self.recreate_on_same_inode("substituta")
+            self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+            before = (self.home / "state.db").read_bytes()
+            for args in (
+                ("skills", "history"),
+                ("skills", "unadopt", "legacy-a", "--yes", "--json"),
+            ):
+                with self.subTest(args=args):
+                    result = self.old(*args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("incoerente", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual((self.home / "state.db").read_bytes(), before)
+
+        self.with_reuse(scenario)
