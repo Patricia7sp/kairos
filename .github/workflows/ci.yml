@@ -63,9 +63,16 @@ jobs:
           COVERAGE_FILE: ${{ github.workspace }}/.coverage
           KAIROS_COVERAGE_ROOT: ${{ github.workspace }}
         run: |
-          uv run coverage run -m pytest -q -m "not runtime_live" --deselect tests/test_container.py::RealImageTests
+          uv run coverage run -m pytest -q -rs -m "not runtime_live" --deselect tests/test_container.py::RealImageTests
           uv run coverage combine
           uv run coverage xml
+      # O /tmp pode ser tmpfs (padrão do Ubuntu desde 25.10), que não reusa números
+      # de inode: lá os cenários de identidade do FD-2/FD-3 pulam. Este passo os
+      # roda no disco do runner e falha se ele não reusar inodes (D-FS.FD3).
+      - name: Reuso de inode no disco do runner
+        env:
+          KAIROS_REUSE_TMPDIR: ${{ runner.temp }}
+        run: bash scripts/inode-reuse-tests.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage

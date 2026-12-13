@@ -114,7 +114,8 @@ export KAIROS_COVERAGE_ROOT="$PWD"
 export COVERAGE_PROCESS_START COVERAGE_FILE
 
 run "Testes (unitários, com cobertura)" \
-    "$UV" run coverage run -m pytest -q --deselect tests/test_container.py::RealImageTests
+    "$UV" run coverage run -m pytest -q -rs --deselect tests/test_container.py::RealImageTests
+run "Reuso de inode no disco"  env UV="$UV" bash scripts/inode-reuse-tests.sh
 run "Combinar cobertura"       "$UV" run coverage combine
 run "Relatório de cobertura"   "$UV" run coverage xml
 

@@ -31,3 +31,4 @@ node_modules/
 # Arquivo local para a imagem de desenvolvimento
 .devcontainer/source.tar
 .devcontainer/.source.*
+.ci-tmp/
