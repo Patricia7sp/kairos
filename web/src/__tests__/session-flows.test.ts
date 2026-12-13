@@ -165,6 +165,23 @@ describe("session library", () => {
     expect(root.querySelector(".k-ses__paginacao")?.textContent).toContain("26–27 de 60");
   });
 
+  it("combines the search term and the session status filter", async () => {
+    vi.useFakeTimers();
+    await mount();
+    const search = root.querySelector<HTMLInputElement>("[data-busca-sessoes]")!;
+    const filter = root.querySelector<HTMLSelectElement>("[data-filtro-sessoes]")!;
+    filter.value = "arquivadas";
+    filter.dispatchEvent(new Event("change"));
+    await flush();
+    expect(api.sessoes).toHaveBeenLastCalledWith(expect.objectContaining({ status: "arquivadas" }));
+    search.value = "  Plano semanal  ";
+    search.dispatchEvent(new Event("input"));
+    await vi.runAllTimersAsync();
+    expect(api.sessoes).toHaveBeenLastCalledWith(expect.objectContaining({
+      q: "Plano semanal", status: "arquivadas", offset: 0,
+    }));
+  });
+
   it("cancels pending search debounce when leaving the view", async () => {
     vi.useFakeTimers();
     await mount();

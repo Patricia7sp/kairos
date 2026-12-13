@@ -518,6 +518,7 @@ class InterfaceKairosTests(unittest.TestCase):
             "/ui/styles/components.css",
             "/ui/js/app.js",
             "/ui/js/views/skills.js",
+            "/ui/js/views/session-export.js",
             "/ui/kairos-symbol.svg",
         ):
             with self.subTest(caminho=caminho):
@@ -1057,12 +1058,6 @@ class SessoesInterfaceTests(unittest.TestCase):
     def test_transcricao_le_o_timestamp_que_a_api_entrega(self):
         texto = self.FONTE.read_text(encoding="utf-8")
         self.assertIn("m.created_at", texto)
-
-    def test_interface_expoe_busca_filtro_e_exportacao(self):
-        texto = self.FONTE.read_text(encoding="utf-8")
-        self.assertIn("data-busca-sessoes", texto)
-        self.assertIn("data-filtro-sessoes", texto)
-        self.assertIn("URL.createObjectURL", texto)
 
     def test_interface_pode_alternar_arquivo(self):
         texto = self.FONTE.read_text(encoding="utf-8")
