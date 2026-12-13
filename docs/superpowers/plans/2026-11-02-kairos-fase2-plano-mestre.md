@@ -688,9 +688,33 @@ Verificação: `uv run pytest -q tests/test_task_control_schema.py tests/test_ta
 
 ### E4.4 Primeiro cenário completo
 
-- [ ] Coordenador solicita auditoria de snapshot; executor entrega relatório estruturado; analista resume referências e limites. Código alterado fica como proposta revisável.
-- [ ] Falha de coleta interrompe conclusão de segurança. Saída do filho que pede mais privilégio continua dado e é recusada.
-- [ ] GREEN: AG-01–AG-09, isolamento de artefatos, retomada, orçamento e cancelamento reais.
+- [ ] Coordenador solicita auditoria de snapshot; executor entrega relatório estruturado; analista resume referências e limites. Código alterado fica como proposta revisável. **Parcial:** coordenador e executor sim; analista pendente de decisão (abaixo).
+- [x] Falha de coleta interrompe conclusão de segurança. Saída do filho que pede mais privilégio continua dado e é recusada.
+- [ ] GREEN: AG-01–AG-09, isolamento de artefatos, retomada, orçamento e cancelamento reais. **Parcial:** todos exceto o analista.
+
+Estado (branch `feat/e44-cenario-auditoria`, sem revisão independente nem CI):
+
+- **Papéis no código.** O coordenador é o backend confiável que chama o `TaskService` em nome do operador autenticado, mais a tarefa `runtime` raiz numa sessão vinculada à exportação pela autoridade. O turno dessa raiz é turno de tarefa e não é despachado (gate desde a E4.1, mais `limit_unenforceable` desde a E4.3): o raciocínio do coordenador por LLM não existe. O executor é a coleta delegada (filho `audit`) no worker real. O analista não existe.
+- **Conclusão de segurança** (`TaskService.security_conclusion`, AG-05). Todo filho de coleta é obrigatório. Filho ativo deixa `pending`. Falha de coleta, interrupção, cancelamento, prazo, cobertura parcial ou entrega recusada dão `inconclusive`, com a causa por filho. Só com todos os resultados entregues e cobertura integral a política decide entre `blocking_findings` e `no_blocking_findings`. Nenhum veredito afirma "seguro", e a conclusão não escreve nem muda autoridade.
+- **Cenário ponta a ponta** (`tests/test_multiagent_audit_flow.py`): SQLite, autoridade, exportação, coleta no worker real e runtime real com o App Server fake. Cobre:
+  - percurso limpo e achado bloqueante, sem expor o segredo;
+  - falha de coleta (`SIGKILL`);
+  - saída que pede mais privilégio, recusada como `output_invalid`, sem mudar grants nem o escopo do pai;
+  - retomada sem novo despacho;
+  - orçamento;
+  - cancelamento em árvore com evidência preservada.
+- **Proposta revisável.** No cenário só leitura não há ação de escrita no escopo: o coletor recebe só captura e detectores sobre a exportação, e a saída é dado. O teste confirma o projeto intacto. Nenhum componente gera proposta de correção hoje.
+- **AG-01..AG-09.** AG-01, AG-02, AG-03, AG-07 e AG-09 vêm de E4.1–E4.3. AG-04 vale para a coleta, o único efeito. AG-05, AG-06 (com evidência preservada) e AG-08 (pedido de privilégio) ficam cobertos no cenário.
+
+Decisões pendentes:
+
+1. **Analista.** Opções:
+   - (a) o turno do pai lendo a saída do filho: inviável hoje, pelo mesmo bloqueio das tarefas `runtime`;
+   - (b) um analista determinístico no backend, sem LLM, que gera referências e limites a partir do relatório validado e da conclusão;
+   - (c) um enforcer verificável de `tool_calls` no Codex, que libera (a) e as tarefas `runtime` e exige mudança no runtime.
+
+   Recomendação: (b) agora, declarado como resumo gerado pelo backend, e (a) quando existir executor de tarefas `runtime` com limites impostos.
+2. **Retentativa de coleta.** Todo filho de coleta é obrigatório, então um filho interrompido mantém a conclusão `inconclusive` mesmo depois de uma nova coleta bem-sucedida. Fazer uma retentativa substituir a anterior exige marcar a relação de substituição, o que é decisão de desenho.
 
 Verificação: tests/test_task_lifecycle.py, test_task_authority.py, test_task_recovery.py e test_multiagent_audit_flow.py, mais regressões reais do runtime/worker. Commits por persistência, política, lifecycle e cenário. Gate E4: cenário ponta a ponta e tentativas de escalada recusadas, revisão independente e CI/imagem pertinentes.
 
