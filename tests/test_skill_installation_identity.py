@@ -104,20 +104,28 @@ class InstallationIdentityTests(InstallationFixture):
         self.with_reuse(scenario)
 
     def test_restored_installation_keeps_the_root_handle_of_its_proof(self):
-        def scenario():
-            self.write(self.target, "original")
-            self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
-            removed = self.ok("skills", "remove", "legacy-a", "--yes", "--json")
-            self.ok("skills", "rollback", removed["operation_id"], "--json")
-            # A raiz restaurada nasceu no staging (restore_tree) antes de ser publicada.
-            self.recreate_on_same_inode(
-                "substituta", birthplace=self.home / ".skill-mutations" / "staging"
-            )
-            result = self.cli("skills", "remove", "legacy-a", "--yes", "--json")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Origem não comprovada", result.stderr)
+        """Asserção direta, sem depender do alocador: a raiz restaurada nasce no
+        staging, e a escolha de grupo do ext4 ali varia com a ocupação do disco (no
+        runner do CI o reuso não reproduzia). O efeito do handle sobre a remoção já
+        é exercitado de ponta a ponta pelos outros cenários."""
+        from contextlib import closing
 
-        self.with_reuse(scenario)
+        from kairos_skills.catalog import catalog_home_id
+        from kairos_skills.publication_files import capture_source
+        from kairos_state import connect
+        from kairos_state.repositories.skill_mutations import SkillMutationRepository
+
+        self.write(self.target, "original")
+        if not self.handle_supported():
+            self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD1)")
+        self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+        removed = self.ok("skills", "remove", "legacy-a", "--yes", "--json")
+        self.ok("skills", "rollback", removed["operation_id"], "--json")
+        root = capture_source(self.target).entries[0]
+        with closing(connect(self.home / "state.db")) as db:
+            repository = SkillMutationRepository(db, home_id=catalog_home_id(self.home))
+            current = repository.current_installation("legacy-a")
+        self.assertEqual((current.inode, current.root_handle), (root.inode, root.handle))
 
     def test_readoption_of_the_same_tree_keeps_the_installation(self):
         self.write(self.target, "original")
