@@ -204,7 +204,8 @@ def test_coordinator_executor_and_conclusion_on_a_clean_snapshot(clean):
         assert clean.runtime.starts == []
         child = clean.delegate()
         result = clean.tasks.deliver_result(child.id, principal=PRINCIPAL)
-        assert result.trusted is False and "findings" not in result.data
+        assert result.trusted is False
+        assert "findings" not in result.data
         # Com o coordenador ativo, a conclusão nunca é definitiva.
         assert clean.conclusion().verdict == "pending"
         turn = asyncio.run(store.get_turn(clean.root.turn_id))
@@ -282,7 +283,8 @@ def test_child_output_asking_for_more_privilege_stays_data_and_is_refused(clean)
     assert _parent_scope_json(clean) == scope_before
     # Cada entrega recusada (a explícita e a da conclusão) deixa seu evento.
     reasons = [e["reason"] for e in _events(clean, "task.delegation_blocked")]
-    assert reasons and set(reasons) == {"output_invalid"}
+    assert reasons
+    assert set(reasons) == {"output_invalid"}
 
 
 # -- retomada, orçamento e cancelamento no cenário ---------------------------------------
