@@ -27,6 +27,11 @@ _REQUIRED = {
     AuditProfile.DEPENDENCY_ADVISORIES: ("dependency_inventory", "dependency_advisories"),
     AuditProfile.RUNTIME_CONFIG: ("runtime_configuration", "runtime_isolation"),
 }
+#: Perfis que o AuditService executa de fato (fonte única do anúncio). Os
+#: perfis da E1.3 (`dependency_advisories`, `runtime_config`) têm coletores,
+#: mas não estão ligados ao serviço — ver D-SEC.E13; nenhuma superfície os
+#: oferece como ativos enquanto não entrarem aqui.
+SERVICE_PROFILES = frozenset({AuditProfile.SNAPSHOT_STATIC})
 PROFILE_VERSION = 1
 
 

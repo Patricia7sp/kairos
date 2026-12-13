@@ -94,23 +94,34 @@ MAX_STALL_SECONDS = 86400
 #: Sobre a coleta de recuperação: contar além disto não informa mais nada.
 _MAX_MISSED = 100_000
 
+
+def _served(profiles: tuple[str, ...]) -> bool:
+    """Todos os perfis da agenda são executados pelo AuditService (``SERVICE_PROFILES``)."""
+    from kairos_security.policy import SERVICE_PROFILES
+
+    return all(profile in {str(p) for p in SERVICE_PROFILES} for profile in profiles)
+
+
 #: Agendas propostas. Nascem **desativadas**; ativar exige o grant vigente.
-#: A ampla depende de perfis que o AuditService ainda não oferece
-#: (``dependency_advisories``, ``runtime_config``) e é recusada até lá —
-#: rodar o perfil leve sob o nome "ampla" seria alegar cobertura inexistente.
+#: ``available`` deriva de ``SERVICE_PROFILES``: a ampla depende de perfis que
+#: o AuditService ainda não executa (``dependency_advisories``,
+#: ``runtime_config``; D-SEC.E13) e é recusada até lá — rodar o perfil leve sob
+#: o nome "ampla" seria alegar cobertura inexistente.
+_SCHEDULES: Mapping[str, tuple[Mapping[str, str], tuple[str, ...]]] = {
+    "diaria-leve": ({"kind": "cron", "expr": "0 6 * * *"}, (_PROFILE,)),
+    "semanal-ampla": (
+        {"kind": "cron", "expr": "0 5 * * 1"},
+        (_PROFILE, "dependency_advisories", "runtime_config"),
+    ),
+}
 PROPOSALS: Mapping[str, Mapping[str, Any]] = {
-    "diaria-leve": {
-        "schedule": {"kind": "cron", "expr": "0 6 * * *"},
-        "profiles": (_PROFILE,),
+    name: {
+        "schedule": schedule,
+        "profiles": profiles,
         "enabled": False,
-        "available": True,
-    },
-    "semanal-ampla": {
-        "schedule": {"kind": "cron", "expr": "0 5 * * 1"},
-        "profiles": (_PROFILE, "dependency_advisories", "runtime_config"),
-        "enabled": False,
-        "available": False,
-    },
+        "available": _served(profiles),
+    }
+    for name, (schedule, profiles) in _SCHEDULES.items()
 }
 
 DEFAULT_PROMPT = (
@@ -605,7 +616,11 @@ def validate_security_monitor(monitor: object) -> dict:
         "profile",
     }:
         raise ValueError("monitor de auditoria inválido")
-    if monitor["type"] != MONITOR_TYPE or monitor["profile"] != _PROFILE:
+    if (
+        monitor["type"] != MONITOR_TYPE
+        or monitor["profile"] != _PROFILE
+        or not _served((monitor["profile"],))
+    ):
         raise ValueError("monitor de auditoria inválido")
     principal, project, revision = monitor["principal"], monitor["project"], monitor["revision"]
     if not isinstance(principal, str) or not _IDENT.fullmatch(principal):

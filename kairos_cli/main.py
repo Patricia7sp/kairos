@@ -126,7 +126,9 @@ def _cron_audit_args(subcommand: str, parser) -> None:
             help="Destino 'plataforma:destino' do alerta (obrigatório; ex.: telegram:operadora)",
         )
         timing = parser.add_mutually_exclusive_group(required=True)
-        timing.add_argument("--proposal", choices=sorted(PROPOSALS), help="Agenda proposta")
+        # Só as propostas cujos perfis o AuditService executa (SERVICE_PROFILES).
+        available = sorted(name for name, item in PROPOSALS.items() if item["available"])
+        timing.add_argument("--proposal", choices=available, help="Agenda proposta")
         timing.add_argument("--every", type=int, help="Intervalo em minutos")
         timing.add_argument("--expr", help="Expressão cron de cinco campos, em UTC")
     elif subcommand == "audit-activate":
