@@ -15,7 +15,7 @@ from test_cron_security_monitor import Service, make_due
 
 from kairos_cron.audit_bridge import AuditBridge, decode_outcome
 from kairos_cron.scheduler import Scheduler
-from kairos_cron.security_monitor import security_status
+from kairos_cron.security_monitor import occurrence_key, security_status
 from kairos_runtime.client import RuntimeClient
 
 #: Fixture da suíte da ponte (autoridade, `AuditService` e SQLite reais).
@@ -255,3 +255,69 @@ def test_ancora_configurada_e_inutilizavel_desliga_a_ponte_com_log(
             os.chmod(anchor, 0o700)
     assert "âncora de auditoria" in caplog.text
     assert str(anchor) not in caplog.text
+
+
+# -- 8. broker morto no meio da coleta não prende a vaga --------------------
+
+
+def _die_during_collection(broker, monkeypatch, key):
+    """Simula o broker morto (SIGKILL) com a coleta registrada e a vaga tomada."""
+    from kairos_security.service import AuditService
+
+    class Dies(BaseException):
+        pass
+
+    def die(*_args, **_kwargs):
+        raise Dies()
+
+    service = AuditService(broker.authority, broker.home / "state.db", anchor=base_anchor(broker))
+    service._run_snapshot = inline_snapshot  # a morte acontece neste processo
+    capture = broker.authority.capture
+    monkeypatch.setattr(broker.authority, "capture", die)
+    with pytest.raises(Dies):
+        service.submit(principal=PRINCIPAL, idempotency_key=key, **broker.selectors)
+    monkeypatch.setattr(broker.authority, "capture", capture)
+
+
+def _tick_with_new_broker(broker, now):
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=30)
+        _host, server = await _serve(broker.home, bridge)
+        try:
+            await Scheduler(broker.home, Service(), audit_process="web").tick(now=now)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(run())
+    return security_status(broker.store.get(broker.job["id"]))
+
+
+def test_coleta_morta_de_outra_chave_nao_prende_a_vaga_no_reinicio(broker, monkeypatch):
+    _die_during_collection(
+        broker, monkeypatch, occurrence_key("outro-job", "2026-01-01T00:00:00+00:00")
+    )
+    # A admissão nova toma a trava exclusiva do coletor: reconcilia a morta
+    # como `interrupted` e libera a vaga na mesma transação.
+    status = _tick_with_new_broker(broker, _due(broker))
+    assert status["last_outcome"] == "no_change"
+    assert status["summary"]["execution_state"] == "completed"
+
+
+def test_coleta_morta_da_mesma_ocorrencia_vira_interrompida_e_a_seguinte_coleta(
+    broker, monkeypatch
+):
+    now = _due(broker)
+    due = broker.store.get(broker.job["id"])["next_run_at"]
+    _die_during_collection(broker, monkeypatch, occurrence_key(broker.job["id"], due))
+    status = _tick_with_new_broker(broker, now)
+    assert status["summary"]["failure"] == "audit_interrupted"
+    later = now + timedelta(hours=1)
+    make_due(broker.store, broker.job["id"], later)
+    status = _tick_with_new_broker(broker, later)
+    assert status["summary"]["failure"] is None
+    assert status["summary"]["execution_state"] == "completed"
+
+
+def base_anchor(broker):
+    return broker.home.parent / "admin"
