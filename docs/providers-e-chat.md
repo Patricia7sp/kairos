@@ -91,6 +91,17 @@ que também aparece na página **Conversas**.
 Você pode fixar outra conversa sem sair da atual nem perder o rascunho.
 Para devolver a conversa à ordem por data, use **Desafixar** no mesmo menu.
 
+## Exportar uma conversa pelo chat
+
+Abra o histórico e escolha **⋯ → Exportar…** na conversa que deseja salvar.
+Confira o título e escolha **Exportar Markdown** para ler o texto ou **Exportar
+JSON** para obter os dados da sessão e as mensagens em formato estruturado.
+O navegador baixa o arquivo sem trocar de conversa nem incluir rascunhos.
+
+O arquivo contém o histórico salvo no servidor e pode incluir informações
+privadas. Confira o conteúdo antes de compartilhar. O download não cria um
+link público.
+
 ## Consumo por conversa
 
 No chat comum, abra **Consumo** ao lado do seletor de modelos. O painel

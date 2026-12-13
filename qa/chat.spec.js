@@ -1,3 +1,4 @@
+const { readFile } = require('node:fs/promises');
 const { test, expect } = require('./servidor');
 test.use({ chatLocal: true, actionTimeout: 20000 });
 test.setTimeout(180000);
@@ -24,7 +25,40 @@ function prepararFala() {
   } });
 }
 
-async function testarFixacao(page, info, abrirHistorico) {
+async function testarExportacao(page, info, id, acionar) {
+  const dialogo = page.getByRole('dialog', { name: 'Exportar conversa' });
+  const baixar = async (formato, extensao) => {
+    await acionar('Exportar…');
+    await expect(dialogo).toContainText('Plano semanal');
+    await expect(dialogo.getByRole('button', { name: 'Cancelar' })).toBeInViewport();
+    expect(await dialogo.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    if (formato === 'Markdown') await page.screenshot({ path: info.outputPath('exportar.png') });
+    const [arquivo] = await Promise.all([
+      page.waitForEvent('download', { timeout: 15000 }),
+      dialogo.getByRole('button', { name: `Exportar ${formato}` }).click(),
+    ]);
+    await expect(dialogo).toBeHidden();
+    expect(arquivo.suggestedFilename()).toBe(`kairos-session-${id}.${extensao}`);
+    const texto = await readFile(await arquivo.path(), 'utf8');
+    expect(texto).not.toContain('Planejar a próxima viagem');
+    expect(texto).not.toContain('Consultar os horários');
+    return texto;
+  };
+  const markdown = await baixar('Markdown', 'md');
+  expect(markdown).toContain('# Plano semanal');
+  expect(markdown).toContain('Primeira linha\nSegunda linha');
+  expect(markdown).toContain('Resposta 2 de qa/segundo:free');
+  const dados = JSON.parse(await baixar('JSON', 'json'));
+  expect(dados.session).toMatchObject({ id, title: 'Plano semanal' });
+  expect(dados.messages.filter(m => m.role === 'user').map(m => m.content)).toEqual([
+    'Primeira linha\nSegunda linha', 'Rascunho em andamento',
+  ]);
+  expect(dados.messages).toContainEqual(expect.objectContaining({
+    role: 'assistant', content: 'Resposta 2 de qa/segundo:free',
+  }));
+}
+
+async function testarHistorico(page, info, abrirHistorico) {
   const campo = page.locator('[data-chat-form] textarea');
   const conversas = page.locator('[data-session-list] [data-session-id]');
   await campo.fill('Planejar a próxima viagem');
@@ -62,6 +96,9 @@ async function testarFixacao(page, info, abrirHistorico) {
   };
   await alterarEReabrir('Fixar', true);
   await page.screenshot({ path: info.outputPath('fixada.png') });
+  await testarExportacao(page, info, anterior, acionar);
+  await verificar(true);
+  await expect(menu.locator('summary')).toBeFocused();
   await alterarEReabrir('Desafixar', false);
   await conversas.nth(1).click();
 }
@@ -173,7 +210,7 @@ test('chat com serviço real, provedor HTTP local e histórico após F5', async 
   await expect(page.locator('[data-conversation-usage]')).toContainText('Nenhum consumo registrado');
   await expect(page.locator('[data-usage-input], [data-usage-output]')).toHaveCount(0);
   await fecharContexto();
-  await testarFixacao(page, info, abrirHistorico);
+  await testarHistorico(page, info, abrirHistorico);
   await expect(historico).toContainText('Resposta 2 de qa/segundo:free');
   await verificarConsumo();
   await fecharContexto();

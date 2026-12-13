@@ -1,5 +1,6 @@
 import { icons } from "../icons.js";
 import { api } from "../api.js";
+import { exportarMarkdown, exportarSessao } from "./session-export.js";
 import { normalSession, otherDrafts, loadSelection } from "./chat-state.js";
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) =>
@@ -22,12 +23,66 @@ export const sessionsNavMarkup = (sessions) => `${sessions.filter(normalSession)
         <li><button type="button" role="menuitem" data-menu-action="rename">Renomear</button></li>
         <li><button type="button" role="menuitem" data-menu-action="pin">${session.pinned ? "Desafixar" : "Fixar"}</button></li>
         <li><button type="button" role="menuitem" data-menu-action="share">Compartilhar</button></li>
+        <li><button type="button" role="menuitem" data-menu-action="export" aria-haspopup="dialog">Exportar…</button></li>
         <li><button type="button" role="menuitem" data-menu-action="archive">Arquivar</button></li>
         <li><button type="button" role="menuitem" data-menu-action="delete" class="k-chat__menu--perigo">Excluir</button></li>
       </ul>
     </details>
   </div>`
 ).join("") || "<p>Nenhuma conversa ainda.</p>"}`;
+
+export function openChatExport(chat, session) {
+  const { id } = session;
+  const controller = new AbortController();
+  const dialog = document.createElement("dialog");
+  dialog.className = "k-dialog k-chat-export";
+  dialog.setAttribute("aria-labelledby", "chat-export-title");
+  dialog.setAttribute("aria-describedby", "chat-export-session");
+  dialog.innerHTML = `
+    <header class="k-dialog__head"><h2 id="chat-export-title">Exportar conversa</h2></header>
+    <div class="k-dialog__body k-field">
+      <p id="chat-export-session">${esc(sessionTitle(session))}</p>
+      <button type="button" class="k-btn" data-exportar-markdown>Exportar Markdown</button>
+      <button type="button" class="k-btn" data-exportar-sessao>Exportar JSON</button>
+      <div role="status"></div>
+      <button type="button" class="k-btn k-btn--ghost" data-export-cancel>Cancelar</button>
+    </div>`;
+  const status = dialog.querySelector("[role=status]");
+  const formats = dialog.querySelectorAll("[data-exportar-markdown], [data-exportar-sessao]");
+  const active = () => dialog.open && dialog.isConnected && !controller.signal.aborted;
+
+  async function download(exportar) {
+    for (const button of formats) button.disabled = true;
+    status.textContent = "Preparando arquivo…";
+    try {
+      const [detail, payload] = await Promise.all([
+        api.sessao(id, controller.signal), api.mensagens(id, controller.signal),
+      ]);
+      if (!active()) return;
+      if (detail?.id !== id || !normalSession(detail) || detail.execution_kind !== "model"
+          || payload?.session_id !== id || payload.execution_kind !== "model" || !Array.isArray(payload.messages)) {
+        throw new Error("O servidor não confirmou os dados da conversa.");
+      }
+      exportar(detail, payload.messages);
+      dialog.close();
+    } catch (error) {
+      if (!active()) return;
+      status.textContent = `Não foi possível exportar a conversa. ${error.message}`;
+      for (const button of formats) button.disabled = false;
+    }
+  }
+
+  dialog.querySelector("[data-exportar-markdown]").addEventListener("click", () => download(exportarMarkdown));
+  dialog.querySelector("[data-exportar-sessao]").addEventListener("click", () => download(exportarSessao));
+  dialog.querySelector("[data-export-cancel]").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => {
+    controller.abort();
+    dialog.remove();
+  }, { once: true });
+  chat.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
 
 export function createChatHistory(chat, page, { currentId, onUpdate, disposed }) {
   const search = chat.querySelector("[data-session-search]");

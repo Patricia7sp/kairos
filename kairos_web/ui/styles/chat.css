@@ -120,7 +120,11 @@
 .k-chat__scroll [data-draft-id] { width: 100%; color: var(--k-accent); }
 .k-chat__scroll small { font-size: var(--k-size-xs); }
 .k-chat__scroll nav > p { margin-top: 1rem; color: var(--k-text-3); text-align: center; }
-.k-chat__scroll .k-chat__session-row:has(details[open]) { margin-bottom: 13rem; }
+.k-chat__scroll .k-chat__session-row:has(details[open]) { margin-bottom: 16rem; }
+
+.k-chat-export { width: min(24rem, 94vw); margin: auto; overflow-wrap: anywhere; }
+.k-chat-export .k-btn { min-height: 2.75rem; }
+.k-chat-export [role=status]:empty { display: none; }
 
 .k-chat:not(.k-chat--protected) .k-chat__conversation {
   grid-template-rows: auto minmax(0, 1fr) auto auto auto;
