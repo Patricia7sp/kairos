@@ -7,8 +7,9 @@ from threading import Event
 
 import test_cron_audit_broker as base
 from test_audit_service import PRINCIPAL
-from test_cron_audit_broker import _serve
+from test_cron_audit_broker import _due, _serve
 from test_cron_audit_broker_review import _key, _params, _slow
+from test_cron_security_monitor import Service
 
 from kairos_cron.audit_bridge import AuditBridge
 from kairos_cron.scheduler import Scheduler
@@ -50,6 +51,20 @@ def _new_grant(broker):
         broker.selectors["revision"],
         expires=int(time.time()) + 120,
     )
+
+
+# -- 1. cadastro de outra montagem e episódio novo na ativação --------------
+
+
+def test_cadastro_de_outra_montagem_tem_codigo_proprio_e_sem_vazamento(broker):
+    _move_registration(broker)
+    llm = Service()
+    status = _tick(broker, _due(broker), llm)
+    assert status["summary"]["failure"] == "audit_project_registration_stale"
+    assert len(llm.envelopes) == 1
+    content = llm.envelopes[0].content
+    assert "audit_project_registration_stale" in content
+    assert "outro-boot" not in content and str(broker.home) not in content
 
 
 # -- 3. mutações sobreviventes da ponte -----------------------------------

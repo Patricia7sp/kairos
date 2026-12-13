@@ -524,7 +524,12 @@ class Scheduler:
             reason = (
                 "target_unavailable"
                 if change.failure
-                in ("authority_denied", "audit_activation_missing", "audit_activation_stale")
+                in (
+                    "authority_denied",
+                    "audit_activation_missing",
+                    "audit_activation_stale",
+                    "audit_project_registration_stale",
+                )
                 or change.failure.startswith("audit_unavailable")
                 else "detector_failed"
             )

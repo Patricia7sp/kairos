@@ -235,9 +235,20 @@ class AuditBridge:
 
     async def _resolve_grant(self, values: dict[str, str]) -> dict | None:
         """O grant vigente do digest, com prazo; recusa ou espera, ou ``None``."""
-        from kairos_cron.security_monitor import _activated_read_grant
+        from kairos_cron.security_monitor import (
+            REGISTRATION_STALE,
+            _activated_read_grant,
+            _registration_stale,
+        )
 
         try:
+            if await asyncio.to_thread(
+                _registration_stale,
+                self.backend.authority,
+                values["project"],
+                lock_timeout=self.authority_timeout,
+            ):
+                return {"outcome": "failure", "code": REGISTRATION_STALE, "run_id": None}
             grant, any_current = await asyncio.to_thread(
                 _activated_read_grant,
                 self.backend.authority,
