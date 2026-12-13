@@ -204,3 +204,23 @@ class AdmissionControl:
     reason: str | None
     #: Raízes cujo cancelamento falhou na última pausa; as demais seguiram.
     failures: tuple[str, ...] = ()
+
+
+#: Vereditos da conclusão de segurança do pai (AG-05). Nenhum é "seguro":
+#: ``no_blocking_findings`` só diz que a política não bloqueou com cobertura
+#: integral; ``inconclusive`` é visível e nunca vira resumo tranquilizador.
+SECURITY_VERDICTS = frozenset(
+    {"pending", "inconclusive", "blocking_findings", "no_blocking_findings"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SecurityConclusion:
+    """Conclusão do pai sobre os filhos de coleta, a partir das fontes validadas."""
+
+    task_id: str
+    verdict: str
+    #: ``(tarefa, código)`` de cada filho que impede a conclusão.
+    causes: tuple[tuple[str, str], ...] = ()
+    #: ``(tarefa, coleta)`` dos resultados entregues e usados na conclusão.
+    references: tuple[tuple[str, str], ...] = ()

@@ -31,6 +31,7 @@ from kairos_integration.task_contract import (
     AuditTaskRequest,
     ChildContext,
     ChildResult,
+    SecurityConclusion,
     TaskReference,
     TaskStatus,
     TreeStatus,
@@ -536,6 +537,51 @@ class TaskService:
         else:
             state, cause = states[task_id], None
         return TreeStatus(task_id, state, cause, requested, MappingProxyType(states))
+
+    def security_conclusion(
+        self, task_id: str, *, principal: str, grant: str
+    ) -> SecurityConclusion:
+        """Conclusão de segurança do pai (AG-05), só com filhos validados.
+
+        Todo filho de coleta é obrigatório. Filho ativo deixa a conclusão
+        ``pending``; falha de coleta, interrupção, cancelamento, prazo,
+        cobertura parcial ou entrega recusada tornam a conclusão
+        ``inconclusive``, com a causa por filho, e nunca produzem um resumo
+        tranquilizador. Só com todos os resultados entregues e cobertura
+        integral a política decide entre ``blocking_findings`` e
+        ``no_blocking_findings``. A conclusão não escreve nada e não muda
+        autoridade.
+        """
+        with _storage_errors():
+            members, _requested_at = self._tasks.tree(task_id, principal)
+        children = [member for member in members if member["kind"] == "audit"]
+        causes, references, outcomes, pending = [], [], [], False
+        for child in children:
+            status = self.status(child["id"], principal=principal, grant=grant)
+            if status.state == "running":
+                pending = True
+                continue
+            if status.state != "succeeded":
+                causes.append((child["id"], status.cause or status.state))
+                continue
+            try:
+                result = self.deliver_result(child["id"], principal=principal)
+            except DelegationDenied as exc:
+                causes.append((child["id"], exc.code))
+                continue
+            references.append((child["id"], result.audit_run_id))
+            outcomes.append(result.policy_outcome)
+        if pending:
+            verdict = "pending"
+        elif causes or not children:
+            verdict = "inconclusive"
+            if not children:
+                causes.append((task_id, "no_collection"))
+        elif all(outcome == "pass" for outcome in outcomes):
+            verdict = "no_blocking_findings"
+        else:
+            verdict = "blocking_findings"
+        return SecurityConclusion(task_id, verdict, tuple(causes), tuple(references))
 
     def _denial_code(self, task, *, expired: bool = True) -> str:
         if expired and task.deadline <= time.time():
