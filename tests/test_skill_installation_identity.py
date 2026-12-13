@@ -13,7 +13,9 @@ from pathlib import Path
 SKILL = "---\nname: {name}\ndescription: Skill legada de teste.\n---\n# {body}\n"
 
 
-class InstallationIdentityTests(unittest.TestCase):
+class InstallationFixture(unittest.TestCase):
+    """Helpers: home temporário, CLI atual e recriação no mesmo inode."""
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.home = self.root / "home"
@@ -86,6 +88,8 @@ class InstallationIdentityTests(unittest.TestCase):
         finally:
             os.close(fd)
 
+
+class InstallationIdentityTests(InstallationFixture):
     def test_replaced_tree_reusing_the_root_inode_is_not_the_adopted_installation(self):
         self.adopted_then_replaced()
         result = self.cli("skills", "remove", "legacy-a", "--yes", "--json")
@@ -179,3 +183,64 @@ class InstallationProofPersistenceTests(unittest.TestCase):
         self.assertNotIn("root_handle", stored)
         self.assertEqual(InstallationProof(**stored), proof)
         self.assertIsNone(InstallationProof(**stored).root_handle)
+
+
+class PreviousClientTests(InstallationFixture):
+    """Atualização e reversão com o cliente real da main do FD-2 (schema 20)."""
+
+    def setUp(self):
+        super().setUp()
+        provenance = Path(__file__).resolve().parents[1] / (
+            ".superpowers/test-fixtures/skill-client-v20/provenance.json"
+        )
+        self.assertTrue(
+            provenance.is_file(), "Fixture v20 ausente: execute scripts/prepare-skill-v20-client.sh"
+        )
+        self.old_python = json.loads(provenance.read_text())["python"]
+
+    def old(self, *args):
+        return subprocess.run(
+            [
+                self.old_python,
+                "-I",
+                "-c",
+                "from kairos_cli.main import main; raise SystemExit(main())",
+                *args,
+            ],
+            cwd=self.root,
+            env={**os.environ, "KAIROS_HOME": str(self.home)},
+            input="",
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=120,
+        )
+
+    def test_upgrade_keeps_a_ledger_written_by_the_previous_client(self):
+        self.write(self.target, "original")
+        self.write(self.home / "skills" / "legacy-b", "outra")
+        for args in (("skills", "adopt", "legacy-a", "--yes", "--json"),):
+            self.assertEqual(self.old(*args).returncode, 0)
+        removed = json.loads(self.old("skills", "remove", "legacy-a", "--yes", "--json").stdout)
+        self.ok("skills", "rollback", removed["operation_id"], "--json")
+        self.ok("skills", "adopt", "legacy-b", "--yes", "--json")
+        self.ok("skills", "remove", "legacy-b", "--yes", "--json")
+        self.ok("skills", "history")
+
+    def test_previous_client_refuses_a_ledger_with_a_new_root_on_a_reused_inode(self):
+        self.write(self.target, "original")
+        if not self.handle_supported():
+            self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD1)")
+        self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+        self.ok("skills", "unadopt", "legacy-a", "--yes", "--json")
+        if not self.recreate_on_same_inode("substituta"):
+            self.skipTest("o sistema de arquivos não reusou o inode; cenário não reproduzido")
+        self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+        before = (self.home / "state.db").read_bytes()
+        for args in (("skills", "history"), ("skills", "unadopt", "legacy-a", "--yes", "--json")):
+            with self.subTest(args=args):
+                result = self.old(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("incoerente", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual((self.home / "state.db").read_bytes(), before)
