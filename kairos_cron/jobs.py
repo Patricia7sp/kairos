@@ -333,6 +333,11 @@ class JobStore:
                         raw["activation"] = None
                 if state is not None:
                     state["activation"] = None if paused else activation
+                    if not paused and state.get("summary") and state["summary"].get("failure"):
+                        # A ativação abre um episódio novo: a falha seguinte
+                        # alerta de novo, mesmo com o mesmo código. Achados e
+                        # cobertura ficam como estão (falha não é evidência).
+                        state["summary"] = {**state["summary"], "failure": None}
                     job["monitor_state"] = validate_monitor_state(state, kind="security_audit")
             self._write(document)
         if paused and was_active and monitor_type(job) == "security_audit":

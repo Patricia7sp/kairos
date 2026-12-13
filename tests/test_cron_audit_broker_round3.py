@@ -3,17 +3,18 @@ destino de entrega obrigatório e mutações sobreviventes da ponte."""
 
 import asyncio
 import time
+from datetime import timedelta
 from threading import Event
 
 import test_cron_audit_broker as base
 from test_audit_service import PRINCIPAL
 from test_cron_audit_broker import _due, _serve
 from test_cron_audit_broker_review import _key, _params, _slow
-from test_cron_security_monitor import Service
+from test_cron_security_monitor import Service, make_due
 
 from kairos_cron.audit_bridge import AuditBridge
 from kairos_cron.scheduler import Scheduler
-from kairos_cron.security_monitor import security_status
+from kairos_cron.security_monitor import activate_security_audit_job, security_status
 from kairos_runtime.client import RuntimeClient
 
 #: Fixture da suíte da ponte (autoridade, `AuditService` e SQLite reais).
@@ -65,6 +66,27 @@ def test_cadastro_de_outra_montagem_tem_codigo_proprio_e_sem_vazamento(broker):
     content = llm.envelopes[0].content
     assert "audit_project_registration_stale" in content
     assert "outro-boot" not in content and str(broker.home) not in content
+
+
+def test_reativacao_comeca_episodio_novo_e_o_alerta_reaparece(broker):
+    llm = Service()
+    start = _due(broker)
+    assert _tick(broker, start, llm)["summary"]["failure"] is None
+    _move_registration(broker)
+    for hour in (1, 2):
+        moment = start + timedelta(hours=hour)
+        make_due(broker.store, broker.job["id"], moment)
+        _tick(broker, moment, llm)
+    assert len(llm.envelopes) == 1  # a mesma falha repetida não realerta
+    # Reativação inócua (grant novo, cadastro ainda de outra montagem).
+    activate_security_audit_job(
+        broker.store, broker.authority, broker.job["id"], grant=_new_grant(broker)
+    )
+    later = start + timedelta(hours=3)
+    make_due(broker.store, broker.job["id"], later)
+    status = _tick(broker, later, llm)
+    assert status["summary"]["failure"] == "audit_project_registration_stale"
+    assert len(llm.envelopes) == 2  # a ativação abriu um episódio novo
 
 
 # -- 3. mutações sobreviventes da ponte -----------------------------------
