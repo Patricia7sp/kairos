@@ -863,34 +863,46 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     form.elements.content.focus();
   };
 
+  const toggleSessionPin = async (id) => {
+    pinning.add(id);
+    updateNavigation();
+    try {
+      await historyPanel.togglePin(id);
+    } finally {
+      pinning.delete(id);
+      if (!disposed) updateNavigation();
+    }
+  };
+
   const handleSessionMenu = async (id, action) => {
     if (busy || savingModel || protectedMode || disposed || pinning.has(id)) return;
-    if (action === "pin") {
-      pinning.add(id);
-      updateNavigation();
-      try {
-        await historyPanel.togglePin(id);
-      } finally {
-        pinning.delete(id);
-        if (!disposed) updateNavigation();
-      }
-      return;
-    }
     try {
-      if (action === "rename") {
-        const atual = historyPanel.find(id);
-        const resposta = prompt("Renomear conversa:", atual?.title || "");
-        if (resposta === null) return;
-        const nome = resposta.trim().slice(0, 120);
-        await api.renomearSessao(id, nome || null);
-      } else if (action === "archive") {
-        await api.atualizarSessao(id, { archived: true });
-      } else if (action === "share") {
-        await abrirDialogoCompartilhamento(id);
-      } else if (action === "delete") {
-        const confirma = confirm("Excluir esta conversa? As mensagens serão apagadas e esta ação não pode ser desfeita.");
-        if (!confirma) return;
-        await api.excluirSessao(id);
+      switch (action) {
+        case "pin":
+          await toggleSessionPin(id);
+          return;
+        case "rename": {
+          const atual = historyPanel.find(id);
+          const resposta = prompt("Renomear conversa:", atual?.title || "");
+          if (resposta === null) return;
+          const nome = resposta.trim().slice(0, 120);
+          await api.renomearSessao(id, nome || null);
+          break;
+        }
+        case "archive":
+          await api.atualizarSessao(id, { archived: true });
+          break;
+        case "share":
+          await abrirDialogoCompartilhamento(id);
+          break;
+        case "delete": {
+          const confirma = confirm("Excluir esta conversa? As mensagens serão apagadas e esta ação não pode ser desfeita.");
+          if (!confirma) return;
+          await api.excluirSessao(id);
+          break;
+        }
+        default:
+          return;
       }
       if (disposed) return;
       if (action === "archive" || action === "delete") {
