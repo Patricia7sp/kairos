@@ -3138,9 +3138,27 @@ espera:
   memória (`ledger_accepts_handles`). Isso cobre a sessão de publicação, que
   migra só até 11: um banco que ainda não está em 20 nunca recebe a chave nova,
   e o registro fica protegido só por `(dispositivo, inode)`.
-- O `metadata.json` de remoção de plugins tem versão própria: continua na 1,
-  idêntica à anterior, quando a prova não traz handle, e passa à 2 quando
-  traz. O leitor anterior recusa a 2 como `corrupt`.
+- O `metadata.json` de remoção de plugins é gravado sempre na versão 1, sem
+  handle. A remoção de plugins não passa pelo banco, então o schema 20 não a
+  protege; uma versão 2 faria o código anterior recusar a remoção de *qualquer*
+  plugin depois da reversão ("Formato da prova de remoção inválido"). O ganho de
+  identidade ali não paga esse custo: a identidade com geração na remoção de
+  plugins fica para o FD-3, com um esquema de reversão próprio. A leitura da
+  versão 2 continua aceita, para homes em que uma versão intermediária desta
+  mudança já a gravou.
+- **Reversão é de mão única para o produto inteiro.** A migração 20 roda na
+  primeira operação que chama `migrate` (início do serviço, `doctor`, qualquer
+  escrita de skills), e depois dela o código anterior recusa o banco todo, não
+  só o ledger de skills: o `migrate` dele responde "schema futuro não
+  suportado". Voltar a uma versão anterior exige restaurar um backup feito antes
+  da atualização.
+- **Leitura confere a versão antes das provas.** No lado novo,
+  `require_known_schema` recusa um ledger gravado por um Kairos mais novo em
+  `database_connection` e na leitura do repositório, com mensagem própria e sem
+  tocar no banco. O código anterior não tem essa checagem no caminho de leitura
+  e não pode ser corrigido retroativamente: depois da reversão, `skills history`
+  nele lê as provas, tropeça no formato e responde "Ledger de skills
+  incoerente", ainda sem alterar o banco. As escritas dele recusam pela versão.
 - Um backup gerado antes da atualização (schema 18) restaura e é migrado na
   primeira escrita, como qualquer banco anterior. Os testes usam o cliente real
   da base (`scripts/prepare-skill-v18-client.sh`, revisão `a453098`).
@@ -3169,7 +3187,9 @@ Inventário de `(st_dev, st_ino)` como identidade fora da prova:
   `kairos_skills/adoptions.py`, `adoption_recovery.py`, `removal_origin.py:205`,
   `publication_contract.py:160`); identidade de diretório de uma criação
   (`kairos_skills/mutation_io.py`, que compara o diretório aberto com
-  `identity.directory_dev`/`directory_ino` vindos do ledger); identidade de projeto do runtime
+  `identity.directory_dev`/`directory_ino` vindos do ledger); prova da remoção de
+  plugins (`kairos_plugins/removal_records.py`, `metadata.json` mantido em v1 sem
+  handle, ver acima); identidade de projeto do runtime
   (`kairos_runtime/policy.py`, `kairos_state/repositories/runtime.py`,
   `kairos_runtime/docker_backend/registry.py`); identidade de exportação
   autorizada (`kairos_tools/authorization.py`, que inclui boot e namespace de
