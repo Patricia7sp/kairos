@@ -2,7 +2,7 @@
 
 Este plano complementa o [plano mestre](2026-11-02-kairos-fase2-plano-mestre.md). A frente de experiência usa a branch `feat/experiencia-kairos` a partir de `547cca7`. Segurança, restauração, isolamento de projetos e validação no destino mantêm seus critérios de aceite. Não há migração destrutiva de armazenamento neste incremento.
 
-## Primeiro ciclo em validação
+## Primeiro ciclo integrado no [PR 173](https://github.com/Patricia7sp/kairos/pull/173)
 
 [Comparação visual e protocolo de validação](../reports/experiencia-2026-12-12/README.md) · [Inventário do acervo](../reports/acervo-kairos.md)
 
@@ -16,6 +16,20 @@ Este plano complementa o [plano mestre](2026-11-02-kairos-fase2-plano-mestre.md)
 | P1 | Comparação das skills versionadas com o espelho do Hermes | Inventário reproduzível com caminhos, hashes, dependências e divergências. Conferir a instalação Ubuntu e executar testes de compatibilidade antes de considerar a migração validada. |
 
 Astra trabalhou na interface e no chat, Luna na voz, Terra no acervo e Opus 5.5 na análise de integrações e de cancelamento. A coordenação integrou o servidor, a navegação e o Playwright. A revisão independente cabe ao Fable 5.2. A aprovação depende dos resultados no mesmo código.
+
+## Segundo ciclo em validação
+
+O [consumo por conversa](../../providers-e-chat.md#consumo-por-conversa) usa as
+medições persistidas por modelo. A jornada Playwright passou em
+[390 px](../reports/consumo-conversa/390.png), [900 px](../reports/consumo-conversa/900.png)
+e [1400 px](../reports/consumo-conversa/1400.png). As capturas usam dados de teste
+com dois modelos, duas chamadas e preço desconhecido. A verificação inclui
+recarregar a página, criar outra conversa e recuperar a anterior.
+
+O resumo por conversa não resolve o consumo diário e mensal. Para calcular
+esses períodos, registrar o horário das medições de cada turno e distinguir
+dias sem dados de dias sem consumo. Preservar os totais acumulados existentes
+e conferir a soma por período antes de usar os dados para alertas de orçamento.
 
 ## Sequência de execução
 

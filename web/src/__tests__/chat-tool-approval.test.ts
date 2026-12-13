@@ -199,8 +199,10 @@ describe("aprovação por turno das ferramentas do Chat", () => {
     input.dispatchEvent(new Event("input"));
     expect(root.querySelector("[data-change-model]")).toBeNull();
     expect(root.querySelector("[data-chat-stop]")).toBeNull();
+    expect(root.querySelector("[data-context-toggle], [data-conversation-usage]")).toBeNull();
     form.requestSubmit();
     Socket.current.event({ type: "turn_start", session_id: protectedId });
+    Socket.current.event({ type: "turn_end", session_id: protectedId });
     expect(JSON.stringify(sessionStorage)).not.toContain("Crie uma nota");
     expect(JSON.stringify(localStorage)).not.toContain(protectedId);
     expect(requests).toEqual([]);
