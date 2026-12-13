@@ -22,7 +22,12 @@ from kairos_security.audit_process import (
 from kairos_security.audit_worker import AuditProcessCancelled, InvalidAuditResult
 from kairos_security.models import AuditProfile
 from kairos_state.audit_guard import AuditRestoreUnverified
-from kairos_state.repositories.audits import AuditCollectorMismatch, AuditRun, AuditRunRepository
+from kairos_state.repositories.audits import (
+    AuditCollectorMismatch,
+    AuditRun,
+    AuditRunRepository,
+    HeavyCapacityUnavailable,
+)
 from kairos_tools.audit_store import AuditStateUnbound
 from kairos_tools.authorization import AuditAuthority, AuthorityDenied, require
 from kairos_tools.authorization import scope_digest as _scope_digest
@@ -44,6 +49,8 @@ def _storage_errors():
         raise
     except AuditCollectorMismatch:
         raise AuditRunFailed("audit_collector_unverified") from None
+    except HeavyCapacityUnavailable:
+        raise AuditRunFailed("audit_capacity_unavailable") from None
     except (AuditRestoreUnverified, AuditStateUnbound) as exc:
         code = "audit_restore_unverified"
         _LOG.warning(
@@ -163,6 +170,18 @@ class AuditService:
         require(code in ("authority_denied", "deadline_exceeded"))
         with _storage_errors():
             self._fail(run_id, code, task=task, owner=owner)
+
+    def request_cancel_admitted(self, run_id: str) -> None:
+        """Intenção de cancelamento pedida por um controle confiável (kill switch).
+
+        Sem grant de operador: só o backend aciona, e o efeito é parar a coleta.
+        """
+        with _storage_errors(), self._authority.active_audit_state():
+            row = self._runs.get_any(run_id)
+            if row is not None and row["execution_state"] == "running":
+                if row["collector_inode"] is None:
+                    raise AuditRunFailed("audit_collector_unverified")
+                self._runs.request_cancel(run_id)
 
     def get(self, run_id: str, *, principal: str, grant: str) -> AuditRun:
         """A leitura exige o mesmo principal e permissão vigente de ler a revisão."""

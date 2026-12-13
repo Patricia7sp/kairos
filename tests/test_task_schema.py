@@ -110,7 +110,8 @@ def test_migration_preserves_runtime_tasks_and_audit_runs(legacy_db, tmp_path):
     before = canonical_fingerprint(db)
 
     assert migrate(db) == SCHEMA_VERSION
-    assert canonical_fingerprint(db) == before
+    after = canonical_fingerprint(db)
+    assert {table: after[table] for table in before} == before
     migrated = db.execute("SELECT * FROM runtime_tasks ORDER BY rowid").fetchall()
     assert [row["kind"] for row in migrated] == ["runtime"] * 3
     assert [row["audit_run_id"] for row in migrated] == [None] * 3

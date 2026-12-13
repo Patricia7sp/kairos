@@ -89,6 +89,42 @@ abre um contexto de segurança; sem ele a negação continua valendo e a emissã
 aparece como `unbound` na degradação. Dentro de uma chamada de ferramenta, as
 recusas do workspace viram um evento por motivo com `count`.
 
+A autenticação da Web gera `auth.denied`, global e sem credencial alguma no
+registro. Os pontos cobertos:
+
+- o middleware de `/api/*`: motivo `session_token_missing` ou
+  `session_token_invalid`;
+- o login com token errado: `login_token_invalid`;
+- os WebSockets `/ws/chat` e `/ws/runtime`: `websocket_credential_missing` ou
+  `websocket_credential_invalid`;
+- o Assistente e a criação de sessão de projeto sem o cookie do navegador:
+  `browser_session_required`;
+- a criação ou parada de sessão de projeto vinda de outra origem:
+  `origin_mismatch`.
+
+- o link público `/shared/{token}` com token inexistente, revogado ou
+  expirado: `share_token_unknown` (possível adivinhação; o token não entra).
+
+O alvo é o template da rota (`route:api.sessions.-session_id.messages`),
+nunca o caminho com IDs. Caminho sem rota conhecida vira `route:unmatched`.
+Token, prefixo de token, cabeçalhos, cookies e IP não entram. A gravação roda
+fora do laço de eventos. Se ela falhar, inclusive na resolução da rota, o log
+operacional recebe só `auth_denied_record_failed` com o motivo e o tipo da
+exceção, e a resposta (status e corpo, 401/403/4401) continua a mesma.
+`/api/health`, `/api/auth/me`, a interface estática, os webhooks de canais e
+o preflight `OPTIONS` não geram `auth.denied`: os canais têm `inbound.*`, e o
+Chat protegido, `protected_chat.*`. As recusas do Chat protegido sem
+diário próprio do fluxo vão para o home da aplicação.
+
+`auth.denied` tem cota e orçamento próprios. A cota é de 60 por minuto por
+motivo, somadas todas as rotas: espalhar a rajada pelas rotas não aumenta a
+taxa. O orçamento são os arquivos `.auth`, com até 10% do teto, separados das
+demais negações anônimas (20%) e dos resumos (5%). Esgotar o de
+`auth.denied` não suprime `assistant.project_denied`, `inbound.*` nem eventos
+vinculados, que mantêm pelo menos 65% do teto. O excedente entra no resumo
+`security_journal.suppressed` (`rate_limited` ou `anonymous_budget`), e
+`status` mostra o uso em `web_auth_bytes`.
+
 O Chat comum abre o contexto no produtor do turno antes de entrar no
 workspace quando há ferramentas, catálogo, busca, aprendizado ou workspace
 selecionado. O diário identifica a sessão por um digest com chave local

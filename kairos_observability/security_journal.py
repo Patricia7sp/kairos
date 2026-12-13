@@ -15,8 +15,12 @@ Orçamento (D-E1.6.EVENTS):
   do teto.
 - ``summary``: resumos de supressão vão para os mesmos arquivos ``.anon`` e
   usam o restante de ``ANONYMOUS_SHARE``; nunca o espaço vinculado nem a folga.
+- ``web_auth``: recusas de autenticação da Web (``auth.denied``) têm arquivo
+  (``.auth``) e orçamento próprios, ``WEB_AUTH_SHARE`` do teto; esgotá-lo não
+  afeta as demais negações anônimas.
 - ``bound``: os demais eventos usam o teto inteiro; ao menos
-  ``1 - ANONYMOUS_SHARE`` do teto fica, portanto, fora do alcance anônimo.
+  ``1 - ANONYMOUS_SHARE - WEB_AUTH_SHARE`` do teto fica, portanto, fora do
+  alcance de tráfego sem credencial.
 - ``operational``: só avisos e descartes de retenção podem usar a folga fixa
   acima do teto, para que o diário cheio ainda consiga avisar e descartar.
 """
@@ -44,6 +48,7 @@ __all__ = [
     "ANONYMOUS_SHARE",
     "MAX_LINE_BYTES",
     "OPERATIONAL_HEADROOM",
+    "WEB_AUTH_SHARE",
     "AnonymousBudgetExhausted",
     "RetentionPolicy",
     "StorageFull",
@@ -60,16 +65,17 @@ __all__ = [
 MAX_LINE_BYTES = 4096
 ANONYMOUS_SHARE = 0.25
 ANONYMOUS_DENIAL_SHARE = 0.20
+WEB_AUTH_SHARE = 0.10
 OPERATIONAL_HEADROOM = 64 * 1024
 _SUBDIR = "security"
-_FILE = re.compile(r"(?:events-(\d{8})(\.anon)?\.jsonl|quarantine-(\d{8})\.partial)")
+_FILE = re.compile(r"(?:events-(\d{8})(\.anon|\.auth)?\.jsonl|quarantine-(\d{8})\.partial)")
 _KEY = "reference.key"
 _DEGRADATION = "degradation.json"
 _READ_CEILING = 64 * 1024 * 1024
 _MIN_BYTES = 64 * 1024
 _MAX_STATE_BYTES = 64 * 1024
 
-Pool = Literal["anonymous", "summary", "bound", "operational"]
+Pool = Literal["anonymous", "summary", "web_auth", "bound", "operational"]
 
 
 class StorageFull(Exception):
@@ -108,6 +114,11 @@ class RetentionPolicy:
     def anonymous_budget(self) -> int:
         """Total dos arquivos ``.anon``: negações anônimas e resumos."""
         return int(self.max_bytes * ANONYMOUS_SHARE)
+
+    @property
+    def web_auth_budget(self) -> int:
+        """Arquivos ``.auth``: recusas de autenticação da Web."""
+        return int(self.max_bytes * WEB_AUTH_SHARE)
 
     @property
     def anonymous_denial_budget(self) -> int:
@@ -199,8 +210,9 @@ def open_private(
         os.close(descriptor)
 
 
-def segment_name(day: date, *, anonymous: bool = False) -> str:
-    return f"events-{day:%Y%m%d}{'.anon' if anonymous else ''}.jsonl"
+def segment_name(day: date, *, anonymous: bool = False, web_auth: bool = False) -> str:
+    suffix = ".auth" if web_auth else ".anon" if anonymous else ""
+    return f"events-{day:%Y%m%d}{suffix}.jsonl"
 
 
 def _quarantine_name(day: date) -> str:
@@ -211,7 +223,7 @@ def _quarantine_name(day: date) -> str:
 class _Entry:
     name: str
     day: date
-    kind: Literal["bound", "anonymous", "quarantine"]
+    kind: Literal["bound", "anonymous", "web_auth", "quarantine"]
     size: int
 
 
@@ -220,6 +232,9 @@ def _parse_day(digits: str) -> date | None:
         return date(int(digits[:4]), int(digits[4:6]), int(digits[6:]))
     except ValueError:
         return None
+
+
+_KINDS = {None: "bound", ".anon": "anonymous", ".auth": "web_auth"}
 
 
 def _entries(directory: int) -> list[_Entry]:
@@ -232,7 +247,7 @@ def _entries(directory: int) -> list[_Entry]:
         day = _parse_day(match[1] or match[3])
         if day is None:
             continue
-        kind = "quarantine" if match[3] else ("anonymous" if match[2] else "bound")
+        kind = "quarantine" if match[3] else _KINDS[match[2]]
         info = os.stat(name, dir_fd=directory, follow_symlinks=False)
         _private(info)
         found.append(_Entry(name, day, kind, info.st_size))
@@ -288,10 +303,16 @@ def append_line(
             )
             if anonymous + len(line) > limit:
                 raise AnonymousBudgetExhausted()
+        if pool == "web_auth":
+            web_auth = sum(entry.size for entry in entries if entry.kind == "web_auth")
+            if web_auth + len(line) > policy.web_auth_budget:
+                raise AnonymousBudgetExhausted()
         ceiling = policy.max_bytes + (OPERATIONAL_HEADROOM if pool == "operational" else 0)
         if total + len(line) > ceiling:
             raise StorageFull()
-        name = segment_name(day, anonymous=pool in ("anonymous", "summary"))
+        name = segment_name(
+            day, anonymous=pool in ("anonymous", "summary"), web_auth=pool == "web_auth"
+        )
         with open_private(directory, name, read_write=True) as descriptor:
             _quarantine_torn_tail(directory, descriptor, day)
             _write_all(descriptor, line)
@@ -332,6 +353,7 @@ def journal_status(home: Path, policy: RetentionPolicy) -> dict[str, Any]:
     total = sum(entry.size for entry in entries)
     anonymous = sum(entry.size for entry in entries if entry.kind == "anonymous")
     quarantined = sum(entry.size for entry in entries if entry.kind == "quarantine")
+    web_auth = sum(entry.size for entry in entries if entry.kind == "web_auth")
     return {
         "total_bytes": total,
         "max_bytes": policy.max_bytes,
@@ -339,6 +361,8 @@ def journal_status(home: Path, policy: RetentionPolicy) -> dict[str, Any]:
         "anonymous_bytes": anonymous,
         "anonymous_budget_bytes": policy.anonymous_budget,
         "quarantined_bytes": quarantined,
+        "web_auth_bytes": web_auth,
+        "web_auth_budget_bytes": policy.web_auth_budget,
         "near_ceiling": total >= policy.max_bytes * policy.pressure_ratio,
         "at_ceiling": total + MAX_LINE_BYTES > policy.max_bytes,
         "anonymous_budget_exhausted": anonymous + MAX_LINE_BYTES > policy.anonymous_denial_budget,

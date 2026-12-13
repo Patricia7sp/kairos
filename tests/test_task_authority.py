@@ -260,18 +260,19 @@ def test_parent_tool_scope_is_not_widened_by_a_new_tool_name(tmp_path):
         scope=TaskScope("read_only", {"snapshot_capture"}, {_own(setup)}, {}),
     )
     _refused(setup, "tool_denied", parent_id=narrow.id)
-    child = setup.runtime_task(
-        "runtime-child",
-        "runtime-child",
-        parent=setup.parent.id,
-        scope=TaskScope("read_only", {"read_file", "write_file"}, {_own(setup), "https://x"}, {}),
+    # Filho runtime: a admissão recusa todo filho (sem enforcer no Codex); a
+    # interseção que ela aplicaria é a da função pura.
+    from task_support import parent_scope
+
+    from kairos_integration.task_scope import intersect_scopes
+
+    scope = intersect_scopes(
+        parent_scope(setup.project, setup.revision),
+        TaskScope("read_only", {"read_file", "write_file"}, {_own(setup), "https://x"}, {}),
     )
-    with setup.db() as db:
-        scope = TaskScope.from_json(
-            db.execute("SELECT scope_json FROM runtime_tasks WHERE id=?", (child.id,)).fetchone()[0]
-        )
     assert scope.tools == {"read_file"} and scope.destinations == {_own(setup)}
     assert scope.limits["timeout_seconds"] == 120
+    assert not set(scope.limits) & {"budget_children", "budget_heavy_seconds"}
 
 
 def _own(setup):
@@ -283,8 +284,8 @@ def _own(setup):
 def test_recursive_delegation_is_refused(delegation):
     child = delegation.delegate()
     _refused(delegation, "recursive_delegation", parent_id=child.id)
-    runtime_child = delegation.runtime_task(
-        "runtime-child", "runtime-child", parent=delegation.parent.id
+    runtime_child = delegation.legacy_runtime_child(
+        "runtime-child", "runtime-child", delegation.parent.id
     )
     _refused(delegation, "recursive_delegation", parent_id=runtime_child.id)
     without_right = delegation.runtime_task("spare", "no-delegation", delegate=False)

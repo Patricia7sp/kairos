@@ -401,6 +401,10 @@ class RuntimeRepository:
                         previous["parent_id"],
                         tuple(sorted(request.depends_on)),
                     )
+                if self._conn.execute(
+                    "SELECT 1 FROM task_admission_control WHERE singleton=1 AND paused=1"
+                ).fetchone():
+                    raise _error("invalid_policy", "admissões de tarefas pausadas")
                 bound = self.session_project(request.session_id)
                 if (
                     bound is None
@@ -499,7 +503,36 @@ class RuntimeRepository:
         ).fetchone()
         if row is None or row["scope_json"] is None or grant.scope is None:
             raise _error("invalid_policy", "tarefa pai indisponível para delegação")
-        return intersect_scopes(TaskScope.from_json(row["scope_json"]), grant.scope)
+        parent_scope = TaskScope.from_json(row["scope_json"])
+        child = intersect_scopes(parent_scope, grant.scope)
+        self._check_child_budget(request.parent_id, parent_scope, child)
+        from kairos_integration.task_limits import (
+            CODEX_RUNTIME,
+            RUNTIME_READ_ONLY,
+            missing_enforcement,
+        )
+
+        if missing_enforcement(RUNTIME_READ_ONLY, CODEX_RUNTIME):
+            raise _error("invalid_policy", "limite da tarefa sem enforcer no backend")
+        return child
+
+    def _check_child_budget(self, parent_id: str, parent_scope, child) -> None:
+        """Mesmo orçamento explícito do pai que vale para os filhos de coleta."""
+        limits = parent_scope.limits
+        if "budget_children" not in limits or "budget_heavy_seconds" not in limits:
+            raise _error("invalid_policy", "orçamento da tarefa pai indisponível")
+        children, seconds = self._conn.execute(
+            "SELECT COUNT(*),COALESCE(SUM(json_extract(scope_json,'$.limits.timeout_seconds')),0) "
+            "FROM runtime_tasks WHERE parent_id=?",
+            (parent_id,),
+        ).fetchone()
+        timeout = child.limits.get("timeout_seconds")
+        if (
+            timeout is None
+            or children + 1 > limits["budget_children"]
+            or seconds + timeout > limits["budget_heavy_seconds"]
+        ):
+            raise _error("invalid_policy", "orçamento da tarefa pai esgotado")
 
     def is_runtime_task(self, turn_id: str) -> bool:
         return (

@@ -106,17 +106,46 @@ class Delegation:
                 ),
             )
 
+    def legacy_runtime_child(self, session_id: str, key: str, parent_id: str):
+        """Filho runtime gravado como a versão anterior gravava.
+
+        A admissão atual recusa todo filho runtime (o Codex não impõe os
+        limites do perfil); os testes de recursão e profundidade precisam
+        de um filho que exista no estado.
+        """
+        from types import SimpleNamespace
+
+        with self.db() as db:
+            turn = RuntimeRepository(db).admit(session_id, f"task:{key}", "filho legado")
+            with db:
+                db.execute(
+                    "INSERT INTO runtime_tasks(id,turn_id,session_id,principal_id,project_id,"
+                    "revision,parent_id,idempotency_key,request_digest,grant_ref,"
+                    "authority_generation,deadline,can_delegate,scope_json,scope_digest) "
+                    "SELECT ?,?,?,principal_id,project_id,revision,id,?,?,grant_ref,"
+                    "authority_generation,deadline,0,scope_json,scope_digest "
+                    "FROM runtime_tasks WHERE id=?",
+                    (key, turn, session_id, key, "c" * 64, parent_id),
+                )
+        return SimpleNamespace(id=key, turn_id=turn)
+
     def set_turn_state(self, task, state: str) -> None:
         with self.db() as db, db:
             db.execute("UPDATE runtime_turns SET state=? WHERE id=?", (state, task.turn_id))
 
 
-def parent_scope(project, revision, *, tools=PARENT_TOOLS, limits=None) -> TaskScope:
+#: Orçamento explícito do pai nos cenários de teste; o valor padrão de
+#: produção é decisão pendente, e pai sem orçamento não delega.
+TEST_BUDGET = {"budget_children": 32, "budget_heavy_seconds": 32 * 600}
+
+
+def parent_scope(project, revision, *, tools=PARENT_TOOLS, limits=None, budget=True) -> TaskScope:
+    base = limits if limits is not None else {"timeout_seconds": 120}
     return TaskScope(
         "read_only",
         tools,
         {snapshot_destination(project, revision)},
-        limits if limits is not None else {"timeout_seconds": 120},
+        (TEST_BUDGET | base) if budget else base,
     )
 
 

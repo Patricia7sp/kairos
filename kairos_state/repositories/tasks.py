@@ -141,6 +141,7 @@ class TaskRepository:
             if previous is not None:
                 return self._task(db, previous), False
             now = time.time()
+            _require_open(db)
             parent = self._parent(db, request, now)
             self._check_dependencies(db, request)
             self._check_references(db, request)
@@ -153,6 +154,7 @@ class TaskRepository:
                 destinations=request.destinations,
                 limits=dict(request.limits),
             )
+            self._check_budget(db, parent, request.parent_id, scope)
             deadline = min(parent["deadline"], ancestor.expires, now + profile.max_duration)
             if deadline <= now:
                 raise _denied("deadline_exceeded")
@@ -201,6 +203,90 @@ class TaskRepository:
             row = db.execute("SELECT * FROM runtime_tasks WHERE id=?", (task_id,)).fetchone()
             return self._task(db, row, dependencies), True
 
+    def tree(self, root_id: str, principal: str):
+        """Raiz do operador e seus filhos, com o estado das fontes e a intenção."""
+        with self._state.connection() as db:
+            root = db.execute(
+                "SELECT id FROM runtime_tasks WHERE id=? AND principal_id=? AND parent_id IS NULL",
+                (root_id, principal),
+            ).fetchone()
+            if root is None:
+                raise _denied("reference_denied")
+            members = db.execute(
+                "SELECT t.id,t.kind,t.turn_id,t.session_id,t.audit_run_id,"
+                "u.state AS turn_state,u.updated_at AS turn_updated_at,"
+                "r.execution_state AS run_state,r.cancel_requested_at "
+                "FROM runtime_tasks t LEFT JOIN runtime_turns u ON u.id=t.turn_id "
+                "LEFT JOIN audit_runs r ON r.id=t.audit_run_id "
+                "WHERE t.id=? OR t.parent_id=? ORDER BY t.rowid",
+                (root_id, root_id),
+            ).fetchall()
+            intent = db.execute(
+                "SELECT requested_at FROM task_cancel_requests WHERE task_id=?", (root_id,)
+            ).fetchone()
+            return [dict(row) for row in members], (None if intent is None else intent[0])
+
+    def admission_control(self):
+        with self._state.connection() as db:
+            return dict(db.execute("SELECT * FROM task_admission_control").fetchone())
+
+    def set_admission_control(self, *, paused: bool, operator: str, reason: str):
+        """Interruptor durável de admissões; a trilha guarda autor, hora e motivo."""
+        with self._state.connection(write=True) as db:
+            db.execute(
+                "UPDATE task_admission_control SET paused=?,changed_by=?,changed_at=?,reason=? "
+                "WHERE singleton=1",
+                (int(paused), operator, time.time(), reason),
+            )
+            return dict(db.execute("SELECT * FROM task_admission_control").fetchone())
+
+    def active_roots(self) -> list[tuple[str, str]]:
+        """Raízes com algum membro sem estado terminal na fonte."""
+        with self._state.connection() as db:
+            return [
+                (row[0], row[1])
+                for row in db.execute(
+                    "SELECT DISTINCT root.id,root.principal_id FROM runtime_tasks root "
+                    "JOIN runtime_tasks t ON t.id=root.id OR t.parent_id=root.id "
+                    "LEFT JOIN runtime_turns u ON u.id=t.turn_id "
+                    "LEFT JOIN audit_runs r ON r.id=t.audit_run_id "
+                    "WHERE root.parent_id IS NULL AND ("
+                    "(t.kind='runtime' AND u.state NOT IN "
+                    "('completed','failed','cancelled','interrupted')) "
+                    "OR (t.kind='audit' AND r.execution_state='running'))"
+                )
+            ]
+
+    def precheck_parent(self, request: AuditTaskRequest) -> None:
+        """Leitura antecipada do pai: recusa definitiva antes de disputar a capacidade.
+
+        A checagem que vale é a da transação de admissão.
+        """
+        with self._state.connection() as db:
+            _require_open(db)
+            self._parent(db, request, time.time())
+
+    def record_cancel(self, root_id: str, principal: str) -> None:
+        """Intenção idempotente, gravada antes de pedir o cancelamento às fontes."""
+        with self._state.connection(write=True) as db:
+            db.execute(
+                "INSERT OR IGNORE INTO task_cancel_requests(task_id,principal_id,requested_at) "
+                "SELECT id,principal_id,? FROM runtime_tasks "
+                "WHERE id=? AND principal_id=? AND parent_id IS NULL",
+                (time.time(), root_id, principal),
+            )
+
+    def cancel_intents(self, principal: str) -> list[str]:
+        with self._state.connection() as db:
+            return [
+                row[0]
+                for row in db.execute(
+                    "SELECT task_id FROM task_cancel_requests WHERE principal_id=? "
+                    "ORDER BY requested_at",
+                    (principal,),
+                )
+            ]
+
     @staticmethod
     def _parent(db, request: AuditTaskRequest, now: float):
         parent = db.execute(
@@ -215,13 +301,35 @@ class TaskRepository:
             raise _denied("recursive_delegation")
         if not parent["can_delegate"]:
             raise _denied("delegation_not_granted")
-        if parent["turn_state"] == "cancelling":
+        cancelling = db.execute(
+            "SELECT 1 FROM task_cancel_requests WHERE task_id=?", (parent["id"],)
+        ).fetchone()
+        if cancelling is not None or parent["turn_state"] == "cancelling":
             raise _denied("parent_cancelling")
         if parent["turn_state"] not in _PARENT_ACTIVE or parent["scope_json"] is None:
             raise _denied("parent_unavailable")
         if parent["deadline"] <= now:
             raise _denied("deadline_exceeded")
         return parent
+
+    @staticmethod
+    def _check_budget(db, parent, parent_id: str, scope) -> None:
+        """Orçamento explícito do pai, contado sobre todos os filhos já admitidos."""
+        from kairos_integration.task_scope import TaskScope
+
+        limits = TaskScope.from_json(parent["scope_json"]).limits
+        if "budget_children" not in limits or "budget_heavy_seconds" not in limits:
+            raise _denied("budget_unavailable")
+        children, seconds = db.execute(
+            "SELECT COUNT(*),COALESCE(SUM(json_extract(scope_json,'$.limits.timeout_seconds')),0) "
+            "FROM runtime_tasks WHERE parent_id=?",
+            (parent_id,),
+        ).fetchone()
+        if (
+            children + 1 > limits["budget_children"]
+            or seconds + scope.limits["timeout_seconds"] > limits["budget_heavy_seconds"]
+        ):
+            raise _denied("budget_exhausted")
 
     @staticmethod
     def _check_dependencies(db, request: AuditTaskRequest) -> None:
@@ -239,6 +347,12 @@ class TaskRepository:
 
         for reference in request.references:
             _check_reference(db, request, reference, REFERENCE_KINDS)
+
+
+def _require_open(db) -> None:
+    """Kill switch: nenhuma admissão nova de tarefa enquanto pausado."""
+    if db.execute("SELECT 1 FROM task_admission_control WHERE singleton=1 AND paused=1").fetchone():
+        raise _denied("admissions_paused")
 
 
 class _Scope:

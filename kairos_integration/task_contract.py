@@ -148,6 +148,9 @@ class TaskStatus:
     cause: str | None
     execution_state: str
     policy_outcome: str
+    #: Uso medido pela fonte; o que o backend não mede fica em ``unknown``.
+    usage: Mapping[str, float] = field(default_factory=dict)
+    unknown: tuple[str, ...] = ()
 
 
 def audit_task_state(execution_state, policy_outcome, error_code, coverage_complete):
@@ -167,3 +170,37 @@ def audit_task_state(execution_state, policy_outcome, error_code, coverage_compl
     ):
         return "failed", "audit_inconclusive"
     return "failed", error_code
+
+
+@dataclass(frozen=True, slots=True)
+class TreeStatus:
+    """Árvore pai/filhos. ``cancelled`` só com todos os membros inativos."""
+
+    task_id: str
+    state: str
+    cause: str | None
+    cancel_requested: bool
+    members: Mapping[str, str] = field(default_factory=dict)
+
+
+#: Estado do turno do runtime projetado como estado público de um membro.
+RUNTIME_TERMINAL = {
+    "completed": "succeeded",
+    "failed": "failed",
+    "cancelled": "cancelled",
+    "interrupted": "interrupted",
+}
+
+
+#: Motivos aceitos para pausar ou retomar as admissões de tarefas.
+ADMISSION_CONTROL_REASONS = frozenset({"operator_request", "incident", "maintenance"})
+
+
+@dataclass(frozen=True, slots=True)
+class AdmissionControl:
+    paused: bool
+    changed_by: str | None
+    changed_at: float | None
+    reason: str | None
+    #: Raízes cujo cancelamento falhou na última pausa; as demais seguiram.
+    failures: tuple[str, ...] = ()
