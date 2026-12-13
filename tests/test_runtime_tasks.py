@@ -68,7 +68,12 @@ def admit(
     from kairos_integration.task_contract import RuntimeTaskGrant, RuntimeTaskRequest
     from kairos_integration.task_scope import TaskScope
 
-    scope = TaskScope("read_only", {"read_file"}, {f"snapshot:{project}:{REVISION}"})
+    scope = TaskScope(
+        "read_only",
+        {"read_file"},
+        {f"snapshot:{project}:{REVISION}"},
+        {"timeout_seconds": 60, "budget_children": 4, "budget_heavy_seconds": 600},
+    )
     return repo.record_runtime_task(
         RuntimeTaskRequest(OWNER, project, REVISION, session_id, key, content, parent, depends_on),
         RuntimeTaskGrant("fixture-grant", "generation-1", 9999999999, True, scope),
@@ -115,14 +120,14 @@ def test_runtime_task_reports_retryable_conflict_with_queued_turn(task_db):
 def test_runtime_task_child_scope_depth_and_dependencies_are_checked(task_db):
     db, repo = task_db
     parent = admit(repo, "parent", "parent")
-    child = admit(repo, "child", "child", parent=parent.id)
-    sibling = admit(repo, "third", "sibling", parent=parent.id, depends_on=(child.id,))
-    assert sibling.parent_id == parent.id and sibling.depends_on == (child.id,)
+    # Filho runtime válido: recusado até haver enforcer dos limites no Codex.
+    with pytest.raises(RuntimeErrorInfo, match="enforcer"):
+        admit(repo, "child", "child", parent=parent.id)
     with pytest.raises(RuntimeErrorInfo, match="pai"):
         admit(repo, "other", "cross", parent=parent.id, project=OTHER)
-    with pytest.raises(RuntimeErrorInfo, match="pai"):
-        admit(repo, "grandchild", "nested", parent=child.id)
-    assert db.execute("SELECT COUNT(*) FROM runtime_turns").fetchone()[0] == 3
+    with pytest.raises(RuntimeErrorInfo, match="irmãs"):
+        admit(repo, "third", "dependency", depends_on=(parent.id,))
+    assert db.execute("SELECT COUNT(*) FROM runtime_turns").fetchone()[0] == 1
 
 
 def test_failed_task_registration_rolls_back_turn_and_message(task_db):

@@ -172,7 +172,7 @@ def test_crash_during_effect_reconciles_and_frees_the_slot_without_redispatch(
 # -- orçamento do pai ---------------------------------------------------------
 
 
-def _parent_with(delegation, key, **limits):
+def _parent_with(delegation, key, session="spare", **limits):
     from task_support import parent_scope
 
     scope = parent_scope(
@@ -181,7 +181,7 @@ def _parent_with(delegation, key, **limits):
         limits={"timeout_seconds": 60, **limits},
         budget=False,
     )
-    return delegation.runtime_task("spare", key, scope=scope)
+    return delegation.runtime_task(session, key, scope=scope)
 
 
 def test_parent_without_explicit_budget_does_not_delegate(delegation):
@@ -430,3 +430,27 @@ def test_kill_switch_does_not_label_cancelled_a_tree_that_finished_on_its_own(de
     delegation.set_turn_state(delegation.parent, "completed")
     tree = _tree(delegation, delegation.parent)
     assert tree.cancel_requested and tree.state == "succeeded"
+
+
+# -- revisão do PR #180: filhos runtime passam pelo orçamento e pelos limites ----
+
+
+def test_runtime_child_is_refused_by_the_parent_budget(delegation):
+    from kairos_runtime import RuntimeErrorInfo
+
+    parent = _parent_with(delegation, "um-filho", budget_children=1, budget_heavy_seconds=10_000)
+    delegation.delegate(parent_id=parent.id)
+    with pytest.raises(RuntimeErrorInfo, match="orçamento"):
+        delegation.runtime_task("runtime-child", "segundo", parent=parent.id)
+    without = _parent_with(delegation, "sem-orcamento-runtime", session="runtime-grandchild")
+    with pytest.raises(RuntimeErrorInfo, match="orçamento"):
+        delegation.runtime_task("runtime-child", "sem-orcamento", parent=without.id)
+    assert delegation.count("runtime_tasks") == 4  # raiz da fixture, dois pais e um filho
+
+
+def test_runtime_child_needs_limits_the_codex_backend_enforces(delegation):
+    from kairos_runtime import RuntimeErrorInfo
+
+    with pytest.raises(RuntimeErrorInfo, match="enforcer"):
+        delegation.runtime_task("runtime-child", "filho-runtime", parent=delegation.parent.id)
+    assert delegation.count("runtime_tasks") == 1
