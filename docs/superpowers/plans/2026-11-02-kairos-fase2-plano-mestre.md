@@ -669,6 +669,14 @@ Estado (branch `feat/e43-fila-orcamento-cancelamento`, sem revisão independente
 - **Kill switch** (`pause_admissions`/`resume_admissions`): recusa novas admissões de tarefas (delegação e `runtime`), cancela as execuções controladas sem grant de operador e sem disputar a vaga, e emite `task.admission_control`.
 - **Reinício e OOM:** queda no meio do efeito deixa a vaga com a coleta; a consulta reconcilia como `interrupted` e a libera, sem novo despacho. O worker real morto por `SIGKILL`, como pelo OOM killer, termina `failed` com `audit_execution_failed`, liberando vaga e grant.
 
+Correções da revisão independente do PR #180: a árvore só fica `cancelled` quando algum membro terminou cancelado na fonte depois da intenção (um pai concluído ou falho segue com o próprio estado, inclusive depois do kill switch), e `cancel_tree` sobre árvore já terminal é no-op, sem gravar intenção; filhos `runtime` passam pelo orçamento do pai e pelos limites do backend na mesma transação, e por isso todo filho `runtime` é recusado até haver enforcer no Codex; o laço do kill switch isola a falha de cada raiz (`cancel_failed`, motivo sanitizado) e devolve as raízes que falharam.
+
+Limites declarados desta entrega:
+
+- **O kill switch pausa só admissões de tarefas** (delegação e tarefa `runtime`) e cancela as execuções controladas. Coletas Web e do cron continuam sendo admitidas: estender a pausa a elas é decisão da usuária.
+- **Vaga com detentor `runtime_turn` não tem reconciliação.** Hoje só a coleta toma a vaga, e o término, a interrupção, a limpeza de órfãs e a restauração a liberam. O executor de tarefas `runtime`, quando existir, precisa trazer junto a liberação e a reconciliação da vaga que tomar.
+- **Pai cancelado pela pausa continua cancelado depois da retomada.** `resume_admissions` reabre as admissões, mas não reativa nada: um trabalho novo exige admissão deliberada.
+
 Decisões pendentes:
 
 1. **Valor padrão do orçamento** (filhos e segundos pesados por pai) e quem o define na concessão administrativa da tarefa raiz. Hoje pai sem orçamento não delega.
