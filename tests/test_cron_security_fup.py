@@ -136,7 +136,9 @@ def test_estado_corrompido_isola_o_job_e_o_tick_segue(audit, fields):
         make_due(store, job_id, NOW)
     llm = Service()
     report = asyncio.run(Scheduler(audit.home, llm, audit_backend=audit.backend).tick(now=NOW))
-    assert report["source_errors"] == 1 and llm.envelopes == []
+    # Só o alerta do estado ilegível (uma vez); o job são não mudou: sem alerta.
+    assert report["source_errors"] == 1 and len(llm.envelopes) == 1
+    assert "audit_state_invalid" in llm.envelopes[0].content
     assert security_status(store.get(healthy["id"]))["summary"]["policy_outcome"] == "pass"
     status = security_status(store.get(broken["id"]))
     assert status["state_error"] == "audit_state_invalid"

@@ -18,7 +18,9 @@ não provisionadas falham no próprio serviço (``audit_restore_unverified``).
 Vale só para instalações de **processo único** (CLI e host). O processo Web
 declara ``process="web"`` e recebe ``AuditCompositionRefused`` mesmo com as
 variáveis presentes: pelo desenho da E2, a autoridade de projetos fica no
-broker, consultado pelo socket de runtime, e nunca é aberta pela Web.
+broker, consultado pelo socket de runtime, e nunca é aberta pela Web. O broker
+declara ``process="broker"`` e compõe o serviço para atender ``audit.collect``
+(``kairos_cron.audit_bridge``).
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ __all__ = ["ANCHOR_ENV", "PROCESSES", "AuditCompositionRefused", "configured_aud
 ANCHOR_ENV = "KAIROS_AUDIT_ANCHOR"
 _LOG = logging.getLogger(__name__)
 #: Contexto declarado pelo processo que compõe o serviço.
-PROCESSES = ("single", "web")
+PROCESSES = ("single", "web", "broker")
 
 
 class AuditCompositionRefused(RuntimeError):

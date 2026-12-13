@@ -270,6 +270,7 @@ def create_job(audit, **overrides):
         audit.authority,
         principal=PRINCIPAL,
         name="Auditoria diária",
+        delivery={"target": "telegram:operadora"},
         schedule={"kind": "interval", "minutes": 60},
         now=NOW - timedelta(hours=2),
         **{**audit.selectors, **overrides},
@@ -297,6 +298,7 @@ def test_criacao_exige_grant_vigente_e_nasce_desativada(audit):
             audit.authority,
             principal="outro",
             name="x",
+            delivery={"target": "telegram:operadora"},
             schedule={"kind": "interval", "minutes": 60},
             **audit.selectors,
         )
@@ -325,6 +327,7 @@ def test_propostas_nascem_desativadas_e_ampla_indisponivel_recusa(audit):
             audit.authority,
             principal=PRINCIPAL,
             name="Ampla",
+            delivery={"target": "telegram:operadora"},
             proposal="semanal-ampla",
             **audit.selectors,
         )
@@ -333,6 +336,7 @@ def test_propostas_nascem_desativadas_e_ampla_indisponivel_recusa(audit):
         audit.authority,
         principal=PRINCIPAL,
         name="Leve",
+        delivery={"target": "telegram:operadora"},
         proposal="diaria-leve",
         **audit.selectors,
     )
@@ -519,6 +523,8 @@ def _audit_create_argv(audit, *extra):
         audit.selectors["revision"],
         "--proposal",
         "diaria-leve",
+        "--deliver",
+        "telegram:operadora",
         "--json",
         *extra,
     ]
@@ -641,6 +647,7 @@ def installed(tmp_path, monkeypatch):
         authority,
         principal=PRINCIPAL,
         name="Auditoria",
+        delivery={"target": "telegram:operadora"},
         schedule={"kind": "interval", "minutes": 60},
         **selectors,
     )

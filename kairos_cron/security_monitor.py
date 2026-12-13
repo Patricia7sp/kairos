@@ -38,6 +38,7 @@ __all__ = [
     "MAX_STALL_SECONDS",
     "MONITOR_TYPE",
     "PROPOSALS",
+    "REGISTRATION_STALE",
     "STALLED",
     "STATE_INVALID",
     "AuditActivationRequired",
@@ -831,7 +832,13 @@ def configured_audit_backend(
 
 
 def _activated_read_grant(
-    authority, principal: str, project: str, revision: str, activation_digest: str
+    authority,
+    principal: str,
+    project: str,
+    revision: str,
+    activation_digest: str,
+    *,
+    lock_timeout: float | None = None,
 ) -> tuple[str | None, bool]:
     """O grant de leitura vigente **que foi ativado**, pelo digest do registro.
 
@@ -844,7 +851,7 @@ def _activated_read_grant(
     from kairos_tools.authorization import READ_SNAPSHOT, current_grants
 
     other = False
-    with authority.connection() as db:
+    with authority.connection(lock_timeout=lock_timeout) as db:
         for row in current_grants(
             db, Clock.read(), principal, project, revision, action=READ_SNAPSHOT
         ):
@@ -852,6 +859,43 @@ def _activated_read_grant(
                 return row["id"], True
             other = True
     return None, other
+
+
+#: Cadastro do projeto feito noutra identidade de montagem (outro boot, outro
+#: contêiner do broker): a captura recusa até o projeto ser recadastrado.
+REGISTRATION_STALE = "audit_project_registration_stale"
+
+
+def _registration_stale(authority, project: str, *, lock_timeout: float | None = None) -> bool:
+    """O cadastro do projeto pertence a outra identidade de montagem?
+
+    A autoridade grava, no cadastro, a identidade do diretório do catálogo
+    (boot, namespace de montagem, dispositivo, inode, montagem) e a captura a
+    exige igual. Depois de um reboot ou de recriar o contêiner do broker ela
+    muda, e toda coleta seria ``authority_denied`` genérico. Esta leitura só
+    compara as duas identidades e devolve um booleano: nada do cadastro sai
+    daqui. Sem cadastro, ou sem como abrir o catálogo, devolve ``False`` (o
+    grant e a captura decidem como antes).
+    """
+    from contextlib import ExitStack
+    from pathlib import Path
+
+    from kairos_filesystem.descriptors import open_directory
+    from kairos_tools.authorization import _identity
+
+    with authority.connection(lock_timeout=lock_timeout) as db:
+        row = db.execute(
+            "SELECT catalog, catalog_identity FROM projects WHERE id=?", (project,)
+        ).fetchone()
+    if row is None:
+        return False
+    try:
+        with ExitStack() as stack:
+            directory, _ = open_directory(stack, Path(row["catalog"]))
+            current = _identity(directory)
+    except Exception:  # noqa: BLE001 - catálogo inacessível: a captura decide
+        return False
+    return not hmac.compare_digest(current, row["catalog_identity"])
 
 
 #: Contenção da vaga única do coletor: não é evidência de falha.
@@ -878,6 +922,8 @@ def collect_audit(backend: AuditBackend | None, monitor: dict, key: str, *, acti
     principal, project, revision = monitor["principal"], monitor["project"], monitor["revision"]
     run_id = None
     try:
+        if _registration_stale(backend.authority, project):
+            return None, AuditFailure(REGISTRATION_STALE)
         grant, any_current = _activated_read_grant(
             backend.authority, principal, project, revision, activation_digest
         )
@@ -924,6 +970,7 @@ def create_security_audit_job(
     revision: str,
     grant: str,
     name: str,
+    delivery: dict | None,
     prompt: str = DEFAULT_PROMPT,
     schedule: dict | None = None,
     proposal: str | None = None,
@@ -932,9 +979,19 @@ def create_security_audit_job(
 ) -> dict:
     """Cria **desativado**; exige o grant de leitura vigente do projeto.
 
-    ``times`` é recusado: esgotar o limite encerraria a agenda e também a
-    coleta, deixando o projeto sem vigilância de forma silenciosa.
+    ``delivery`` é obrigatório (``{"target": "plataforma:destino"}``): sem
+    destino, o alerta do monitor ficaria só no histórico e não chegaria a
+    ninguém. ``times`` é recusado: esgotar o limite encerraria a agenda e
+    também a coleta, deixando o projeto sem vigilância de forma silenciosa.
     """
+    from kairos_cron.delivery import validate_delivery
+
+    if not delivery:
+        raise ValueError(
+            "monitor de auditoria exige destino de entrega (plataforma:destino): "
+            "sem ele o alerta não chega a ninguém"
+        )
+    delivery = validate_delivery(delivery)
     if times is not None:
         raise ValueError(
             "limite de ocorrências não se aplica ao monitor de auditoria: pause ou remova o job"
@@ -964,6 +1021,7 @@ def create_security_audit_job(
         schedule=schedule,
         times=times,
         monitor=monitor,
+        delivery=delivery,
         now=now,
         paused=True,
         authorized=True,
