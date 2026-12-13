@@ -10,13 +10,14 @@ from collections import Counter
 
 from kairos_security import snapshot as scanner
 from kairos_security.checks.source_code import RULES
-from kairos_security.models import AuditProfile, CheckState, Severity
+from kairos_security.models import AuditProfile, CheckError, CheckState, Severity
 from kairos_security.policy import (
     AUDIT_POLICY_VERSION,
     PROFILE_VERSION,
     ExecutionState,
     _assess_audit,
     assess_audit,
+    required_checks,
 )
 from kairos_tools.audit_store import AuthorityDenied, Clock, require
 from kairos_tools.authorization import (
@@ -55,6 +56,152 @@ def _ref(prefix):
 
 def _json(value):
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+
+
+_REF_ID = re.compile(r"exception_[a-f0-9]{64}")
+
+
+def _stored_projection(text) -> dict:
+    """Projeção gravada da prova, validada por contrato antes de qualquer uso.
+
+    Ilegível, de outro tipo ou fora do contrato (chaves, tipos, vocabulário) é
+    recusa tipada — nada do conteúdo gravado chega à resposta nem ao log.
+    """
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError, RecursionError):
+        raise AuthorityDenied() from None
+    require(_valid_projection(value))
+    return value
+
+
+_PROJECTION_KEYS = frozenset({"execution_state", "checks", "findings", "counts", "security_score"})
+_FINDING_REQUIRED = frozenset({"rule", "severity", "detector", "detector_version", "location"})
+_FINDING_OPTIONAL = frozenset(
+    {"line_number", "occurrence", "finding_ref", "key", "applied_exception"}
+)
+_APPLICATION_KEYS = frozenset({"exception_id", "reason_code", "issued_at", "expires_at"})
+_CHECK_KEYS = frozenset({"check_id", "state", "error"})
+#: Regras e checks aposentados que projeções antigas legítimas ainda citam.
+#: O contrato de leitura aceita o catálogo vigente mais estas listas; ao
+#: aposentar uma regra ou um check, acrescente-o aqui em vez de removê-lo do
+#: alcance da leitura — sem isso, provas antigas passam a ser recusadas.
+RETIRED_RULES: dict[str, frozenset[str]] = {}
+RETIRED_CHECK_IDS: frozenset[str] = frozenset()
+_LOCATION = re.compile(r"arquivo:[a-f0-9]{64}")
+_FINDING_REF = re.compile(r"finding_[a-f0-9]{64}")
+_FINDING_KEY = re.compile(r"[a-f0-9]{64}")
+_SEVERITIES = frozenset(s.value for s in Severity)
+_CHECK_STATES = frozenset(s.value for s in CheckState)
+_CHECK_ERRORS = frozenset(e.value for e in CheckError)
+_EXECUTION_STATES = frozenset(s.value for s in ExecutionState)
+
+
+def _word(value, vocabulary) -> bool:
+    return type(value) is str and value in vocabulary
+
+
+def _matches(value, pattern) -> bool:
+    return type(value) is str and pattern.fullmatch(value) is not None
+
+
+def _positive(value) -> bool:
+    return type(value) is int and 0 < value < 2**31
+
+
+def _optional(value, check) -> bool:
+    return value is None or check(value)
+
+
+def _timestamp(value) -> bool:
+    return type(value) in (int, float) and 0 <= value < 2**40
+
+
+def _known_check_ids() -> frozenset[str]:
+    return frozenset(required_checks(AuditProfile.SNAPSHOT_STATIC)) | RETIRED_CHECK_IDS
+
+
+def _known_rules(detector) -> frozenset[str]:
+    return frozenset(_RULES.get(detector, ())) | RETIRED_RULES.get(detector, frozenset())
+
+
+def _valid_projection(value) -> bool:
+    """Contrato de ``_project``/``_evaluate``; ``version`` falta em projeções antigas."""
+    if type(value) is not dict or set(value) - {"version"} != _PROJECTION_KEYS:
+        return False
+    return (
+        ("version" not in value or _positive(value["version"]))
+        and _word(value["execution_state"], _EXECUTION_STATES)
+        and type(value["security_score"]) is int
+        and 0 <= value["security_score"] <= 100
+        and _valid_counts(value["counts"])
+        and type(value["checks"]) is list
+        and all(_valid_check(check) for check in value["checks"])
+        and type(value["findings"]) is list
+        and all(_valid_finding(finding) for finding in value["findings"])
+    )
+
+
+def _valid_counts(counts) -> bool:
+    return (
+        type(counts) is dict
+        and set(counts) == _SEVERITIES
+        and all(type(n) is int and 0 <= n < 2**31 for n in counts.values())
+    )
+
+
+def _valid_check(check) -> bool:
+    return (
+        type(check) is dict
+        and set(check) == _CHECK_KEYS
+        and _word(check["check_id"], _known_check_ids())
+        and _word(check["state"], _CHECK_STATES)
+        and _optional(check["error"], lambda error: _word(error, _CHECK_ERRORS))
+    )
+
+
+def _valid_finding(finding) -> bool:
+    if type(finding) is not dict:
+        return False
+    keys = set(finding)
+    if not _FINDING_REQUIRED <= keys <= _FINDING_REQUIRED | _FINDING_OPTIONAL:
+        return False
+    detector = finding["detector"]
+    return (
+        _word(finding["severity"], _SEVERITIES)
+        and _optional(detector, lambda name: _word(name, _RULES))
+        and _optional(finding["rule"], lambda rule: _word(rule, _known_rules(detector)))
+        and _optional(finding["detector_version"], _positive)
+        and _optional(finding["location"], lambda path: _matches(path, _LOCATION))
+        and _optional(finding.get("line_number"), _positive)
+        and _optional(finding.get("occurrence"), _positive)
+        and _optional(finding.get("finding_ref"), lambda ref: _matches(ref, _FINDING_REF))
+        and _optional(finding.get("key"), lambda key: _matches(key, _FINDING_KEY))
+        and _optional(finding.get("applied_exception"), _valid_application)
+    )
+
+
+def _valid_application(application) -> bool:
+    return (
+        type(application) is dict
+        and set(application) == _APPLICATION_KEYS
+        and _matches(application["exception_id"], _REF_ID)
+        and _word(application["reason_code"], REASONS)
+        and _timestamp(application["issued_at"])
+        and _timestamp(application["expires_at"])
+    )
+
+
+def _stored_applied_ids(text) -> list[str]:
+    """Vínculos gravados da avaliação: só uma lista de ids de exceção sai ao cliente."""
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError, RecursionError):
+        raise AuthorityDenied() from None
+    require(
+        type(value) is list and all(type(item) is str and _REF_ID.fullmatch(item) for item in value)
+    )
+    return value
 
 
 def _clock_valid(now, row, issued, issued_boot, *, expires, deadline):
@@ -459,7 +606,7 @@ def open_proof(authority, principal, *, run_id):
         ).fetchone()
         if history is None:
             raise AuthorityDenied()
-        stored = json.loads(proof["projection"])
+        stored = _stored_projection(proof["projection"])
         selectable = (
             _proof_current(now, proof)
             and proof["profile_version"] == PROFILE_VERSION
@@ -482,7 +629,7 @@ def open_proof(authority, principal, *, run_id):
                 "coverage_complete": bool(history["coverage_complete"]),
                 "threshold": history["threshold"],
             }
-            | _public_assessment(stored, json.loads(history["applied_ids"]))
+            | _public_assessment(stored, _stored_applied_ids(history["applied_ids"]))
         )
 
 
@@ -509,7 +656,7 @@ def prepare(authority, principal, *, origin, run_id, finding_ref, reason_code, e
         now = Clock.read()
         proof, read = _proof(db, now, principal, run_id)
         require(_proof_current(now, proof) and proof["profile_version"] == PROFILE_VERSION)
-        projection = json.loads(proof["projection"])
+        projection = _stored_projection(proof["projection"])
         require(projection.get("version") == PROJECTION_VERSION)
         selected = [
             f for f in projection["findings"] if f.get("finding_ref") == finding_ref and "key" in f
@@ -606,7 +753,7 @@ def confirm(authority, principal, *, origin, intent_ref):
             _proof_current(now, proof)
             and _within_ttl(now, intent, "issued_at", "issued_boot_ns", INTENT_TTL)
             and now.boot_ns < intent["deadline_boot_ns"]
-            and json.loads(proof["projection"]).get("version") == PROJECTION_VERSION
+            and _stored_projection(proof["projection"]).get("version") == PROJECTION_VERSION
         )
         _janitor(db, now)
         _reserve(db)

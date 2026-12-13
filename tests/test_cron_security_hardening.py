@@ -294,6 +294,7 @@ def test_limite_de_ocorrencias_e_recusado(audit):
             audit.authority,
             principal=PRINCIPAL,
             name="x",
+            delivery={"target": "telegram:operadora"},
             schedule={"kind": "interval", "minutes": 60},
             times=3,
             **audit.selectors,
@@ -308,6 +309,7 @@ def test_limite_e_recusado_antes_de_consultar_a_autoridade(audit):
             audit.authority,
             principal=PRINCIPAL,
             name="x",
+            delivery={"target": "telegram:operadora"},
             schedule={"kind": "interval", "minutes": 60},
             times=3,
             **(audit.selectors | {"grant": "gr_" + "0" * 64}),
@@ -332,7 +334,18 @@ def test_jobstore_recusa_limite_mesmo_autorizado(tmp_path):
 # -- 6. processo Web recusa abrir a autoridade -------------------------------
 
 
-def test_scheduler_do_processo_web_recusa_com_codigo_proprio(audit, monkeypatch, tmp_path):
+def _forbid_local_composition(monkeypatch):
+    """O processo Web nunca compõe o AuditService nem abre a autoridade local."""
+    from kairos_security import audit_composition
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("o processo Web tentou abrir a autoridade local")
+
+    monkeypatch.setattr(audit_composition, "configured_audit_service", forbidden)
+
+
+def test_scheduler_do_processo_web_nao_abre_a_autoridade_local(audit, monkeypatch, tmp_path):
+    _forbid_local_composition(monkeypatch)
     anchor = tmp_path / "ancora-web"
     anchor.mkdir(mode=0o700)
     monkeypatch.setenv("KAIROS_PROJECT_AUTHORITY_HOME", str(audit.authority.home))
@@ -342,7 +355,8 @@ def test_scheduler_do_processo_web_recusa_com_codigo_proprio(audit, monkeypatch,
     make_due(store, job["id"], NOW)
     asyncio.run(Scheduler(audit.home, Service(), audit_process="web").tick(now=NOW))
     status = security_status(store.get(job["id"]))
-    assert status["summary"]["failure"] == "audit_unavailable_web_process"
+    # Sem broker no socket de runtime: indisponível, mesmo com as variáveis aqui.
+    assert status["summary"]["failure"] == "audit_unavailable"
     assert audit.service.submits == []
 
 
@@ -351,6 +365,7 @@ def test_lifespan_web_compoe_o_scheduler_como_processo_web(audit, monkeypatch, t
 
     from kairos_web import server
 
+    _forbid_local_composition(monkeypatch)
     anchor = tmp_path / "ancora-web"
     anchor.mkdir(mode=0o700)
     monkeypatch.setenv("KAIROS_PROJECT_AUTHORITY_HOME", str(audit.authority.home))
@@ -374,7 +389,8 @@ def test_lifespan_web_compoe_o_scheduler_como_processo_web(audit, monkeypatch, t
 
     asyncio.run(run())
     status = security_status(store.get(job["id"]))
-    assert status["summary"]["failure"] == "audit_unavailable_web_process"
+    assert status["summary"]["failure"] == "audit_unavailable"
+    assert audit.service.submits == []
 
 
 # -- 7. capacidade -------------------------------------
@@ -430,3 +446,16 @@ def test_sem_vaga_para_nova_ocorrencia_nao_vira_falso_alerta(audit):
     assert after["next_run_at"] == later.isoformat() and llm.envelopes == []
     tick(audit, llm, later)  # vaga livre: coleta a mesma ocorrência
     assert security_status(store.get(job["id"]))["last_outcome"] == "no_change"
+
+
+def test_composicao_declarada_web_continua_recusando():
+    """A recusa da fábrica segue valendo para quem chamá-la como processo Web."""
+    from pathlib import Path
+
+    from kairos_security.audit_composition import (
+        AuditCompositionRefused,
+        configured_audit_service,
+    )
+
+    with pytest.raises(AuditCompositionRefused, match="audit_unavailable_web_process"):
+        configured_audit_service(Path("/estado/state.db"), process="web")

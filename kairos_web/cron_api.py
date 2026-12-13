@@ -73,6 +73,20 @@ def notepad_store(request):
     return NotepadStore(_application_home(request.app))
 
 
+def public_job(job: dict) -> dict:
+    """Job para a API: estado de monitor de auditoria ilegível não sai bruto."""
+    from kairos_cron.security_monitor import STATE_INVALID, validate_security_state
+
+    if (job.get("monitor") or {}).get("type") != "security_audit":
+        return job
+    try:
+        if job.get("monitor_state") is not None:
+            validate_security_state(job["monitor_state"])
+    except ValueError:
+        return {**job, "monitor_state": {"state_error": STATE_INVALID}}
+    return job
+
+
 def operate(operation):
     try:
         return operation()
@@ -151,7 +165,7 @@ def create_blueprint_job(key: str, payload: BlueprintValues, request: Request):
 
 @router.get("/jobs")
 def list_jobs(request: Request):
-    return {"jobs": operate(store(request).list)}
+    return {"jobs": [public_job(job) for job in operate(store(request).list)]}
 
 
 @router.post("/jobs", status_code=201)
@@ -167,7 +181,7 @@ def create_job(payload: CreateJob, request: Request):
 
 @router.patch("/jobs/{job_id}")
 def pause_job(job_id: str, payload: PauseJob, request: Request):
-    return operate(lambda: store(request).set_paused(job_id, payload.paused))
+    return public_job(operate(lambda: store(request).set_paused(job_id, payload.paused)))
 
 
 @router.delete("/jobs/{job_id}")
@@ -187,7 +201,7 @@ def get_monitor(job_id: str, request: Request):
     job = operate(lambda: store(request).get(job_id))
     if "monitor" not in job:
         raise HTTPException(404, "agendamento não monitorado")
-    return {"monitor": job["monitor"], "monitor_state": job.get("monitor_state")}
+    return {"monitor": job["monitor"], "monitor_state": public_job(job).get("monitor_state")}
 
 
 @router.get("/jobs/{job_id}/audit")

@@ -325,9 +325,19 @@ class JobStore:
                         raise ValueError(
                             "estado do monitor de auditoria inválido: remova e recrie o job"
                         ) from None
-                    state = None  # pausar sempre funciona; o estado bruto fica como está
+                    # Pausar sempre funciona. O estado bruto fica como evidência,
+                    # mas perde a ativação: retomar exige nova ativação autorizada.
+                    state = None
+                    raw = job.get("monitor_state")
+                    if isinstance(raw, dict) and "activation" in raw:
+                        raw["activation"] = None
                 if state is not None:
                     state["activation"] = None if paused else activation
+                    if not paused and state.get("summary") and state["summary"].get("failure"):
+                        # A ativação abre um episódio novo: a falha seguinte
+                        # alerta de novo, mesmo com o mesmo código. Achados e
+                        # cobertura ficam como estão (falha não é evidência).
+                        state["summary"] = {**state["summary"], "failure": None}
                     job["monitor_state"] = validate_monitor_state(state, kind="security_audit")
             self._write(document)
         if paused and was_active and monitor_type(job) == "security_audit":
@@ -419,6 +429,29 @@ class JobStore:
                 job["next_run_at"] = compute_next_run(job["schedule"], now.isoformat())
             self._write(document)
             return job
+
+    def mark_state_alert(self, job_id: str, *, now: datetime) -> bool:
+        """Marca o alerta de estado ilegível do monitor; ``True`` só na 1ª vez.
+
+        A marca fica no job, fora do ``monitor_state`` (que está ilegível), para
+        o operador ser avisado uma vez por episódio, e não a cada tick.
+        """
+        with credential_file_lock(self.path):
+            document = self._read()
+            job = self._find(document, job_id)
+            if job.get("audit_state_alerted_at") is not None:
+                return False
+            job["audit_state_alerted_at"] = now.isoformat()
+            self._write(document)
+            return True
+
+    def clear_state_alert(self, job_id: str) -> None:
+        """Estado legível de novo: fecha o episódio do alerta de estado."""
+        with credential_file_lock(self.path):
+            document = self._read()
+            job = self._find(document, job_id)
+            if job.pop("audit_state_alerted_at", None) is not None:
+                self._write(document)
 
     def record_suppressed_tick(
         self,

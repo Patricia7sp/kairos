@@ -120,6 +120,11 @@ def _cron_audit_args(subcommand: str, parser) -> None:
             "--principal",
             help="Principal do grant (padrão: o operador local da autoridade)",
         )
+        parser.add_argument(
+            "--deliver",
+            required=True,
+            help="Destino 'plataforma:destino' do alerta (obrigatório; ex.: telegram:operadora)",
+        )
         timing = parser.add_mutually_exclusive_group(required=True)
         timing.add_argument("--proposal", choices=sorted(PROPOSALS), help="Agenda proposta")
         timing.add_argument("--every", type=int, help="Intervalo em minutos")

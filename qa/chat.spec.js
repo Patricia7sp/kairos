@@ -70,6 +70,29 @@ test('chat com serviço real, provedor HTTP local e histórico após F5', async 
   await expect(page).toHaveURL(url);
   await campo.press('Enter');
   await expect(historico).toContainText('Resposta 2 de qa/segundo:free', { timeout: 20000 });
+  const contexto = page.locator('[data-context-toggle]');
+  const abrirContexto = async () => {
+    if (await contexto.getAttribute('aria-expanded') !== 'true') await contexto.click();
+    await expect(contexto).toHaveAttribute('aria-expanded', 'true');
+  };
+  const fecharContexto = async () => {
+    if (await contexto.getAttribute('aria-expanded') === 'true') await contexto.click();
+    await expect(contexto).toHaveAttribute('aria-expanded', 'false');
+  };
+  const verificarConsumo = async () => {
+    await abrirContexto();
+    const consumo = page.locator('[data-conversation-usage]');
+    await expect(consumo).toBeVisible();
+    await expect(consumo.locator('[data-usage-input]')).toHaveText('18');
+    await expect(consumo.locator('[data-usage-output]')).toHaveText('8');
+  };
+  await verificarConsumo();
+  await page.screenshot({ path: info.outputPath('consumo.png') });
+  await fecharContexto();
+  await page.reload();
+  await expect(historico).toContainText('Resposta 2 de qa/segundo:free', { timeout: 20000 });
+  await verificarConsumo();
+  await fecharContexto();
   const abrirHistorico = async () => {
     if (await page.locator('button[data-history-open]').isVisible()) await page.locator('button[data-history-open]').click();
   };
@@ -80,12 +103,20 @@ test('chat com serviço real, provedor HTTP local e histórico após F5', async 
   await expect(page.locator('[data-session-id]').first()).toContainText('Plano semanal');
   await page.locator('[data-new-chat]').click();
   await expect(historico).not.toContainText('Resposta 2');
+  await abrirContexto();
+  await expect(page.locator('[data-conversation-usage]')).toContainText('Nenhum consumo registrado');
+  await expect(page.locator('[data-usage-input], [data-usage-output]')).toHaveCount(0);
+  await fecharContexto();
   await abrirHistorico();
   await page.locator('[data-session-id]').first().click();
   await expect(historico).toContainText('Resposta 2 de qa/segundo:free');
+  await verificarConsumo();
+  await fecharContexto();
   await page.reload();
   await expect(page.locator('[data-chat-title]')).toHaveText('Plano semanal', { timeout: 20000 });
   await expect(page.locator('[data-model-label]')).toHaveText('Segundo modelo QA');
+  await verificarConsumo();
+  await fecharContexto();
   await page.screenshot({ path: info.outputPath('conversa.png') });
   await page.evaluate(prepararFala);
   await abrir('voz');

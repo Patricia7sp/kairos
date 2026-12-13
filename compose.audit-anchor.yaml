@@ -1,0 +1,26 @@
+# Overlay opcional (E1.7-impl): âncora de auditoria no broker de runtime.
+#
+# O monitor de auditorias do cron coleta pelo broker (`audit.collect` no socket
+# de runtime), onde ficam a autoridade de projetos e o `AuditService`. A âncora
+# é a custódia do selo do registro de auditoria, fora dos backups: fica fora de
+# /opt/data (KAIROS_HOME) e da autoridade, e é GRAVÁVEL (a trava é aberta com
+# O_RDWR e o selo é atualizado a cada mutação de auditoria).
+#
+# Pré-requisitos no host, antes de incluir este arquivo na stack: diretório
+# existente, do UID do broker (10000), modo 0700, provisionado uma vez com
+# `AuditService(...).provision()` (ver docs/agendamentos.md). Sem o overlay, o
+# monitor fica em `audit_unavailable`, visível no estado do job.
+#
+# Ordem: inclua DEPOIS de compose.worker-admin.yaml, que redefine os volumes do
+# broker com `!override`.
+services:
+  runtime-broker:
+    environment:
+      KAIROS_AUDIT_ANCHOR: /opt/audit-anchor
+    volumes:
+      - type: bind
+        source: "${KAIROS_AUDIT_ANCHOR_HOST:?Informe o diretório da âncora de auditoria no host (KAIROS_AUDIT_ANCHOR_HOST)}"
+        target: /opt/audit-anchor
+        read_only: false
+        bind:
+          create_host_path: false

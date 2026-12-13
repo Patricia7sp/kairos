@@ -18,6 +18,7 @@ from kairos_security.audit_process import (
     AuditProcessTimedOut,
     AuditProcessUnconfirmed,
     run_snapshot,
+    validate_audit_result,
 )
 from kairos_security.audit_worker import AuditProcessCancelled, InvalidAuditResult
 from kairos_security.models import AuditProfile
@@ -66,6 +67,46 @@ def _storage_errors():
         code = "audit_storage_failed"
         _LOG.warning("Armazenamento de auditoria indisponível", extra={"audit_error": code})
         raise AuditRunFailed(code) from None
+
+
+#: Projeção pública de um ``result_json`` gravado que não decodifica como objeto.
+RESULT_CORRUPT = "audit_result_corrupt"
+
+
+def stored_outcome(
+    execution_state: str,
+    policy_outcome: str,
+    error_code: str | None,
+    result_json,
+    *,
+    run_id: str | None = None,
+    contract: bool = True,
+) -> tuple[str, str, dict | None, str | None]:
+    """``(estado, política, resultado, erro)`` de um registro gravado de coleta.
+
+    Fail closed: ``result_json`` que não decodifica como objeto vira
+    ``failed``/``unknown`` sem resultado e com ``audit_result_corrupt``. Com
+    ``contract`` (leitura pelo serviço), o objeto também precisa cumprir o
+    contrato de resultados persistidos no modo legado, que aceita execuções
+    antigas. Sem ``contract``, quem chama valida o contrato e dá a própria
+    causa (a conclusão da E4.4 usa ``output_invalid``). Nada do conteúdo nem
+    do caminho vai para o log; o registro gravado não é alterado.
+    """
+    if result_json is None:
+        return execution_state, policy_outcome, None, error_code
+    try:
+        result = json.loads(result_json)
+        if type(result) is not dict:
+            raise TypeError("resultado gravado não é objeto")
+        if contract:
+            validate_audit_result(result, legacy=True)
+    except (AuditProcessFailed, ValueError, TypeError, KeyError, RecursionError):
+        _LOG.warning(
+            "Resultado de auditoria gravado ilegível",
+            extra={"audit_error": RESULT_CORRUPT, "run_id": run_id},
+        )
+        return "failed", "unknown", None, RESULT_CORRUPT
+    return execution_state, policy_outcome, result, error_code
 
 
 class AuditService:
@@ -201,6 +242,13 @@ class AuditService:
                 with self._authority.active_audit_state():
                     row = self._runs.get(run_id, principal)
                 require(row is not None)
+            execution_state, policy_outcome, result, error_code = stored_outcome(
+                row["execution_state"],
+                row["policy_outcome"],
+                row["error_code"],
+                row["result_json"],
+                run_id=row["id"],
+            )
             return AuditRun(
                 id=row["id"],
                 project=row["project"],
@@ -208,10 +256,10 @@ class AuditService:
                 profile=row["profile"],
                 started_at=row["started_at"],
                 ended_at=row["ended_at"],
-                execution_state=row["execution_state"],
-                policy_outcome=row["policy_outcome"],
-                result=json.loads(row["result_json"]) if row["result_json"] is not None else None,
-                error_code=row["error_code"],
+                execution_state=execution_state,
+                policy_outcome=policy_outcome,
+                result=result,
+                error_code=error_code,
                 cancel_requested_at=row["cancel_requested_at"],
             )
 
