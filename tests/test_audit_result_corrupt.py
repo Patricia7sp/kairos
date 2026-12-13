@@ -317,3 +317,44 @@ def test_retired_catalog_entries_are_read_only_when_listed(tmp_path, monkeypatch
     history = audit.call("open_proof", {"run_id": current["run_id"]})
     assert history != DENIED
     assert history["historical"]
+
+
+@pytest.mark.parametrize(
+    ("stored", "status_cause", "conclusion_cause"),
+    [
+        (CORRUPTIONS["json_truncado"], "audit_result_corrupt", "audit_result_corrupt"),
+        (None, "audit_result_corrupt", "output_invalid"),
+    ],
+    ids=["ilegivel", "fora_do_contrato"],
+)
+def test_status_and_conclusion_name_the_record_and_the_delivery_check(
+    tmp_path, stored, status_cause, conclusion_cause
+):
+    """Rótulos documentados em docs/registros.md.
+
+    ``audit_result_corrupt``: o registro da coleta não se lê como resultado
+    (status, leitura do serviço). ``output_invalid``: o registro se lê, mas a
+    saída não serve à entrega ao pai (conclusão e entrega, contrato da E4.4).
+    """
+    import json
+
+    from test_multiagent_audit_flow import CLEAN, _scenario
+    from test_multiagent_audit_flow import PRINCIPAL as OPERATOR
+
+    from kairos_state import connect
+
+    scenario = _scenario(tmp_path, CLEAN)
+    child = scenario.delegate()
+    scenario.coordinator_ends()
+    with closing(connect(scenario.state)) as db, db:
+        db.create_function("kairos_audit_writer", 0, lambda: 1)
+        if stored is None:
+            (current,) = db.execute(
+                "SELECT result_json FROM audit_runs WHERE id=?", (child.audit_run_id,)
+            ).fetchone()
+            stored = json.dumps(json.loads(current) | {"intruso": MARKER})
+        db.execute("UPDATE audit_runs SET result_json=? WHERE id=?", (stored, child.audit_run_id))
+    status = scenario.tasks.status(child.id, principal=OPERATOR, grant=scenario.grant)
+    assert (status.state, status.cause) == ("failed", status_cause)
+    conclusion = scenario.conclusion()
+    assert conclusion.causes == ((child.id, conclusion_cause),)
