@@ -418,6 +418,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 
 - **13/12 04:58 UTC (retomada automática):** a `main` está em `e1944ea` (#176 da usuária), com CI e deploy verdes, gate `OK` e `/api/health` ok. Nenhum agente ativo: só o observador do CI do #178. Fila de merge: #178 (FD-2, com backup prévio da migração 20) e depois #186 (E1.3-int). Limpeza: `fix/e44-audjson-baixas`@`aefeec1`, `feat/e17-impl-auditoria-broker`@`c49f5c6`, . PR #187 (`feat/descoberta-gratuitos`) é de outra sessão. Itens prontos: só o FD-3, depois do #178. Todo o resto depende de decisões da usuária (AUTH-PERSIST, `runtime_config`, advisories, analista da E4.4, orçamento e kill switch da E4.3, passos manuais da coleta).
 
+- **13/12 06:57 UTC (retomada automática):** `main` em `d312934` (#186), CI/deploy verdes, gate `OK`, `/api/health` ok. Único agente ativo: Fable revisando o #188 (FD-3). Nada novo despachado: **todos os demais itens dependem de decisões da usuária** (AUTH-PERSIST; `runtime_config`; advisories; analista/retentativa da E4.4; orçamento/kill switch da E4.3; passos manuais da coleta). Sem trabalho artificial.
+
 ## Como retomar
 
 1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
