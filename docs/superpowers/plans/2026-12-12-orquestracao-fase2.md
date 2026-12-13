@@ -426,6 +426,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 
 - **Estado em 13/12, depois do #188:** nenhum PR desta orquestração aberto e nenhum agente ativo. **Todos os itens restantes dependem de decisões da usuária** (ver Ações da usuária). Nas retomadas automáticas: conferir `main`, CI, gate e PRs novos; se não houver decisão nova, registrar e encerrar sem gerar trabalho.
 
+- **13/12 10:58 UTC (retomada automática):** `main` em `2ffb224` (#188), CI/deploy verdes, gate `OK`, `/api/health` ok. Nenhum PR desta orquestração aberto (só #189/#112/#101, de outras sessões) e nenhum agente ativo. Sem decisão nova da usuária: nada despachado.
+
 ## Como retomar
 
 1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
