@@ -204,3 +204,20 @@ class FutureLedgerTests(unittest.TestCase):
                 self.assertNotIn("incoerente", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
         self.assertEqual((self.home / "state.db").read_bytes(), before)
+
+    def test_repository_read_with_own_connection_refuses_by_version(self):
+        from kairos_skills.mutation_contract import SkillMutationError
+        from kairos_skills.removal_state import read_skill_repository
+        from kairos_state import connect
+        from kairos_state.migrations import migrate
+        from kairos_state.schema import SCHEMA_VERSION
+
+        self.home.mkdir(exist_ok=True)
+        with closing(connect(self.home / "state.db")) as db:
+            migrate(db)
+            db.execute("UPDATE schema_version SET version=?", (SCHEMA_VERSION + 1,))
+            db.commit()
+            with self.assertRaises(SkillMutationError) as caught:
+                read_skill_repository(db, self.home)
+        self.assertEqual(caught.exception.reason, "ledger_version")
+        self.assertIn("versão mais nova", str(caught.exception))

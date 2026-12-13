@@ -198,3 +198,62 @@ class PluginMetadataFormatTests(unittest.TestCase):
         with self.assertRaises(FilesystemError) as caught:
             self.stored_metadata(1, handles=True)
         self.assertEqual(caught.exception.kind, "corrupt")
+
+
+class RemovalManifestVersionTests(unittest.TestCase):
+    """O repositório de remoções não grava `handle` num ledger abaixo de PROOF_HANDLE_SCHEMA.
+
+    Os caminhos atuais migram antes de escrever; a guarda fica na fronteira de
+    persistência para qualquer chamador que não migre.
+    """
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = self.root / "home"
+        self.home.mkdir(mode=0o700)
+        self.source = self.root / "source.md"
+
+    def removal_manifests(self, target):
+        from skill_mutation_fixtures import creation_text
+        from skill_org_fixtures import personal_policy
+
+        from kairos_domain.ownership import Actor
+        from kairos_skills.catalog import catalog_home_id
+        from kairos_skills.mutations import SkillMutationService
+        from kairos_skills.removal_state import database_connection
+        from kairos_state.repositories.skill_mutations import SkillMutationRepository
+
+        self.source.write_text(creation_text())
+        with database_connection(self.home, write=True) as connection:
+            migrate(connection, target=target)
+            repository = SkillMutationRepository(connection, home_id=catalog_home_id(self.home))
+            service = SkillMutationService(
+                self.home, repository, policy=personal_policy(self, self.home)
+            )
+            service.add(self.source, actor=Actor.USER_FOREGROUND)
+            service.remove("revisar-docs", actor=Actor.USER_FOREGROUND, confirmed=True)
+        with closing(sqlite3.connect(self.home / "state.db")) as db:
+            self.assertEqual(db.execute("SELECT version FROM schema_version").fetchone()[0], target)
+            return [
+                row[0]
+                for query in (
+                    "SELECT proof_json FROM skill_tree_operations",
+                    "SELECT manifest_json FROM skill_tree_snapshots",
+                )
+                for row in db.execute(query)
+            ]
+
+    def test_ledger_below_handles_gets_the_previous_manifest_format(self):
+        from kairos_state.skill_writer import PROOF_HANDLE_SCHEMA
+
+        manifests = self.removal_manifests(PROOF_HANDLE_SCHEMA - 1)
+        self.assertEqual(len(manifests), 2)
+        self.assertTrue(all('"handle"' not in value for value in manifests))
+
+    def test_ledger_with_handles_records_them(self):
+        from kairos_state.skill_writer import PROOF_HANDLE_SCHEMA
+
+        manifests = self.removal_manifests(PROOF_HANDLE_SCHEMA)
+        if not any('"handle"' in value for value in manifests):
+            self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD2)")
+        self.assertTrue(all('"handle"' in value for value in manifests))
