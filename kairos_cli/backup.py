@@ -21,7 +21,7 @@ from kairos_observability.service_events import (
     record_service_event,
 )
 from kairos_skills.mutation_contract import SkillMutationError
-from kairos_state.skill_writer import skill_ledger_version
+from kairos_state.skill_writer import require_known_schema, skill_ledger_version
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -314,6 +314,8 @@ def _archive_home(home: Path, archive: Path, *, output: Path | None = None) -> i
             with closing(
                 sqlite3.connect(f"file:/proc/self/fd/{descriptor}?mode=ro", uri=True)
             ) as peek:
+                with _stage("database"):
+                    require_known_schema(peek)
                 version = _observed_version(peek)
         _check_database(directory, descriptor, chain)
         if skill_ledger_version(version) == 11:

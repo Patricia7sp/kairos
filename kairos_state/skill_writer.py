@@ -34,7 +34,13 @@ def require_known_schema(connection) -> None:
         # Banco ilegível segue o tratamento que já existia; aqui só se decide a
         # versão de um banco legível.
         return
-    if len(rows) == 1 and type(rows[0][0]) is int and rows[0][0] > SCHEMA_VERSION:
+    if len(rows) == 1 and type(rows[0][0]) is not int:
+        raise SkillMutationError(
+            "corrupt",
+            "Versão do ledger inválida; nada foi alterado.",
+            reason="ledger_version",
+        )
+    if len(rows) == 1 and rows[0][0] > SCHEMA_VERSION:
         raise SkillMutationError(
             "corrupt",
             "Ledger de skills gravado por uma versão mais nova do Kairos; "
