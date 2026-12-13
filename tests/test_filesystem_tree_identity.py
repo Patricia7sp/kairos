@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
-from kairos_filesystem.contract import TreeEntry
+from kairos_filesystem.contract import TreeCapture, TreeEntry
 from kairos_filesystem.descriptors import open_fd
 from kairos_filesystem.tree import MAX_LIMITS, capture_tree
 
@@ -175,3 +175,129 @@ class SameInodeTests(unittest.TestCase):
         from kairos_filesystem.tree import same_inode
 
         self.assertTrue(same_inode(self.fd, self.value, self.base))
+
+
+def forged(proof, index=0):
+    """Mesma prova com o handle de uma entrada trocado: mesmo (dev, ino), outro inode."""
+    entries = list(proof.entries)
+    handle = entries[index].handle
+    entries[index] = replace(
+        entries[index], handle=handle[:-2] + ("00" if handle[-2:] != "00" else "01")
+    )
+    return replace(proof, entries=tuple(entries))
+
+
+class HandleValidationTests(unittest.TestCase):
+    def test_only_hex_handles_with_header_are_valid(self):
+        from kairos_filesystem.contract import valid_handle
+
+        self.assertTrue(valid_handle(None))
+        self.assertTrue(valid_handle("08000000" + "01000000" + "ab" * 8))
+        for value in ("", "zz" * 9, "ab" * 8, "abc" * 7, "ab" * 137, 1234, b"ab" * 9, "AB" * 9):
+            with self.subTest(value=value):
+                self.assertFalse(valid_handle(value))
+
+    def test_captures_with_invalid_handles_are_refused(self):
+        from kairos_filesystem.contract import FilesystemError
+        from kairos_filesystem.tree import validate_capture
+        from kairos_skills.mutation_contract import SkillMutationError
+        from kairos_skills.removal_contract import validate_capture as validate_skill_capture
+
+        capture = TreeCapture(
+            (
+                TreeEntry("", "directory", 0o700, 0, None, 1, 2, 3, "nao-hex"),
+                TreeEntry("SKILL.md", "file", 0o600, 0, "0" * 64, 1, 3, 3),
+            ),
+            None,
+        )
+        with self.assertRaises(FilesystemError):
+            validate_capture(capture)
+        with self.assertRaises(SkillMutationError):
+            validate_skill_capture(capture)
+
+
+class HandleComparatorTests(unittest.TestCase):
+    """Cada comparador por descritor recusa o mesmo (dev, ino) com outro handle."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = self.root / "skills" / "exemplo"
+        (self.target / "sub").mkdir(parents=True)
+        (self.target / "SKILL.md").write_bytes(b"conteudo")
+        (self.target / "sub" / "dado.bin").write_bytes(b"\x00\x01")
+        from kairos_skills.publication_files import capture_source
+
+        self.proof = replace(capture_source(self.target), contents=None)
+        if self.proof.entries[0].handle is None:
+            self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD1)")
+
+    def index(self, path):
+        return [entry.path for entry in self.proof.entries].index(path)
+
+    def test_file_read_in_capture_compares_the_handle(self):
+        from kairos_skills.mutation_contract import SkillMutationError
+        from kairos_skills.removal_io import read_skill_file
+
+        entry = forged(self.proof, self.index("SKILL.md")).entries[self.index("SKILL.md")]
+        with ExitStack() as stack:
+            parent = open_fd(stack, str(self.target), os.O_RDONLY | os.O_DIRECTORY)
+            with self.assertRaises(SkillMutationError):
+                read_skill_file(parent, "SKILL.md", entry.size, identity=entry)
+
+    def test_capture_root_and_directories_compare_the_handle(self):
+        from unittest.mock import patch
+
+        from kairos_skills import removal_io
+        from kairos_skills.mutation_contract import SkillMutationError
+
+        for path in ("", "sub"):
+            with self.subTest(path=path):
+                fake = forged(self.proof, self.index(path))
+                with (
+                    patch.object(removal_io, "capture_tree", return_value=fake),
+                    ExitStack() as stack,
+                ):
+                    parent = open_fd(stack, str(self.target.parent), os.O_RDONLY | os.O_DIRECTORY)
+                    with self.assertRaises(SkillMutationError):
+                        removal_io.capture_skill(parent, "exemplo")
+
+    def test_publication_observation_compares_the_handle(self):
+        from unittest.mock import patch
+
+        from kairos_skills import publication_files
+        from kairos_skills.mutation_contract import SkillMutationError
+
+        for path in ("", "SKILL.md"):
+            with self.subTest(path=path):
+                fake = forged(self.proof, self.index(path))
+                with (
+                    patch.object(publication_files, "capture_source", return_value=fake),
+                    self.assertRaises(SkillMutationError),
+                    publication_files.observe_publication_trees([(self.target, fake)]),
+                ):
+                    pass
+
+    def test_source_observation_compares_the_handle(self):
+        from unittest.mock import patch
+
+        from kairos_skills import publication_sources
+        from kairos_skills.mutation_contract import SkillMutationError
+        from kairos_skills.org_policy import observe_org_policy
+        from kairos_skills.org_policy_contract import OrgPolicyContext
+
+        home = self.root / "home"
+        home.mkdir(mode=0o700)
+        bundle = self.root / "skills"
+        with (
+            observe_org_policy(OrgPolicyContext("none", None), home) as policy,
+            patch.object(publication_sources, "trusted_bundle_root", return_value=bundle),
+            publication_sources.observe_bundled_source(home, policy=policy) as context,
+        ):
+            for path in ("", "SKILL.md"):
+                with self.subTest(path=path):
+                    fake = forged(self.proof, self.index(path))
+                    with (
+                        patch.object(publication_sources, "capture_source", return_value=fake),
+                        self.assertRaises(SkillMutationError),
+                    ):
+                        context._track_source(self.target, fake)
