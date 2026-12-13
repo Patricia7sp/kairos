@@ -14,6 +14,35 @@ def ledger_accepts_handles(connection) -> bool:
     return row is not None and type(row[0]) is int and row[0] >= PROOF_HANDLE_SCHEMA
 
 
+def require_known_schema(connection) -> None:
+    """Recusa pela versão, antes de ler qualquer prova, o ledger de um cliente mais novo.
+
+    Sem isso a leitura tropeça no formato novo e só consegue dizer "incoerente".
+    """
+    from kairos_skills.mutation_contract import SkillMutationError
+
+    try:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='schema_version'"
+        ).fetchone()
+        rows = (
+            []
+            if exists is None
+            else connection.execute("SELECT version FROM schema_version").fetchall()
+        )
+    except sqlite3.DatabaseError:
+        # Banco ilegível segue o tratamento que já existia; aqui só se decide a
+        # versão de um banco legível.
+        return
+    if len(rows) == 1 and type(rows[0][0]) is int and rows[0][0] > SCHEMA_VERSION:
+        raise SkillMutationError(
+            "corrupt",
+            "Ledger de skills gravado por uma versão mais nova do Kairos; "
+            "atualize o Kairos antes de usá-lo. Nada foi alterado.",
+            reason="ledger_version",
+        )
+
+
 def skill_ledger_version(observed):
     """Identifica a revisão de skills em versões globais com migrações alheias."""
     if type(observed) is int and 11 <= observed <= SCHEMA_VERSION:

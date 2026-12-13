@@ -17,7 +17,11 @@ from kairos_state.repositories.skill_mutations import SkillMutationRepository, c
 from kairos_state.skill_adoptions_schema import ADOPTION_TABLES
 from kairos_state.skill_org_schema import ORG_OBJECTS, ORG_TABLES
 from kairos_state.skill_publications_schema import PUBLICATION_TABLES
-from kairos_state.skill_writer import register_skill_writer, skill_ledger_version
+from kairos_state.skill_writer import (
+    register_skill_writer,
+    require_known_schema,
+    skill_ledger_version,
+)
 
 
 def _database_entry(directory: int, chain) -> bool:
@@ -141,6 +145,7 @@ def database_connection(home: Path, *, write: bool = False):
         )
         stack.callback(connection.close)
         connection.row_factory = sqlite3.Row
+        require_known_schema(connection)
         same_entry(directory, "state.db", fd)
         _database_entry(directory, chain)
         opened_path = connection.execute("PRAGMA database_list").fetchone()[2]
@@ -175,6 +180,7 @@ _TREE_TABLES = frozenset(
 
 def _read_ledger_version(connection, names):
     version = None
+    require_known_schema(connection)
     if "schema_version" in names:
         versions = connection.execute("SELECT version FROM schema_version").fetchall()
         if len(versions) != 1 or type(versions[0][0]) is not int:

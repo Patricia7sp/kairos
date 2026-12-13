@@ -67,6 +67,7 @@ BACKUP_CHECKS = frozenset(
         "archive_inventory",
         "foreign_history",
         "private_area",
+        "ledger_version",
         "os_error",
         "unclassified",
         "other",

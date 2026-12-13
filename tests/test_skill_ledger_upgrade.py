@@ -165,3 +165,42 @@ class LedgerUpgradeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FutureLedgerTests(unittest.TestCase):
+    """O lado atual também confere a versão antes de ler as provas."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = self.root / "home"
+        target = self.home / "skills" / "legacy-a"
+        target.mkdir(parents=True)
+        (target / "SKILL.md").write_text(SKILL.format(name="legacy-a"), encoding="utf-8")
+
+    def cli(self, *args):
+        return LedgerUpgradeTests.run_cli(self, sys.executable, *args)
+
+    def test_ledger_from_a_newer_client_is_refused_by_version(self):
+        from kairos_state.schema import SCHEMA_VERSION
+
+        for args in (
+            ("skills", "adopt", "legacy-a", "--yes", "--json"),
+            ("skills", "remove", "legacy-a", "--yes", "--json"),
+        ):
+            self.assertEqual(self.cli(*args).returncode, 0)
+        with closing(sqlite3.connect(self.home / "state.db")) as db:
+            db.execute("UPDATE schema_version SET version=?", (SCHEMA_VERSION + 1,))
+            db.commit()
+        before = (self.home / "state.db").read_bytes()
+        for args in (
+            ("skills", "history"),
+            ("--json", "skills", "history"),
+            ("skills", "adopt", "legacy-a", "--yes", "--json"),
+        ):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("versão mais nova", result.stderr)
+                self.assertNotIn("incoerente", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual((self.home / "state.db").read_bytes(), before)
