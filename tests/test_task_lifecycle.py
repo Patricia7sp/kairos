@@ -587,3 +587,98 @@ def test_parent_cancelled_by_the_intent_is_cancelled(delegation):
     tree = _cancel(delegation, delegation.parent)
     assert tree.members[delegation.parent.id] == "cancelled"
     assert tree.state == "cancelled"
+
+
+# -- E4.3-fup: mutações sobreviventes ---------------------------------------------
+
+
+def _child_cancelled_on_its_own(delegation, monkeypatch):
+    """Filho cancelado pelo próprio operador, sem intenção de árvore."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kairos_security.service import AuditService
+
+    audit = AuditService(delegation.authority, delegation.state, anchor=delegation.anchor)
+    entered, release = _hold_collection(delegation, monkeypatch)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(delegation.delegate)
+        assert entered.wait(20)
+        with delegation.db() as db:
+            (run_id,) = db.execute(
+                "SELECT id FROM audit_runs WHERE execution_state='running'"
+            ).fetchone()
+        audit.cancel(run_id, principal=PRINCIPAL, grant=delegation.selectors["grant"])
+        release.set()
+        child = future.result(20)
+    assert _tree(delegation, delegation.parent).members[child.id] == "cancelled"
+    return child
+
+
+def test_child_cancelled_on_its_own_then_parent_done_cancel_is_a_no_op(delegation, monkeypatch):
+    _child_cancelled_on_its_own(delegation, monkeypatch)
+    delegation.set_turn_state(delegation.parent, "completed")
+    tree = _cancel(delegation, delegation.parent)
+    assert tree.state == "succeeded" and not tree.cancel_requested
+    assert _intents(delegation) == 0
+
+
+def test_child_cancelled_before_the_intent_does_not_count(delegation, monkeypatch):
+    _child_cancelled_on_its_own(delegation, monkeypatch)
+    # O pai ainda está ativo (despachado): a intenção é gravada...
+    delegation.service._runtime_cancel = lambda session, turn: None
+    delegation.set_turn_state(delegation.parent, "waiting_approval")
+    assert _cancel(delegation, delegation.parent).cancel_requested
+    # ...mas o pai conclui normalmente, e o filho cancelado antes não conta.
+    delegation.set_turn_state(delegation.parent, "completed")
+    assert _tree(delegation, delegation.parent).state == "succeeded"
+
+
+def _enforcing_codex(monkeypatch):
+    """Backend de teste que impõe os limites do perfil runtime, isolando as
+    outras regras da admissão de filho runtime."""
+    from dataclasses import replace
+
+    from kairos_integration import task_limits
+
+    monkeypatch.setattr(
+        task_limits,
+        "CODEX_RUNTIME",
+        replace(
+            task_limits.CODEX_RUNTIME,
+            enforced=frozenset(task_limits.required_limits(task_limits.RUNTIME_READ_ONLY)),
+        ),
+    )
+
+
+def test_runtime_grandchild_is_refused_by_depth(delegation, monkeypatch):
+    from kairos_runtime import RuntimeErrorInfo
+
+    _enforcing_codex(monkeypatch)
+    child = delegation.runtime_task("runtime-child", "filho", parent=delegation.parent.id)
+    assert child.parent_id == delegation.parent.id
+    with pytest.raises(RuntimeErrorInfo, match="pai"):
+        delegation.runtime_task("runtime-grandchild", "neto", parent=child.id)
+    # Um filho gravado com direito de delegar (estado adulterado ou legado):
+    # só a checagem de profundidade barra o neto.
+    claims = delegation.legacy_runtime_child(
+        "spare", "filho-que-delega", delegation.parent.id, can_delegate=True
+    )
+    with pytest.raises(RuntimeErrorInfo, match="pai"):
+        delegation.runtime_task("runtime-grandchild", "neto-2", parent=claims.id)
+    assert delegation.count("runtime_tasks") == 3
+
+
+def test_runtime_child_without_timeout_is_refused_by_the_budget(delegation, monkeypatch):
+    from task_support import TEST_BUDGET, parent_scope
+
+    from kairos_runtime import RuntimeErrorInfo
+
+    _enforcing_codex(monkeypatch)
+    no_timeout = parent_scope(delegation.project, delegation.revision, limits=dict(TEST_BUDGET))
+    assert "timeout_seconds" not in no_timeout.limits
+    parent = delegation.runtime_task("spare", "pai-sem-prazo", scope=no_timeout)
+    with pytest.raises(RuntimeErrorInfo, match="orçamento"):
+        delegation.runtime_task(
+            "runtime-child", "filho-sem-prazo", parent=parent.id, scope=no_timeout
+        )
+    assert delegation.count("runtime_tasks") == 2

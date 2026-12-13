@@ -106,7 +106,9 @@ class Delegation:
                 ),
             )
 
-    def legacy_runtime_child(self, session_id: str, key: str, parent_id: str):
+    def legacy_runtime_child(
+        self, session_id: str, key: str, parent_id: str, *, can_delegate: bool = False
+    ):
         """Filho runtime gravado como a versão anterior gravava.
 
         A admissão atual recusa todo filho runtime (o Codex não impõe os
@@ -123,9 +125,9 @@ class Delegation:
                     "revision,parent_id,idempotency_key,request_digest,grant_ref,"
                     "authority_generation,deadline,can_delegate,scope_json,scope_digest) "
                     "SELECT ?,?,?,principal_id,project_id,revision,id,?,?,grant_ref,"
-                    "authority_generation,deadline,0,scope_json,scope_digest "
+                    "authority_generation,deadline,?,scope_json,scope_digest "
                     "FROM runtime_tasks WHERE id=?",
-                    (key, turn, session_id, key, "c" * 64, parent_id),
+                    (key, turn, session_id, key, "c" * 64, int(can_delegate), parent_id),
                 )
         return SimpleNamespace(id=key, turn_id=turn)
 
