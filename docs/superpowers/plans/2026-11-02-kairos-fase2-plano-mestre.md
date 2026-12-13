@@ -688,9 +688,42 @@ Verificação: `uv run pytest -q tests/test_task_control_schema.py tests/test_ta
 
 ### E4.4 Primeiro cenário completo
 
-- [ ] Coordenador solicita auditoria de snapshot; executor entrega relatório estruturado; analista resume referências e limites. Código alterado fica como proposta revisável.
-- [ ] Falha de coleta interrompe conclusão de segurança. Saída do filho que pede mais privilégio continua dado e é recusada.
-- [ ] GREEN: AG-01–AG-09, isolamento de artefatos, retomada, orçamento e cancelamento reais.
+- [ ] Coordenador solicita auditoria de snapshot; executor entrega relatório estruturado; analista resume referências e limites. Código alterado fica como proposta revisável. **Parcial:** coordenador e executor sim; analista pendente de decisão (abaixo).
+- [x] Falha de coleta interrompe conclusão de segurança. Saída do filho que pede mais privilégio continua dado e é recusada.
+- [ ] GREEN: AG-01–AG-09, isolamento de artefatos, retomada, orçamento e cancelamento reais. **Parcial:** todos exceto o analista.
+
+Estado (branch `feat/e44-cenario-auditoria`, sem revisão independente nem CI):
+
+- **Papéis no código.** O coordenador é o backend confiável que chama o `TaskService` em nome do operador autenticado, mais a tarefa `runtime` raiz numa sessão vinculada à exportação pela autoridade. O turno dessa raiz é turno de tarefa e não é despachado (gate desde a E4.1, mais `limit_unenforceable` desde a E4.3): o raciocínio do coordenador por LLM não existe. O executor é a coleta delegada (filho `audit`) no worker real. O analista não existe.
+- **Conclusão de segurança** (`TaskService.security_conclusion`, AG-05).
+  - Primeiro reconcilia e autoriza cada filho com o grant de leitura vigente do operador; depois lê pai e filhos numa única transação.
+  - Pai ativo deixa `pending`: um filho admitido depois não pode ser ignorado. Pai `failed`, `cancelled` ou `interrupted` dá `inconclusive`, com a causa do pai.
+  - Todo filho de coleta é obrigatório. Filho ativo deixa `pending`. Falha de coleta, interrupção, cancelamento, prazo, cobertura parcial ou resultado fora do contrato dão `inconclusive`, com a causa por filho.
+  - Só com o pai concluído, todos os resultados válidos e cobertura integral a política decide entre `blocking_findings` e `no_blocking_findings`. Nenhum veredito afirma "seguro".
+  - A conclusão lê o **registro terminal da coleta**, que a autoridade validou (grant delegado e escopo) e fechou na transação que o gravou. Ela não refaz a entrega ao pai, então o veredito fica estável depois do prazo do grant delegado.
+  - A conclusão não escreve no estado, não muda autoridade e **não grava no diário**. Quem grava `task.delegation_blocked` é cada chamada explícita a `deliver_result` recusada; esse evento tem a cota por minuto por sessão do diário, e a conclusão repetida não o reemite.
+  - `validate_audit_result` confere a cobertura declarada com o estado dos checks (`completed`/`not_applicable`), como o produtor e o monitor do cron; `completed` exige cobertura integral. A incoerência é `output_invalid`.
+  - **Consequência hoje:** o turno do coordenador não é despachado, então na prática a conclusão fica `pending` até esse turno terminar. Os testes gravam o terminal do coordenador no lugar dele.
+- **Cenário ponta a ponta** (`tests/test_multiagent_audit_flow.py`): SQLite, autoridade, exportação, coleta no worker real e runtime real com o App Server fake. Cobre:
+  - percurso limpo e achado bloqueante, sem expor o segredo;
+  - falha de coleta (`SIGKILL`);
+  - saída que pede mais privilégio, recusada como `output_invalid`, sem mudar grants nem o escopo do pai;
+  - retomada sem novo despacho;
+  - orçamento;
+  - cancelamento em árvore com evidência preservada.
+- **Proposta revisável.** No cenário só leitura não há ação de escrita no escopo: o coletor recebe só captura e detectores sobre a exportação, e a saída é dado. O teste confirma o projeto intacto. Nenhum componente gera proposta de correção hoje.
+- **AG-01..AG-09.** AG-01, AG-02, AG-03, AG-07 e AG-09 vêm de E4.1–E4.3. AG-04 vale para a coleta, o único efeito. AG-05, AG-06 (com evidência preservada) e AG-08 (pedido de privilégio) ficam cobertos no cenário.
+
+Decisões pendentes:
+
+1. **Analista.** Opções:
+   - (a) o turno do pai lendo a saída do filho: inviável hoje, pelo mesmo bloqueio das tarefas `runtime`;
+   - (b) um analista determinístico no backend, sem LLM, que gera referências e limites a partir do relatório validado e da conclusão;
+   - (c) um enforcer verificável de `tool_calls` no Codex, que libera (a) e as tarefas `runtime` e exige mudança no runtime.
+
+   Recomendação: (b) agora, declarado como resumo gerado pelo backend, e (a) quando existir executor de tarefas `runtime` com limites impostos.
+2. **Coordenador que conclui.** Com o pai ativo, a conclusão não é definitiva, e o turno do coordenador só termina hoje por cancelamento. Uma conclusão definitiva em produção depende do executor de tarefas `runtime`, ou seja, da mesma decisão da opção (c).
+3. **Retentativa de coleta.** Todo filho de coleta é obrigatório, então um filho interrompido mantém a conclusão `inconclusive` mesmo depois de uma nova coleta bem-sucedida. Fazer uma retentativa substituir a anterior exige marcar a relação de substituição, o que é decisão de desenho.
 
 Verificação: tests/test_task_lifecycle.py, test_task_authority.py, test_task_recovery.py e test_multiagent_audit_flow.py, mais regressões reais do runtime/worker. Commits por persistência, política, lifecycle e cenário. Gate E4: cenário ponta a ponta e tentativas de escalada recusadas, revisão independente e CI/imagem pertinentes.
 

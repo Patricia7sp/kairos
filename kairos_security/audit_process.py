@@ -137,6 +137,10 @@ def _is_count(value) -> bool:
     return type(value) is int and 0 <= value < 2**31
 
 
+#: Estados de check que contam como cobertos.
+_COVERED = frozenset({CheckState.COMPLETED.value, CheckState.NOT_APPLICABLE.value})
+
+
 def validate_audit_result(result, *, legacy: bool = False, findings_optional: bool = False) -> dict:
     """Contrato do resultado sanitizado; ``AuditProcessFailed("invalid_result")``.
 
@@ -150,6 +154,13 @@ def validate_audit_result(result, *, legacy: bool = False, findings_optional: bo
     _validate_result_keys(result, missing_allowed=legacy or findings_optional)
     _validate_header(result, legacy=legacy)
     _validate_checks(result["checks"], legacy=legacy)
+    # A cobertura declarada precisa bater com o estado dos checks, como no
+    # produtor (`assess_audit`) e no monitor do cron.
+    complete = bool(result["checks"]) and all(
+        check["state"] in _COVERED for check in result["checks"]
+    )
+    if result["coverage_complete"] != complete:
+        raise _invalid()
     counts = result["counts"]
     _validate_counts(counts)
     if "findings" in result:
@@ -306,6 +317,8 @@ def _validated_report(payload, *, findings_optional=False):
     if outcome == PolicyOutcome.PASS and (
         state != ExecutionState.COMPLETED or not result["coverage_complete"]
     ):
+        raise _invalid()
+    if (state == ExecutionState.COMPLETED) != result["coverage_complete"]:
         raise _invalid()
     return state, outcome, result
 

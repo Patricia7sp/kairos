@@ -266,6 +266,30 @@ class TaskRepository:
             _require_open(db)
             self._parent(db, request, time.time())
 
+    def conclusion_snapshot(self, root_id: str, principal: str):
+        """Pai e filhos de coleta numa única transação de leitura.
+
+        O pai traz o estado do turno; cada filho, o registro terminal da
+        coleta, conferido contra operador, projeto e revisão da tarefa.
+        """
+        with self._state.connection() as db:
+            root = db.execute(
+                "SELECT t.id,t.principal_id,t.project_id,t.revision,u.state AS turn_state "
+                "FROM runtime_tasks t JOIN runtime_turns u ON u.id=t.turn_id "
+                "WHERE t.id=? AND t.principal_id=? AND t.parent_id IS NULL",
+                (root_id, principal),
+            ).fetchone()
+            if root is None:
+                raise _denied("reference_denied")
+            children = db.execute(
+                "SELECT t.id,r.id AS run_id,r.execution_state,r.policy_outcome,r.result_json,"
+                "r.error_code,(r.principal,r.project,r.revision)=(t.principal_id,t.project_id,"
+                "t.revision) AS bound FROM runtime_tasks t JOIN audit_runs r ON r.id=t.audit_run_id "
+                "WHERE t.parent_id=? AND t.kind='audit' ORDER BY t.rowid",
+                (root_id,),
+            ).fetchall()
+            return dict(root), [dict(child) for child in children]
+
     def record_cancel(self, root_id: str, principal: str) -> None:
         """Intenção idempotente, gravada antes de pedir o cancelamento às fontes."""
         with self._state.connection(write=True) as db:
