@@ -723,6 +723,27 @@ migrate(db)
         self.assertEqual(canonical_rows(self.db), before)
         self.common.prepare_remove(removal("aa"), self.handled("aa"))
 
+    def test_readoption_without_handle_inherits_the_installation_root_handle(self):
+        repository = self.modern()
+        migrate(self.db)
+        first = self.adopt_with(repository, self.handled("aa"))
+        repository.commit_unadopt(self.unadopt_draft(first))
+        self.adopt_with(repository, capture(2), installation_id=first.draft.installation_id)
+        current = self.common.current_installation(first.name)
+        self.assertEqual(current.operation_id, first.draft.installation_id)
+        self.assertEqual(current.root_handle, "0800000001000000" + "aa" * 8)
+
+    def test_adoption_draft_with_another_root_handle_is_refused(self):
+        repository = self.modern()
+        migrate(self.db)
+        draft = dataclasses.replace(
+            self.adopt_draft(inode=2), root_handle="0800000001000000" + "bb" * 8
+        )
+        before = canonical_rows(self.db)
+        with self.assertRaises(SkillMutationError):
+            repository.prepare_adopt(draft, self.handled("aa"))
+        self.assertEqual(canonical_rows(self.db), before)
+
     def test_preexisting_independent_grant_cannot_be_adopted_or_revoked(self):
         repository = self.modern()
         creation = creation_draft(self.home)
