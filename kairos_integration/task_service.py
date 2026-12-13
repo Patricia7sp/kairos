@@ -96,6 +96,9 @@ def _recorded_child(child) -> tuple[str, str | None, str | None]:
     state, cause = audit_task_state(execution_state, policy_outcome, error_code, coverage)
     if state != "succeeded":
         return state, None, cause or state
+    # Redundante com a FK composta e com ``status`` em operação normal; cobre o
+    # intervalo entre o laço de ``status`` e a transação do snapshot (registro
+    # restaurado/adulterado sem ``foreign_keys``): nunca vira evidência.
     if not child["bound"]:
         return state, None, "reference_denied"
     try:
@@ -103,6 +106,44 @@ def _recorded_child(child) -> tuple[str, str | None, str | None]:
     except (AuditProcessFailed, ValueError):
         return state, None, "output_invalid"
     return state, outcome, None
+
+
+def _conclusion(task_id: str, root, children) -> SecurityConclusion:
+    """Veredito sobre pai e filhos já lidos numa única transação."""
+    parent_state = RUNTIME_TERMINAL.get(root["turn_state"], "running")
+    causes, references, outcomes = [], [], []
+    if parent_state not in ("running", "succeeded"):
+        causes.append((task_id, parent_state))
+    children_pending = _collect_children(children, causes, references, outcomes)
+    if not children and parent_state != "running":
+        causes.append((task_id, "no_collection"))
+    verdict = _verdict(parent_state == "running" or children_pending, causes, outcomes)
+    return SecurityConclusion(task_id, verdict, tuple(causes), tuple(references))
+
+
+def _collect_children(children, causes, references, outcomes) -> bool:
+    """Separa causas, referências e desfechos; devolve se algum filho segue ativo."""
+    pending = False
+    for child in children:
+        state, outcome, cause = _recorded_child(child)
+        if state == "running":
+            pending = True
+        elif cause is not None:
+            causes.append((child["id"], cause))
+        else:
+            references.append((child["id"], child["run_id"]))
+            outcomes.append(outcome)
+    return pending
+
+
+def _verdict(pending: bool, causes, outcomes) -> str:
+    if pending:
+        return "pending"
+    if causes:
+        return "inconclusive"
+    if all(outcome == "pass" for outcome in outcomes):
+        return "no_blocking_findings"
+    return "blocking_findings"
 
 
 def _active(member) -> bool:
@@ -168,35 +209,45 @@ def _sequence(value) -> bool:
 
 def _validate_shape(request: AuditTaskRequest) -> None:
     """Formato dos campos estruturados antes de qualquer acesso a atributo."""
-    if (
-        not _sequence(request.depends_on)
-        or not _sequence(request.references)
-        or len(request.depends_on) > MAX_DEPENDENCIES
-        or len(request.references) > MAX_REFERENCES
+    if not (
+        _valid_bounds(request)
+        and all(_valid_reference(reference) for reference in request.references)
+        and all(_valid_names(names) for names in (request.tools, request.destinations))
+        and _sequence(request.limits)
+        and all(_valid_limit(item) for item in request.limits)
     ):
         raise DelegationDenied("invalid_request")
-    for reference in request.references:
-        if not isinstance(reference, TaskReference) or any(
-            type(value) is not str or not _IDENT.fullmatch(value)
-            for value in (reference.kind, reference.id)
-        ):
-            raise DelegationDenied("invalid_request")
-    for names in (request.tools, request.destinations):
-        if names is not None and (
-            not _sequence(names) or any(type(name) is not str or not name for name in names)
-        ):
-            raise DelegationDenied("invalid_request")
-    if not _sequence(request.limits):
-        raise DelegationDenied("invalid_request")
-    for item in request.limits:
-        if (
-            not _sequence(item)
-            or len(item) != 2
-            or type(item[0]) is not str
-            or type(item[1]) not in (int, float)
-            or not math.isfinite(item[1])
-        ):
-            raise DelegationDenied("invalid_request")
+
+
+def _valid_bounds(request: AuditTaskRequest) -> bool:
+    return (
+        _sequence(request.depends_on)
+        and _sequence(request.references)
+        and len(request.depends_on) <= MAX_DEPENDENCIES
+        and len(request.references) <= MAX_REFERENCES
+    )
+
+
+def _valid_reference(reference) -> bool:
+    return isinstance(reference, TaskReference) and all(
+        type(value) is str and _IDENT.fullmatch(value) for value in (reference.kind, reference.id)
+    )
+
+
+def _valid_names(names) -> bool:
+    if names is None:
+        return True
+    return _sequence(names) and all(type(name) is str and name for name in names)
+
+
+def _valid_limit(item) -> bool:
+    return (
+        _sequence(item)
+        and len(item) == 2
+        and type(item[0]) is str
+        and type(item[1]) in (int, float)
+        and math.isfinite(item[1])
+    )
 
 
 def _validate(request: AuditTaskRequest) -> None:
@@ -610,31 +661,7 @@ class TaskService:
                 self.status(member["id"], principal=principal, grant=grant)
         with _storage_errors():
             root, children = self._tasks.conclusion_snapshot(task_id, principal)
-        parent_state = RUNTIME_TERMINAL.get(root["turn_state"], "running")
-        causes, references, outcomes = [], [], []
-        pending = parent_state == "running"
-        if parent_state not in ("running", "succeeded"):
-            causes.append((task_id, parent_state))
-        for child in children:
-            state, outcome, cause = _recorded_child(child)
-            if state == "running":
-                pending = True
-            elif cause is not None:
-                causes.append((child["id"], cause))
-            else:
-                references.append((child["id"], child["run_id"]))
-                outcomes.append(outcome)
-        if pending:
-            verdict = "pending"
-        elif causes or not children:
-            verdict = "inconclusive"
-            if not children:
-                causes.append((task_id, "no_collection"))
-        elif all(outcome == "pass" for outcome in outcomes):
-            verdict = "no_blocking_findings"
-        else:
-            verdict = "blocking_findings"
-        return SecurityConclusion(task_id, verdict, tuple(causes), tuple(references))
+        return _conclusion(task_id, root, children)
 
     def _denial_code(self, task, *, expired: bool = True) -> str:
         if expired and task.deadline <= time.time():
