@@ -17,9 +17,10 @@ Este plano complementa o [plano mestre](2026-11-02-kairos-fase2-plano-mestre.md)
 
 Astra trabalhou na interface e no chat, Luna na voz, Terra no acervo e Opus 5.5 na análise de integrações e de cancelamento. A coordenação integrou o servidor, a navegação e o Playwright. A revisão independente cabe ao Fable 5.2. A aprovação depende dos resultados no mesmo código.
 
-## Segundo ciclo em validação
+## Segundo ciclo
 
-O [consumo por conversa](../../providers-e-chat.md#consumo-por-conversa) usa as
+O [consumo por conversa](../../providers-e-chat.md#consumo-por-conversa), integrado
+no [PR 176](https://github.com/Patricia7sp/kairos/pull/176), usa as
 medições persistidas por modelo. A jornada Playwright passou em
 [390 px](../reports/consumo-conversa/390.png), [900 px](../reports/consumo-conversa/900.png)
 e [1400 px](../reports/consumo-conversa/1400.png). As capturas usam dados de teste
@@ -33,7 +34,8 @@ e conferir a soma por período antes de usar os dados para alertas de orçamento
 
 ### Descoberta de gratuitos no chat
 
-O [atalho do OpenRouter](../../providers-e-chat.md#modelos-e-openrouter)
+O [atalho do OpenRouter](../../providers-e-chat.md#modelos-e-openrouter),
+integrado no [PR 187](https://github.com/Patricia7sp/kairos/pull/187),
 consulta o catálogo público sem chave e mantém a conversa e a seleção.
 Em 13 de dezembro de 2026, o Playwright encontrou 12 opções entre 466 modelos
 de texto no perfil temporário e recuperou os mesmos identificadores após F5.
@@ -49,11 +51,22 @@ A consulta pública não testa inferência. A jornada em `qa/chat.spec.js`
 exercita a geração com transporte HTTP local e dados de teste para verificar
 a continuidade, a chave inválida e o filtro de preços contraditórios.
 
+### Fixação no histórico do chat em validação
+
+O menu de cada conversa comum permite [fixar e desafixar](../../providers-e-chat.md#fixar-uma-conversa)
+sem abrir a conversa. Usa a mesma seleção persistida da página **Conversas**.
+O Playwright criou duas conversas, fixou a mais antiga e confirmou a ordenação
+após F5. Depois de desafixar e recarregar, a conversa voltou à posição anterior.
+A conversa ativa e o rascunho foram preservados nos dois casos.
+As capturas de [390 px](../reports/fixar-chat/390.png),
+[900 px](../reports/fixar-chat/900.png) e [1400 px](../reports/fixar-chat/1400.png)
+usam o provedor de teste local.
+
 ## Sequência de execução
 
 | Ciclo | Frentes que podem avançar juntas | Dependências e prova de aceite |
 | --- | --- | --- |
-| 2 • produtividade | Pastas, projetos, fixar, favoritar e duplicar conversas, títulos automáticos, exportação PDF e anexos. Edição e regeneração, cópia, Markdown, matemática, diagramas e código. | Reaproveitar biblioteca de sessões, exportações JSON/Markdown e compartilhamento. Isolar por projeto e por usuário. Validar mover, reabrir, colar e arrastar arquivos, excluir e reter contexto em outro dispositivo autenticado. Definir retenção dos rascunhos antes da persistência entre dispositivos. |
+| 2 • produtividade | Pastas, projetos, favoritar e duplicar conversas, títulos automáticos, exportação PDF e anexos. Edição e regeneração, cópia, Markdown, matemática, diagramas e código. | Reaproveitar biblioteca de sessões, exportações JSON/Markdown e compartilhamento. Isolar por projeto e por usuário. Validar mover, reabrir, colar e arrastar arquivos, excluir e reter contexto em outro dispositivo autenticado. Definir retenção dos rascunhos antes da persistência entre dispositivos. |
 | 2 • modelos e custos | Conexões por conta permitidas, APIs, descoberta local, filtros de compatibilidade, parâmetros, comparação de respostas. Consumo por mensagem, conversa, agente, dia e mês, latência, velocidade, erros, contexto e alertas de orçamento. | Partir do [levantamento de provedores](../reports/experiencia-2026-12-12/README.md#provedores). Validar revogação, renovação, falhas, recusa de cobrança inesperada, cotas e origem do preço. Demonstrar login e geração somente em modalidades autorizadas. |
 | 2 • voz | Teste físico em português e inglês, qualidade e custo de reconhecimento local e remoto, nome e voz configuráveis, velocidade e entonação. | Medir latência e verificar consentimento, feedback de erro, parada e recuperação de contexto em navegador compatível. |
 | 3 • especialistas | Meus Assistentes com perfil, instruções, avatar, modelos e alternativas, documentos, memória, permissões, skills, ferramentas, voz, rotinas, histórico e orçamento. Central de skills, integrações e MCPs. | Reutilizar contratos de ferramentas e inventário. Comprovar criação sem código, descoberta por intenção, execução autorizada e evidência de quais especialistas contribuíram. Incluir origem, versões, dependências, frequência e sucesso. |

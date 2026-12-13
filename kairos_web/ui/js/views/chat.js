@@ -378,6 +378,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   let probeGeneration = 0;
   let refreshProtectedSelection;
   let historyPanel;
+  const pinning = new Set();
   let handleEscape;
   const dispose = () => {
     if (disposed) return;
@@ -513,7 +514,8 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       link.rel = "noopener";
     }
     for (const button of chat.querySelectorAll("[data-session-id], [data-new-chat], [data-menu-action], [data-draft-id]")) {
-      button.disabled = busy || savingModel;
+      button.disabled = busy || savingModel
+        || (pinning.size > 0 && pinning.has(button.closest("[data-session-menu]")?.dataset.sessionMenu));
     }
     chat.querySelectorAll("[data-session-menu] > summary").forEach((summary) => {
       summary.setAttribute("aria-disabled", String(busy));
@@ -862,7 +864,18 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   };
 
   const handleSessionMenu = async (id, action) => {
-    if (busy || savingModel || protectedMode || disposed) return;
+    if (busy || savingModel || protectedMode || disposed || pinning.has(id)) return;
+    if (action === "pin") {
+      pinning.add(id);
+      updateNavigation();
+      try {
+        await historyPanel.togglePin(id);
+      } finally {
+        pinning.delete(id);
+        if (!disposed) updateNavigation();
+      }
+      return;
+    }
     try {
       if (action === "rename") {
         const atual = historyPanel.find(id);
@@ -917,6 +930,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     if (itemMenu) {
       const linha = itemMenu.closest("[data-session-menu]");
       event.preventDefault();
+      if (itemMenu.dataset.menuAction === "pin") linha.querySelector("summary").focus();
       void handleSessionMenu(linha.dataset.sessionMenu, itemMenu.dataset.menuAction);
       return;
     }
