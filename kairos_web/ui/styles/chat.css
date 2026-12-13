@@ -109,10 +109,18 @@
 .k-chat__scroll .k-chat__session-row:has([aria-current="true"]) { background: var(--k-violet-soft); }
 .k-chat__scroll .k-chat__session[aria-current="true"] strong { color: var(--k-violet); }
 .k-chat__scroll .k-chat__session { padding: var(--k-space-2); }
+.k-chat__session strong svg {
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  margin-right: var(--k-space-1);
+  vertical-align: -.15em;
+  color: var(--k-violet);
+}
 .k-chat__scroll [data-draft-id] { width: 100%; color: var(--k-accent); }
 .k-chat__scroll small { font-size: var(--k-size-xs); }
 .k-chat__scroll nav > p { margin-top: 1rem; color: var(--k-text-3); text-align: center; }
-.k-chat__scroll .k-chat__session-row:has(details[open]) { margin-bottom: 11rem; }
+.k-chat__scroll .k-chat__session-row:has(details[open]) { margin-bottom: 13rem; }
 
 .k-chat:not(.k-chat--protected) .k-chat__conversation {
   grid-template-rows: auto minmax(0, 1fr) auto auto auto;

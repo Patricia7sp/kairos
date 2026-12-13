@@ -81,6 +81,16 @@ Kairos não troca o ID escolhido por outro modelo pago.
 Trocar a seleção afeta o próximo turno e não reinicia a conversa. A interface
 também permite começar uma conversa nova com a escolha.
 
+## Fixar uma conversa
+
+No histórico do chat, abra o menu **⋯** de uma conversa e escolha **Fixar**.
+No celular, abra o histórico primeiro. As conversas fixadas aparecem no
+topo, da mais recente para a mais antiga. O servidor guarda essa escolha,
+que também aparece na página **Conversas**.
+
+Você pode fixar outra conversa sem sair da atual nem perder o rascunho.
+Para devolver a conversa à ordem por data, use **Desafixar** no mesmo menu.
+
 ## Consumo por conversa
 
 No chat comum, abra **Consumo** ao lado do seletor de modelos. O painel

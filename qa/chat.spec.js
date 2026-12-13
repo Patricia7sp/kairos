@@ -24,6 +24,48 @@ function prepararFala() {
   } });
 }
 
+async function testarFixacao(page, info, abrirHistorico) {
+  const campo = page.locator('[data-chat-form] textarea');
+  const conversas = page.locator('[data-session-list] [data-session-id]');
+  await campo.fill('Planejar a próxima viagem');
+  await campo.press('Enter');
+  await expect(page.locator('[data-chat-messages]')).toContainText('Resposta 1 de ', { timeout: 25000 });
+  await expect(campo).toBeEnabled();
+  await campo.fill('Consultar os horários');
+  const endereco = page.url();
+  await abrirHistorico();
+  await expect(conversas.nth(1)).toContainText('Plano semanal');
+  const anterior = await conversas.nth(1).getAttribute('data-session-id');
+  const atual = await conversas.first().getAttribute('data-session-id');
+  const menu = page.locator(`[data-session-menu="${anterior}"]`);
+  const acionar = async nome => {
+    await menu.locator('summary').press('Enter');
+    await expect(menu.getByRole('menuitem', { name: 'Excluir' })).toBeInViewport();
+    await menu.getByRole('menuitem', { name: nome, exact: true }).click();
+  };
+  const verificar = async fixada => {
+    const plano = conversas.nth(fixada ? 0 : 1);
+    await expect(plano).toHaveAttribute('data-session-id', anterior);
+    await expect(plano).toHaveAttribute('data-pinned', String(fixada));
+    await expect(page.locator('[data-session-id][aria-current=true]')).toHaveAttribute('data-session-id', atual);
+    await expect(page).toHaveURL(endereco);
+    await expect(campo).toHaveValue('Consultar os horários');
+  };
+  const alterarEReabrir = async (nome, fixada) => {
+    await acionar(nome);
+    await verificar(fixada);
+    await expect(menu.locator('summary')).toBeFocused();
+    await page.reload();
+    await expect(campo).toHaveValue('Consultar os horários', { timeout: 20000 });
+    await abrirHistorico();
+    await verificar(fixada);
+  };
+  await alterarEReabrir('Fixar', true);
+  await page.screenshot({ path: info.outputPath('fixada.png') });
+  await alterarEReabrir('Desafixar', false);
+  await conversas.nth(1).click();
+}
+
 test('chat com serviço real, provedor HTTP local e histórico após F5', async ({ painel: { page } }, info) => {
   const abrir = async id => {
     await page.evaluate(rota => { location.hash = '#/' + rota; }, id);
@@ -131,8 +173,7 @@ test('chat com serviço real, provedor HTTP local e histórico após F5', async 
   await expect(page.locator('[data-conversation-usage]')).toContainText('Nenhum consumo registrado');
   await expect(page.locator('[data-usage-input], [data-usage-output]')).toHaveCount(0);
   await fecharContexto();
-  await abrirHistorico();
-  await page.locator('[data-session-id]').first().click();
+  await testarFixacao(page, info, abrirHistorico);
   await expect(historico).toContainText('Resposta 2 de qa/segundo:free');
   await verificarConsumo();
   await fecharContexto();

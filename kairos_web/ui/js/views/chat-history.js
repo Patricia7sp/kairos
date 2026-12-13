@@ -1,3 +1,4 @@
+import { icons } from "../icons.js";
 import { api } from "../api.js";
 import { normalSession, otherDrafts, loadSelection } from "./chat-state.js";
 
@@ -12,12 +13,14 @@ export const sessionTitle = (session) => session.title || shortDate(session) || 
 export const sessionsNavMarkup = (sessions) => `${sessions.filter(normalSession).map((session) =>
   `<div class="k-chat__session-row">
     <button class="k-chat__session" type="button" data-session-id="${esc(session.id)}"
-      aria-label="Abrir conversa ${esc(sessionTitle(session))}">
-      <strong>${esc(sessionTitle(session))}</strong><small>${esc([session.model, session.title && shortDate(session)].filter(Boolean).join(" · "))}</small></button>
+      data-pinned="${session.pinned === true}" aria-label="Abrir conversa ${esc(sessionTitle(session))}${session.pinned ? ", fixada" : ""}">
+      <strong>${session.pinned ? icons.pin : ""}${esc(sessionTitle(session))}</strong>
+      <small>${esc([session.model, session.title && shortDate(session)].filter(Boolean).join(" · "))}</small></button>
     <details class="k-chat__session-menu" data-session-menu="${esc(session.id)}">
       <summary aria-label="Opções da conversa ${esc(sessionTitle(session))}">⋯</summary>
       <ul role="menu" aria-label="Ações da conversa">
         <li><button type="button" role="menuitem" data-menu-action="rename">Renomear</button></li>
+        <li><button type="button" role="menuitem" data-menu-action="pin">${session.pinned ? "Desafixar" : "Fixar"}</button></li>
         <li><button type="button" role="menuitem" data-menu-action="share">Compartilhar</button></li>
         <li><button type="button" role="menuitem" data-menu-action="archive">Arquivar</button></li>
         <li><button type="button" role="menuitem" data-menu-action="delete" class="k-chat__menu--perigo">Excluir</button></li>
@@ -46,6 +49,19 @@ export function createChatHistory(chat, page, { currentId, onUpdate, disposed })
         <strong>Rascunho</strong><small>${esc(loadSelection(id).model)}</small></button>`).join("");
   }
 
+  function render() {
+    const focused = document.activeElement?.closest("[data-session-menu]");
+    const focusId = nav.contains(focused) ? focused.dataset.sessionMenu : null;
+    nav.innerHTML = sessionsNavMarkup(sessions);
+    if (search.value.trim() && !nav.querySelector("[data-session-id]")) nav.textContent = "Nenhuma conversa encontrada.";
+    markCurrent();
+    onUpdate(sessions.filter(normalSession).find((item) => item.id === currentId()));
+    if (focusId) {
+      const menu = [...nav.querySelectorAll("[data-session-menu]")].find((item) => item.dataset.sessionMenu === focusId);
+      (menu?.querySelector("summary") || search).focus();
+    }
+  }
+
   async function reload(append = false) {
     clearTimeout(timer);
     const current = ++request;
@@ -55,18 +71,40 @@ export function createChatHistory(chat, page, { currentId, onUpdate, disposed })
     try {
       const fresh = await api.sessoes({ status: "abertas", q, limit: 50, offset: append ? sessions.length : 0 });
       if (disposed() || current !== request) return;
+      if (!Array.isArray(fresh?.sessions)) throw new Error("Falha ao listar conversas.");
       sessions = append ? sessions.concat(fresh.sessions) : fresh.sessions;
       more.hidden = !fresh.has_more;
-      nav.innerHTML = sessionsNavMarkup(sessions);
-      if (q && !nav.querySelector("[data-session-id]")) nav.textContent = "Nenhuma conversa encontrada.";
       notice.textContent = "";
-      markCurrent();
-      onUpdate(sessions.filter(normalSession).find((item) => item.id === currentId()));
+      render();
     } catch (error) {
-      if (!disposed() && current === request) notice.textContent = error.message || "Falha ao listar conversas.";
+      if (disposed() || current !== request) return;
+      notice.textContent = error.message || "Falha ao listar conversas.";
     } finally {
       if (current === request) more.disabled = false;
     }
+  }
+
+  async function togglePin(id) {
+    const session = sessions.find((item) => item.id === id && normalSession(item));
+    if (!session) return;
+    const pinned = !session.pinned;
+    notice.textContent = pinned ? "Fixando conversa…" : "Desafixando conversa…";
+    try {
+      const updated = await api.atualizarSessao(id, { pinned });
+      if (updated?.id !== id || updated.pinned !== pinned) throw new Error("O servidor não confirmou a alteração.");
+    } catch (error) {
+      if (!disposed()) {
+        const action = pinned ? "fixar" : "desafixar";
+        notice.textContent = `Não foi possível ${action} a conversa. ${error.message}`;
+      }
+      return;
+    }
+    if (disposed()) return;
+    // Só reaplica a confirmação se nenhuma consulta mais recente substituiu a lista.
+    const confirmed = sessions.map((item) => item.id === id ? { ...item, pinned } : item);
+    sessions = confirmed;
+    await reload();
+    if (!disposed() && sessions === confirmed) render();
   }
 
   search.addEventListener("input", () => {
@@ -82,7 +120,7 @@ export function createChatHistory(chat, page, { currentId, onUpdate, disposed })
     }
   });
   return {
-    markCurrent, reload,
+    markCurrent, reload, togglePin,
     find: (id) => sessions.find((item) => item.id === id),
     dispose: () => clearTimeout(timer),
   };

@@ -1363,11 +1363,11 @@ describe("menu de ações da conversa", () => {
     return { root, cleanup, backend };
   };
 
-  it("mostra o menu ⋮ apenas nas conversas de chat, nunca nas de runtime", async () => {
+  it("mostra as ações apenas nas conversas comuns, sem runtime ou protegidas", async () => {
     const runtimeSession = { ...oldSession, id: "runtime-1", title: "Sessão Codex",
       execution_kind: "agent_runtime", runtime_state: "ready" };
     const { root, cleanup } = await mountExisting({
-      sessions: [oldSession, runtimeSession],
+      sessions: [oldSession, runtimeSession, { ...oldSession, id: "protected_oculta", pinned: true }],
       details: { "existing-session": detail(oldSession) },
       messages: { "existing-session": [] },
     });
@@ -1375,7 +1375,134 @@ describe("menu de ações da conversa", () => {
     expect(menus).toHaveLength(1);
     expect(menus[0]!.getAttribute("data-session-menu")).toBe("existing-session");
     expect([...root.querySelectorAll("[data-menu-action]")].map((b) => b.textContent))
-      .toEqual(["Renomear", "Compartilhar", "Arquivar", "Excluir"]);
+      .toEqual(expect.arrayContaining(["Fixar", "Renomear", "Compartilhar", "Arquivar", "Excluir"]));
+    cleanup();
+  });
+
+  it("fixa e desafixa outra conversa na ordem do servidor, preservando conversa, foco e rascunho", async () => {
+    const target = { ...oldSession, id: "target", title: "Relatório" };
+    const first = { ...oldSession, id: "first", title: "Prioridade", pinned: true };
+    const patch = deferred<Response>();
+    let sessions = [first, oldSession, target];
+    const { root, cleanup, backend } = await mountExisting({
+      details: { [oldSession.id]: detail(oldSession) },
+      messages: { [oldSession.id]: [{ id: "m", role: "assistant", content: "Histórico original", created_at: 1 }] },
+      overrides: (path, method) => {
+        if (path.startsWith("/api/sessions?")) return jsonResponse({ sessions });
+        if (path === "/api/sessions/target" && method === "PATCH") {
+          if (!sessions[1]!.pinned) return patch.promise;
+          sessions = [first, oldSession, target];
+          return jsonResponse(target);
+        }
+      },
+    });
+    document.body.append(root);
+    const input = root.querySelector("textarea")!;
+    input.value = "texto ainda não enviado";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const summary = () => root.querySelector<HTMLElement>('[data-session-menu="target"] summary')!;
+    const action = () => root.querySelector<HTMLButtonElement>('[data-session-menu="target"] [data-menu-action="pin"]')!;
+    const row = () => root.querySelector<HTMLButtonElement>('[data-session-id="target"]')!;
+    const order = () => [...root.querySelectorAll<HTMLElement>("[data-session-id]")].map((el) => el.dataset.sessionId);
+    summary().click();
+    action().focus();
+    action().click();
+    expect(action().disabled).toBe(true);
+    action().click();
+    expect(row().dataset.pinned).toBe("false");
+    const pinned = { ...target, pinned: true };
+    sessions = [first, pinned, oldSession];
+    patch.resolve(jsonResponse(pinned));
+    await vi.waitFor(() => expect(action().textContent).toBe("Desafixar"));
+    expect(order()).toEqual(sessions.map((session) => session.id));
+    expect(row().dataset.pinned).toBe("true");
+    expect(row().getAttribute("aria-label")).toContain("fixada");
+    expect(document.activeElement).toBe(summary());
+    expect(summary().closest("details")!.open).toBe(false);
+    summary().click();
+    action().click();
+    input.focus();
+    await vi.waitFor(() => expect(action().textContent).toBe("Fixar"));
+    expect(order()).toEqual(sessions.map((session) => session.id));
+    expect(row().dataset.pinned).toBe("false");
+    expect(row().getAttribute("aria-label")).not.toContain("fixada");
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("texto ainda não enviado");
+    expect(root.querySelector("[data-chat-messages]")!.textContent).toContain("Histórico original");
+    expect(root.querySelector('[aria-current="true"][data-session-id]')!.getAttribute("data-session-id")).toBe(oldSession.id);
+    expect(location.hash).toBe("#/chat?session=existing-session");
+    expect(backend.requests.filter(({ method }) => method === "PATCH")).toEqual([
+      { path: "/api/sessions/target", method: "PATCH", body: { pinned: true } },
+      { path: "/api/sessions/target", method: "PATCH", body: { pinned: false } },
+    ]);
+    cleanup();
+  });
+
+  it.each([
+    ["erro HTTP", { error: "falha" }, 500],
+    ["outra sessão", { id: "outra", pinned: true }, 200],
+    ["estado divergente", { id: oldSession.id, pinned: false }, 200],
+    ["estado ausente", { id: oldSession.id }, 200],
+  ] as const)("avisa e libera nova tentativa sem marcar a conversa como fixada em caso de %s", async (_, body, status) => {
+    const { root, cleanup } = await mountExisting({
+      sessions: [oldSession], details: { [oldSession.id]: detail(oldSession) },
+      overrides: (_, method) => method === "PATCH" ? jsonResponse(body, status) : undefined,
+    });
+    const pin = () => root.querySelector<HTMLButtonElement>('[data-menu-action="pin"]')!;
+    pin().click();
+    await vi.waitFor(() => expect(root.querySelector("[data-history-notice]")!.textContent).toMatch(/não foi possível fixar/i));
+    expect(pin().disabled).toBe(false);
+    expect(pin().textContent).toBe("Fixar");
+    expect(root.querySelector("[data-session-id]")!.getAttribute("data-pinned")).toBe("false");
+    cleanup();
+  });
+
+  it("mantém a alteração confirmada e informa a falha ao recarregar a ordem no servidor", async () => {
+    let confirmed = false;
+    const { root, cleanup } = await mountExisting({
+      sessions: [oldSession], details: { [oldSession.id]: detail(oldSession) },
+      overrides: (path, method) => {
+        if (method === "PATCH") {
+          confirmed = true;
+          return jsonResponse({ ...oldSession, pinned: true });
+        }
+        if (confirmed && path.startsWith("/api/sessions?")) return jsonResponse({ error: "Histórico indisponível" }, 503);
+      },
+    });
+    root.querySelector<HTMLButtonElement>('[data-menu-action="pin"]')!.click();
+    await vi.waitFor(() => expect(root.querySelector("[data-history-notice]")!.textContent).toContain("Histórico indisponível"));
+    expect(root.querySelector('[data-menu-action="pin"]')!.textContent).toBe("Desafixar");
+    expect(root.querySelector("[data-session-id]")!.getAttribute("data-pinned")).toBe("true");
+    cleanup();
+  });
+
+  it("preserva a fixação confirmada se uma busca falhar durante a recarga da lista", async () => {
+    const delayed = deferred<Response>();
+    let confirmed = false;
+    let refreshing = false;
+    const { root, cleanup } = await mountExisting({
+      sessions: [oldSession], details: { [oldSession.id]: detail(oldSession) },
+      overrides: (path, method) => {
+        if (method === "PATCH") {
+          confirmed = true;
+          return jsonResponse({ ...oldSession, pinned: true });
+        }
+        if (confirmed && path.startsWith("/api/sessions?")) {
+          if (refreshing) return jsonResponse({ error: "Busca indisponível" }, 503);
+          refreshing = true;
+          return delayed.promise;
+        }
+      },
+    });
+    root.querySelector<HTMLButtonElement>('[data-menu-action="pin"]')!.click();
+    await vi.waitFor(() => expect(refreshing).toBe(true));
+    const search = root.querySelector<HTMLInputElement>("[data-session-search]")!;
+    search.value = "relatório";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(root.querySelector("[data-history-notice]")!.textContent).toContain("Busca indisponível"));
+    delayed.resolve(jsonResponse({ sessions: [] }));
+    await vi.waitFor(() => expect(root.querySelector('[data-menu-action="pin"]')?.textContent).toBe("Desafixar"));
+    expect(root.querySelector("[data-history-notice]")!.textContent).toContain("Busca indisponível");
     cleanup();
   });
 
