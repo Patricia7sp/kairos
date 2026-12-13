@@ -394,6 +394,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 
 - **Lição (FD-2):** a suíte não pegou uma quebra de compatibilidade porque nenhum teste lia dados no formato anterior. Toda mudança de formato persistido (ledger, manifesto, JSON gravado) precisa de um teste com fixture gerada pela versão anterior, de atualização e de reversão.
 
+- **13/12 00:57 UTC (retomada automática):** a `main` está em `0501e67` (#180), com CI e deploy verdes, gate `OK` e `/api/health` ok. Três agentes ativos (Opus na E1.7-impl com a suíte completa rodando, Opus no FD-2 com a compatibilidade do manifesto, Fable revisando o #181), mais o orquestrador: no teto, nada novo despachado. Fila de merge: #179 (aguarda CI e gate da branch atualizada) → #181 (após a revisão) → #178 (após a correção e a revisão). Prontos aguardando vaga: E4.4, E1.3-int, FD-3.
+
 ## Como retomar
 
 1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
