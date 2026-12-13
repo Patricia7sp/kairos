@@ -72,6 +72,44 @@ def valid_handle(value) -> bool:
     return value is None or (type(value) is str and _HANDLE_HEX.fullmatch(value) is not None)
 
 
+ENTRY_FIELDS = frozenset(
+    ("path", "kind", "mode", "size", "sha256", "device", "inode", "mount_id", "handle")
+)
+
+
+def entry_dict(entry: TreeEntry, *, handles: bool = True) -> dict:
+    """Forma persistida: sem `handle` quando ausente, idêntica à das provas antigas.
+
+    `handles=False` grava o formato anterior mesmo com handle (ledger que ainda
+    não declara suporte a ele; ver D-FS.FD2).
+    """
+    value = {
+        "path": entry.path,
+        "kind": entry.kind,
+        "mode": entry.mode,
+        "size": entry.size,
+        "sha256": entry.sha256,
+        "device": entry.device,
+        "inode": entry.inode,
+        "mount_id": entry.mount_id,
+    }
+    if handles and entry.handle is not None:
+        value["handle"] = entry.handle
+    return value
+
+
+def persisted_dict_factory(*, handles: bool = True):
+    """`dict_factory` de `asdict` que aplica `entry_dict` às entradas aninhadas."""
+
+    def factory(pairs):
+        value = dict(pairs)
+        if set(value) == ENTRY_FIELDS and (not handles or value["handle"] is None):
+            del value["handle"]
+        return value
+
+    return factory
+
+
 def same_handle(first: str | None, second: str | None) -> bool:
     """Handles divergentes provam inodes distintos; a falta de um não prova nada."""
     return first is None or second is None or first == second

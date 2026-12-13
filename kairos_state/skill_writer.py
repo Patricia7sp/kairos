@@ -4,6 +4,15 @@ import sqlite3
 
 from kairos_state.schema import SCHEMA_VERSION
 
+#: Primeira versão global cujo ledger aceita `handle` nas provas de árvore.
+PROOF_HANDLE_SCHEMA = 20
+
+
+def ledger_accepts_handles(connection) -> bool:
+    """Abaixo da versão, as provas são gravadas no formato anterior (sem `handle`)."""
+    row = connection.execute("SELECT version FROM schema_version").fetchone()
+    return row is not None and type(row[0]) is int and row[0] >= PROOF_HANDLE_SCHEMA
+
 
 def skill_ledger_version(observed):
     """Identifica a revisão de skills em versões globais com migrações alheias."""

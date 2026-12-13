@@ -7,7 +7,6 @@ import os
 import re
 import stat
 import uuid
-from dataclasses import asdict
 
 from kairos_filesystem.contract import (
     MAX_COMPONENT_BYTES,
@@ -15,6 +14,7 @@ from kairos_filesystem.contract import (
     TreeCapture,
     TreeEntry,
     TreeLimits,
+    entry_dict,
 )
 from kairos_filesystem.descriptors import same_entry
 from kairos_filesystem.tree import observed_mount_id, validate_capture
@@ -143,14 +143,17 @@ def write_metadata(operation_fd: int, name: str, operation_id: str, capture: Tre
     validate_capture(capture, limits=PLUGIN_LIMITS)
     if capture.contents is not None or _directory_id(operation_fd) != operation_id:
         raise FilesystemError("corrupt", "Identidade da prova divergente.")
+    # Versão 2 só quando a prova traz handle: o código anterior recusa pela versão,
+    # e uma prova sem handle continua idêntica à versão 1 (D-FS.FD2).
+    version = 2 if any(entry.handle is not None for entry in capture.entries) else 1
     _write(
         operation_fd,
         "metadata.json",
         {
-            "version": 1,
+            "version": version,
             "operation_id": operation_id,
             "name": name,
-            "entries": [asdict(entry) for entry in capture.entries],
+            "entries": [entry_dict(entry) for entry in capture.entries],
         },
     )
 
@@ -160,8 +163,11 @@ def read_metadata(operation_fd: int) -> tuple[str, str, TreeCapture]:
     if (
         set(value) != {"version", "operation_id", "name", "entries"}
         or type(value["version"]) is not int
-        or value["version"] != 1
+        or value["version"] not in (1, 2)
         or type(value["entries"]) is not list
+        or not all(type(entry) is dict for entry in value["entries"])
+        or (value["version"] == 1 and any("handle" in entry for entry in value["entries"]))
+        or (value["version"] == 2 and not any("handle" in entry for entry in value["entries"]))
     ):
         raise FilesystemError("corrupt", "Formato da prova de remoção inválido.")
     validate_name(value["name"])
