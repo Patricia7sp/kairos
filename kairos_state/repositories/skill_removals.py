@@ -5,10 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from dataclasses import asdict
 
 from kairos_domain.ownership import Actor, Provenance
-from kairos_filesystem.contract import TreeCapture, TreeEntry
+from kairos_filesystem.contract import TreeCapture, TreeEntry, entry_dict
 from kairos_skills.adoption_contract import AdoptionAuthority, SkillAdoptionAction
 from kairos_skills.mutation_contract import (
     SkillMutationError,
@@ -26,13 +25,13 @@ from kairos_skills.removal_contract import (
 )
 from kairos_state.contention import Budget
 from kairos_state.repositories.skill_mutations import authority_query, corrupt_errors
-from kairos_state.skill_writer import register_mutation_writer
+from kairos_state.skill_writer import ledger_accepts_handles, register_mutation_writer
 from kairos_state.writes import write_with_retry
 
 
-def manifest_json(capture: TreeCapture) -> str:
+def manifest_json(capture: TreeCapture, *, handles: bool = True) -> str:
     return json.dumps(
-        [asdict(entry) for entry in capture.entries],
+        [entry_dict(entry, handles=handles) for entry in capture.entries],
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=True,
@@ -275,7 +274,7 @@ class SkillRemovalRepository:
                 draft.actor.value,
                 draft.created_at,
                 draft.provenance.value,
-                manifest_json(draft.proof),
+                manifest_json(draft.proof, handles=ledger_accepts_handles(self._conn)),
                 draft.snapshot_id,
                 draft.reverts,
             ),
@@ -315,7 +314,7 @@ class SkillRemovalRepository:
                 )
         self._conn.execute(
             "INSERT INTO skill_tree_snapshots(snapshot_id,manifest_json) VALUES (?,?)",
-            (snapshot_id, manifest_json(snapshot)),
+            (snapshot_id, manifest_json(snapshot, handles=ledger_accepts_handles(self._conn))),
         )
         with corrupt_errors():
             self._snapshot(snapshot_id)

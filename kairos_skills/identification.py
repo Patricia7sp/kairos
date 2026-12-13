@@ -10,8 +10,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from kairos_domain.ownership import Provenance
-from kairos_filesystem.contract import TreeCapture
-from kairos_filesystem.tree import observed_mount_id
+from kairos_filesystem.contract import FilesystemError, TreeCapture
+from kairos_filesystem.tree import observed_mount_id, same_inode
 from kairos_skills.adoption_contract import SkillAdoptionAction, SkillAdoptionRecord
 from kairos_skills.identification_contract import InstallationEvidence, SkillIdentification
 from kairos_skills.mutation_contract import SkillMutationError, SkillMutationState, validate_name
@@ -95,12 +95,17 @@ def _installation_changed_after_io(home: Path, name: str, captured: TreeCapture)
         if error.kind == "io":
             root = captured.entries[0]
             try:
-                current = (Path(home) / "skills" / name).lstat()
+                fd = os.open(Path(home) / "skills" / name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
             except FileNotFoundError:
                 return True
             except OSError:
                 return False
-            return (current.st_dev, current.st_ino) != (root.device, root.inode)
+            try:
+                return not same_inode(fd, os.fstat(fd), root)
+            except (OSError, FilesystemError):
+                return False
+            finally:
+                os.close(fd)
         raise
     return observed != captured
 

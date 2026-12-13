@@ -136,6 +136,14 @@ def _v19_task_controls(conn: sqlite3.Connection) -> None:
     execute_schema(conn, TASK_CONTROL_SCHEMA_SQL)
 
 
+def _v20_proof_handles(conn: sqlite3.Connection) -> None:
+    """Sem DDL: a versão declara que as provas de árvore podem trazer `handle`.
+
+    Clientes anteriores recusam o ledger pela versão em vez de tropeçar na chave
+    nova (D-FS.FD2); abaixo dela, as provas continuam no formato antigo.
+    """
+
+
 def _v3_cron_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, CRON_SCHEMA_SQL)
 
@@ -187,6 +195,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(17, "registro explícito do prazo de auditoria", _v17_audit_timeout),
     Migration(18, "tarefas com fonte canônica de turno ou de auditoria", _v18_task_sources),
     Migration(19, "vaga pesada, cancelamento em árvore e pausa de tarefas", _v19_task_controls),
+    Migration(20, "provas de árvore com handle da geração do inode", _v20_proof_handles),
 )
 
 

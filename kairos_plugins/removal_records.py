@@ -7,7 +7,6 @@ import os
 import re
 import stat
 import uuid
-from dataclasses import asdict
 
 from kairos_filesystem.contract import (
     MAX_COMPONENT_BYTES,
@@ -15,6 +14,7 @@ from kairos_filesystem.contract import (
     TreeCapture,
     TreeEntry,
     TreeLimits,
+    entry_dict,
 )
 from kairos_filesystem.descriptors import same_entry
 from kairos_filesystem.tree import observed_mount_id, validate_capture
@@ -143,6 +143,10 @@ def write_metadata(operation_fd: int, name: str, operation_id: str, capture: Tre
     validate_capture(capture, limits=PLUGIN_LIMITS)
     if capture.contents is not None or _directory_id(operation_fd) != operation_id:
         raise FilesystemError("corrupt", "Identidade da prova divergente.")
+    # Sempre versão 1, sem handle: a remoção de plugins não passa pelo banco, e uma
+    # versão 2 faria o código anterior recusar a remoção de qualquer plugin na
+    # reversão. A identidade com geração aqui fica para o FD-3 (D-FS.FD2); a leitura
+    # da versão 2 continua aceita para homes em que esta branch já a gravou.
     _write(
         operation_fd,
         "metadata.json",
@@ -150,7 +154,7 @@ def write_metadata(operation_fd: int, name: str, operation_id: str, capture: Tre
             "version": 1,
             "operation_id": operation_id,
             "name": name,
-            "entries": [asdict(entry) for entry in capture.entries],
+            "entries": [entry_dict(entry, handles=False) for entry in capture.entries],
         },
     )
 
@@ -160,8 +164,11 @@ def read_metadata(operation_fd: int) -> tuple[str, str, TreeCapture]:
     if (
         set(value) != {"version", "operation_id", "name", "entries"}
         or type(value["version"]) is not int
-        or value["version"] != 1
+        or value["version"] not in (1, 2)
         or type(value["entries"]) is not list
+        or not all(type(entry) is dict for entry in value["entries"])
+        or (value["version"] == 1 and any("handle" in entry for entry in value["entries"]))
+        or (value["version"] == 2 and not any("handle" in entry for entry in value["entries"]))
     ):
         raise FilesystemError("corrupt", "Formato da prova de remoção inválido.")
     validate_name(value["name"])

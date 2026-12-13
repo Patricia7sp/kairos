@@ -48,6 +48,8 @@ def corrupt_errors():
     try:
         yield
     except (ValueError, TypeError, KeyError, RecursionError) as error:
+        if isinstance(error, SkillMutationError) and error.reason == "ledger_version":
+            raise
         if isinstance(error, SkillMutationError) and error.kind in {"io", "conflict"}:
             from kairos_state.repositories.skill_record_memo import RecordObservationError
 

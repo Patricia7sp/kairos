@@ -122,6 +122,18 @@ def _filesystem_type(fd: int) -> int | None:
     return ctypes.c_long.from_buffer(buffer).value
 
 
+def trusted_handle(fd: int) -> tuple[bytes, int] | None:
+    """Handle e montagem de `fd` quando o handle carrega uma geração renovada.
+
+    None quando o sistema de arquivos não renova a geração (overlay, desconhecido)
+    ou não tem handle: aí o número de inode sozinho pode se repetir.
+    """
+    handle = file_handle(fd)
+    if handle is not None and _filesystem_type(fd) in _GENERATION_FILESYSTEMS:
+        return handle
+    return None
+
+
 def _component(fd: int) -> tuple[tuple, bool]:
     """Identidade de um componente e se ele precisa ficar retido.
 
@@ -131,8 +143,8 @@ def _component(fd: int) -> tuple[tuple, bool]:
     preso não pode ser reusado, e (dev, ino, montagem) volta a bastar.
     """
     value = os.fstat(fd)
-    handle = file_handle(fd)
-    if handle is not None and _filesystem_type(fd) in _GENERATION_FILESYSTEMS:
+    handle = trusted_handle(fd)
+    if handle is not None:
         data, mount = handle
         return (value.st_dev, value.st_ino, mount, data), False
     return (value.st_dev, value.st_ino, observed_mount_id(fd), None), True
@@ -142,13 +154,24 @@ def _component(fd: int) -> tuple[tuple, bool]:
 # mesmos ancestrais sem geração confiável dividem a retenção, e o custo fica em
 # um descritor por inode distinto, não por cadeia.
 _RETAINED_LOCK = threading.Lock()
-_RETAINED: dict[tuple[int, int], list[int]] = {}
+_RETAINED: dict[tuple, list[int]] = {}
 
 
-def _retain(fd: int) -> tuple[int, int]:
-    """Assume `fd`: guarda-o no conjunto retido ou o fecha se o inode já está preso."""
-    value = os.fstat(fd)
-    key = value.st_dev, value.st_ino
+def _retain(fd: int) -> tuple:
+    """Assume `fd`: guarda-o no conjunto retido ou o fecha se o inode já está preso.
+
+    A chave é (dev, ino) e, quando o sistema de arquivos oferece, o handle bruto
+    (mesmo sem geração confiável): em FUSE que não garante números de inode
+    únicos, handles distintos impedem que um inode alheio seja dado como preso.
+    Assumir é incondicional: se não der para identificar o fd, ele é fechado.
+    """
+    try:
+        value = os.fstat(fd)
+        handle = file_handle(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    key = value.st_dev, value.st_ino, None if handle is None else handle[0]
     with _RETAINED_LOCK:
         entry = _RETAINED.get(key)
         if entry is None:
@@ -159,7 +182,7 @@ def _retain(fd: int) -> tuple[int, int]:
     return key
 
 
-def _release(key: tuple[int, int]) -> None:
+def _release(key: tuple) -> None:
     with _RETAINED_LOCK:
         entry = _RETAINED[key]
         entry[1] -= 1
@@ -181,7 +204,7 @@ class PathLink:
     Ver D-FS.FD1.
     """
 
-    __slots__ = ("anchor", "fd", "identities", "parts", "retained")
+    __slots__ = ("_closed", "anchor", "fd", "identities", "parts", "retained")
 
     def __init__(
         self,
@@ -189,7 +212,7 @@ class PathLink:
         parts: tuple[str, ...],
         identities: tuple,
         fd: int,
-        retained: tuple[tuple[int, int], ...] = (),
+        retained: tuple[tuple, ...] = (),
     ):
         if len(identities) != len(parts) + 1:
             raise FilesystemError("input", "Cadeia de identidades inconsistente.")
@@ -198,6 +221,19 @@ class PathLink:
         self.identities = identities
         self.fd = fd
         self.retained = retained
+        self._closed = False
+
+    def close(self) -> None:
+        """Solta o que esta cadeia reteve, uma única vez: repetir não toca em outras."""
+        with _RETAINED_LOCK:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            os.close(self.fd)
+        finally:
+            for key in self.retained:
+                _release(key)
 
     def check(self) -> None:
         # identities[-1] veio do próprio fd final, cuja identidade é imutável:
@@ -234,7 +270,7 @@ def _walk_open(path: Path, *, create: bool, existing: bool) -> PathLink:
         raise FilesystemError("input", "O caminho não pode conter escapes.")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     parts = path.parts[1:]
-    retained: list[tuple[int, int]] = []
+    retained: list[tuple] = []
     fd = os.open(path.anchor, flags)
     try:
         identity, retain = _component(fd)
@@ -273,9 +309,7 @@ def _walk_open(path: Path, *, create: bool, existing: bool) -> PathLink:
 
 
 def _register(stack: ExitStack, link: PathLink) -> PathLink:
-    stack.callback(os.close, link.fd)
-    for key in link.retained:
-        stack.callback(_release, key)
+    stack.callback(link.close)
     return link
 
 

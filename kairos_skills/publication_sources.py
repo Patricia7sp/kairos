@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from kairos_filesystem.descriptors import attest_chain, open_directory, open_fd, same_entry
-from kairos_filesystem.tree import _metadata, observed_mount_id
+from kairos_filesystem.tree import _metadata, observed_mount_id, same_inode
 from kairos_skills.mutation_contract import (
     SkillMutationError,
     require,
@@ -163,11 +163,7 @@ class PublicationContext:
                 flags |= os.O_DIRECTORY
             fd = open_fd(observation_stack, component, flags, parent=directory)
             value = _metadata(fd, entry.mount_id)
-            if (value.st_dev, value.st_ino, stat.S_IMODE(value.st_mode)) != (
-                entry.device,
-                entry.inode,
-                entry.mode,
-            ):
+            if not same_inode(fd, value, entry) or stat.S_IMODE(value.st_mode) != entry.mode:
                 raise SkillMutationError("conflict", "Árvore substituída antes da observação.")
             handles.append((directory, component, fd, _stamp(value), entry.mount_id))
             if entry.kind == "directory":
