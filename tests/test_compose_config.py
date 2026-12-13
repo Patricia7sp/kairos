@@ -449,3 +449,23 @@ def test_ancora_sobrevive_ao_overlay_do_worker_admin(tmp_path):
     )
     mounts = {m["target"] for m in services["runtime-broker"]["volumes"]}
     assert {"/opt/audit-anchor", "/worker-admin"} <= mounts
+
+
+def test_ordem_invertida_dos_overlays_perde_o_bind_e_mantem_a_variavel(tmp_path):
+    """Com a âncora antes do worker-admin, o `!override` apaga o bind. A variável
+    sobrevive: é o caso que o broker detecta na partida e recusa com log."""
+    env = {
+        **os.environ,
+        "KAIROS_RUNTIME_EXTERNAL": "1",
+        "KAIROS_AUDIT_ANCHOR_HOST": str(tmp_path / "ancora"),
+        "KAIROS_WORKER_ADMIN_CHANNEL": str(tmp_path),
+        "KAIROS_WORKER_ADMIN_IMAGE": "sha256:" + "a" * 64,
+        "KAIROS_WORKER_ADMIN_BROKER_IMAGE": "sha256:" + "c" * 64,
+        "KAIROS_WORKER_ADMIN_SCOPE": "b" * 32,
+    }
+    services = _compose_config(
+        "compose.yaml", "compose.audit-anchor.yaml", "compose.worker-admin.yaml", env=env
+    )
+    broker = services["runtime-broker"]
+    assert "/opt/audit-anchor" not in {m["target"] for m in broker["volumes"]}
+    assert broker["environment"]["KAIROS_AUDIT_ANCHOR"] == "/opt/audit-anchor"

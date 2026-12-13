@@ -28,6 +28,7 @@ Eventos de segurança continuam emitidos só pelo tick (lado Web), uma vez.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from dataclasses import asdict
 from pathlib import Path
@@ -35,6 +36,7 @@ from typing import Any
 
 __all__ = ["AuditBridge", "BrokerAuditBackend", "decode_outcome", "encode_outcome"]
 
+_LOG = logging.getLogger(__name__)
 #: Prazo da trava da autoridade ao resolver o grant sob a cerca.
 AUTHORITY_TIMEOUT = 5.0
 #: Coletas em curso por broker; além disso, espera (sem falso alerta).
@@ -141,6 +143,32 @@ def _valid_params(params: dict[str, Any]) -> dict[str, str]:
     return dict(params)
 
 
+def _anchor_usable() -> bool:
+    """Âncora configurada precisa existir e aceitar escrita (trava e selo).
+
+    Pega, na partida, um bind que sumiu (por exemplo, o overlay da âncora
+    aplicado antes do `compose.worker-admin.yaml`, cujo `!override` apaga os
+    volumes): sem isso a falha só apareceria na primeira coleta. O log não
+    traz o caminho. Sem a variável, a ponte já fica desligada adiante.
+    """
+    import os
+
+    from kairos_security.audit_composition import ANCHOR_ENV
+
+    value = os.environ.get(ANCHOR_ENV)
+    if not value:
+        return True
+    anchor = Path(value)
+    if anchor.is_dir() and os.access(anchor, os.W_OK | os.X_OK):
+        return True
+    _LOG.error(
+        "Monitor de auditoria desligado: âncora de auditoria configurada, mas ausente "
+        "ou sem escrita no broker; confira o overlay compose.audit-anchor.yaml e a ordem "
+        "dos arquivos da stack"
+    )
+    return False
+
+
 class AuditBridge:
     """Lado do broker: atende ``audit.collect`` com o ``AuditService`` local."""
 
@@ -161,6 +189,8 @@ class AuditBridge:
         """Composição do broker; ``None`` sem autoridade/âncora configuradas."""
         from kairos_cron.security_monitor import AuditBackend, configured_audit_backend
 
+        if not _anchor_usable():
+            return None
         backend = configured_audit_backend(Path(home), process="broker")
         if not isinstance(backend, AuditBackend):
             return None

@@ -2,9 +2,12 @@
 `run` conferido no cliente, teto concorrente, âncora e desligamento."""
 
 import asyncio
+import logging
+import os
 from datetime import timedelta
 from threading import Event, Thread
 
+import pytest
 import test_cron_audit_broker as base
 from test_audit_service import PRINCIPAL, inline_snapshot
 from test_cron_audit_broker import _due, _serve
@@ -231,3 +234,24 @@ def test_teto_de_coletas_resiste_a_admissoes_simultaneas(broker):
     answers, created, _running = asyncio.run(run())
     assert created == 8
     assert sum(answer == {"outcome": "pending"} for answer in answers) == 4
+
+
+# -- 5. âncora configurada e ausente é recusada na partida ------------------
+
+
+@pytest.mark.parametrize("problem", ["ausente", "sem-escrita"])
+def test_ancora_configurada_e_inutilizavel_desliga_a_ponte_com_log(
+    broker, monkeypatch, tmp_path, caplog, problem
+):
+    anchor = tmp_path / "ancora-quebrada"
+    if problem == "sem-escrita":
+        anchor.mkdir(mode=0o500)
+    monkeypatch.setenv("KAIROS_AUDIT_ANCHOR", str(anchor))
+    caplog.set_level(logging.ERROR)
+    try:
+        assert AuditBridge.configured(broker.home) is None
+    finally:
+        if anchor.exists():
+            os.chmod(anchor, 0o700)
+    assert "âncora de auditoria" in caplog.text
+    assert str(anchor) not in caplog.text
