@@ -168,9 +168,14 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
   Um estado ilegível de um job `security_audit` não invalida o `jobs.json`: o
   job carrega com o estado bruto preservado, o tick não coleta nem chama o
   modelo, avança a agenda e registra `cron.monitor_error` e
-  `audit.collection_failed` (`state_invalid`); os demais jobs seguem. O
-  `audit-status`/`GET .../audit` mostra `state_error: "audit_state_invalid"`.
-  Pausar sempre funciona; reativar é recusado: remova e recrie o job.
+  `audit.collection_failed` (`state_invalid`); os demais jobs seguem. Na
+  primeira vez do episódio o modelo avisa o operador (uma ocorrência; a marca
+  `audit_state_alerted_at` fica no job, fora do estado ilegível, e sai quando o
+  estado volta a ser legível). O `audit-status`/`GET .../audit` mostra
+  `state_error: "audit_state_invalid"`, e a lista de jobs, `GET .../monitor` e
+  `PATCH` mostram `monitor_state: {"state_error": "audit_state_invalid"}`, nunca
+  o conteúdo bruto. Pausar sempre funciona e apaga a ativação do estado bruto
+  (o resto fica como evidência); reativar é recusado: remova e recrie o job.
 - **Monitor fixo.** Trocar ou remover o monitor de um job de auditoria pela
   via genérica (`PUT`/`DELETE /api/cron/jobs/{id}/monitor`, `monitor-set`,
   `monitor-clear`) é recusado. Desligar a vigilância é pausar ou remover o
@@ -242,27 +247,71 @@ Limite de ocorrências (`times`) é **recusado** no monitor de auditoria:
 esgotá-lo encerraria a agenda e também a coleta, deixando o projeto sem
 vigilância em silêncio. Para parar, pause ou remova o job.
 
-O tick do `kairos cron tick` compõe o `AuditService` a cada tick
-com `configured_audit_service`, que usa os caminhos do provisionamento do E1.5:
-`KAIROS_PROJECT_AUTHORITY_HOME` (autoridade), o `state.db` do `KAIROS_HOME` e
-`KAIROS_AUDIT_ANCHOR` (diretório `0700` da custódia, fora dos backups), todos
-absolutos. Essa composição vale para **instalações de processo único** (CLI e
-host) que definam as três variáveis. Sem elas, cada tick devido é a falha
-visível `audit_unavailable`. Base ou âncora não provisionadas falham no próprio
-serviço (`audit_restore_unverified`).
+Onde a coleta roda:
 
-O serviço Web declara-se processo Web (`Scheduler(..., audit_process="web")`)
-e **nunca** monta o `AuditService`, mesmo com as três variáveis presentes: cada
-tick devido registra `audit_unavailable_web_process`. Só o `kairos cron tick` de
-uma instalação de processo único compõe o serviço.
+- **Processo Web (produção).** O tick do serviço Web declara-se processo Web e
+  **nunca** abre a autoridade: pede a coleta ao broker de runtime pelo socket
+  Unix (`audit.collect`, `kairos_cron/audit_bridge.py`), como as demais
+  consultas de projeto da E2. O broker monta o `AuditService` real, porque só
+  ele tem a autoridade, a âncora e o `state.db`. Sem broker no socket, com um
+  broker antigo sem o método ou sem a âncora configurada nele, cada tick devido
+  é a falha visível `audit_unavailable`.
+- **Processo único (CLI e host).** O `kairos cron tick` compõe o
+  `AuditService` local com `configured_audit_service`, se houver as três
+  variáveis: `KAIROS_PROJECT_AUTHORITY_HOME`, o `state.db` do `KAIROS_HOME` e
+  `KAIROS_AUDIT_ANCHOR` (absolutos). Sem elas, `audit_unavailable`.
 
-**Em produção, com o `compose.yaml` atual, o monitor fica em
-`audit_unavailable` (no processo Web, `audit_unavailable_web_process`).** Pelo desenho da E2 (`docs/superpowers/plans/2026-12-10-painel-e2.md`),
-a autoridade de projetos fica só no `runtime-broker`, e a Web a consulta pelo
-socket Unix de runtime. A autoridade **não** deve ser montada no contêiner
-`kairos`. A ligação planejada é uma fatia separada (E1.7-impl), em que a
-auditoria é pedida ao broker pelo socket. Até lá, a recusa é visível no estado
-do job, no evento `audit.collection_failed` (`target_unavailable`) e no alerta.
+Contrato de `audit.collect`: o pedido leva principal, projeto, revisão, chave
+idempotente da ocorrência e o **digest da ativação**. O grant **nunca**
+atravessa o socket: o broker procura, entre os grants de leitura vigentes, o
+que bate com o digest (troca de grant ⇒ `audit_activation_stale`; nenhum
+vigente ⇒ `authority_denied`). No broker, a admissão entra na cerca de mutações
+em modo compartilhado (cerca → autoridade com prazo de 5 s), e a coleta longa
+roda fora dela, numa tarefa de fundo: a chamada espera no máximo 2 s e devolve
+`pending`; o tick seguinte, com a mesma chave, pega o desfecho. Os códigos de
+espera (`audit_capacity_unavailable`, `audit_storage_busy`) e de falha chegam
+intactos no corpo da resposta, então `pending`, o teto de espera e
+`audit_collection_stalled` funcionam como no processo único. Se o broker
+reiniciar no meio, a mesma chave volta à admissão existente sem coletar de novo.
+Os eventos de segurança continuam emitidos só pelo tick, uma vez.
+
+### Implantação da coleta pelo broker
+
+O `compose.yaml` base não monta a âncora: sem ela o monitor fica em
+`audit_unavailable`, visível no estado do job. A âncora entra pelo overlay
+opcional `compose.audit-anchor.yaml`, que acrescenta ao `runtime-broker` o bind
+**gravável** `/opt/audit-anchor` (a trava é aberta para escrita e o selo é
+atualizado a cada mutação de auditoria) e `KAIROS_AUDIT_ANCHOR=/opt/audit-anchor`.
+A aplicação Web não recebe âncora nem autoridade. Passos manuais, uma vez, no
+host de produção (o deploy pelo CI não os executa):
+
+1. Criar a âncora fora de `/opt/data` e da autoridade, do UID do broker:
+   `install -d -o 10000 -g 10000 -m 0700 /srv/kairos-audit-anchor`.
+2. No Komodo, definir `KAIROS_AUDIT_ANCHOR_HOST=/srv/kairos-audit-anchor` e
+   incluir `compose.audit-anchor.yaml` na lista de arquivos da stack, **depois**
+   de `compose.worker-admin.yaml` quando ele estiver em uso (aquele overlay
+   redefine os volumes do broker). Conferir com
+   `docker compose -f compose.yaml -f compose.https.yaml -f compose.audit-anchor.yaml --profile agent-runtime config --quiet`.
+3. Provisionar o registro de auditoria com os consumidores parados (E1.5):
+   ```sh
+   docker compose ... --profile agent-runtime stop kairos runtime-broker
+   docker compose ... --profile agent-runtime run --rm --no-deps \
+     --entrypoint /opt/kairos/.venv/bin/python runtime-broker -c \
+     'import sys; from pathlib import Path; from kairos_security.service import AuditService; from kairos_tools.authorization import AuditAuthority; home, state, anchor = map(Path, sys.argv[1:]); AuditService(AuditAuthority(home), state, anchor=anchor).provision()' \
+     "$KAIROS_PROJECT_AUTHORITY_HOME" /opt/data/state.db /opt/audit-anchor
+   ```
+   e reaplicar a stack. Preserve a âncora na custódia administrativa.
+4. Criar e ativar o monitor **no broker**, onde está a autoridade, com o grant
+   pela entrada padrão:
+   ```sh
+   printf '%s' "$GRANT" | docker exec -i kairos-runtime-broker \
+     /opt/kairos/.venv/bin/kairos cron audit-create --name 'Auditoria diária' \
+     --proposal diaria-leve --project UUID --revision SHA --grant-stdin
+   printf '%s' "$GRANT" | docker exec -i kairos-runtime-broker \
+     /opt/kairos/.venv/bin/kairos cron audit-activate ID --grant-stdin
+   ```
+   O job fica no `cron/jobs.json` do volume compartilhado e o tick da Web o
+   executa pelo broker.
 
 `GET /api/cron/jobs/{id}/audit`
 expõe o estado; `monitor-run`/`POST .../monitor/run` são recusados para esse

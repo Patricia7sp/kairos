@@ -368,3 +368,13 @@ atual, não faça downgrade; mantenha o volume intacto e use uma imagem compatí
 ou uma correção adiante. Uma restauração do backup é uma operação separada, deve
 ter destino novo e precisa reconciliar explicitamente quaisquer dados mais
 recentes.
+
+## Âncora de auditoria do monitor do cron
+
+O monitor de auditorias agendadas (E1.7) coleta pelo broker (`audit.collect`).
+A âncora do registro de auditoria entra só no broker, pelo overlay opcional
+`compose.audit-anchor.yaml` (bind gravável `/opt/audit-anchor`, variável
+`KAIROS_AUDIT_ANCHOR_HOST` no host). Sem o overlay, o monitor fica em
+`audit_unavailable`. O procedimento de criação, provisionamento e ativação está
+em [Agendamentos](agendamentos.md#implantação-da-coleta-pelo-broker).
+

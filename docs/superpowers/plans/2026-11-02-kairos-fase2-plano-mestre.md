@@ -575,7 +575,7 @@ Terceira rodada da revisão (follow-up do #172):
 Pendências:
 
 - E1.4a: consulta pública `AuditAuthority.current_read_grant(principal, project, revision) -> str | None`; o monitor usa `current_grants` do módulo de autorização, como audit_exceptions.
-- E1.7-impl (fatia separada): em produção, com o `compose.yaml` atual, o monitor fica em `audit_unavailable` (falha visível). Pelo desenho da E2, a autoridade de projetos fica só no `runtime-broker` e a Web a consulta pelo socket Unix de runtime; a ligação planejada é pedir a auditoria ao broker pelo socket, **não** montar a autoridade no contêiner `kairos`. `configured_audit_service` vale para instalações de processo único (CLI e host) com as três variáveis (`KAIROS_PROJECT_AUTHORITY_HOME`, `KAIROS_HOME`, `KAIROS_AUDIT_ANCHOR`).
+- E1.7-impl (entregue em `feat/e17-impl-auditoria-broker`): o tick do processo Web coleta pelo broker (`audit.collect` no socket de runtime, `kairos_cron/audit_bridge.py`); a autoridade, a âncora e o `AuditService` ficam só no broker, e o grant não atravessa o socket (só o digest da ativação). A âncora entra pelo overlay opcional `compose.audit-anchor.yaml`; sem ele, `audit_unavailable`. Passos manuais de produção em docs/agendamentos.md ("Implantação da coleta pelo broker"). Estado ilegível alerta uma vez, não sai bruto pela API e, ao pausar, perde a ativação.
 
 ## E2 Interface própria e dashboard
 
