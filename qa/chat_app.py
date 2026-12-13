@@ -14,6 +14,9 @@ def _upstream(request: httpx.Request) -> httpx.Response:
     if request.url.host != "openrouter.ai":
         raise AssertionError("QA sem acesso a provedores externos")
     if request.url.path == "/api/v1/models":
+        if "authorization" in request.headers:
+            raise AssertionError("A descoberta pública não deve enviar credenciais")
+        text = {"input_modalities": ["text"], "output_modalities": ["text"]}
         return httpx.Response(
             200,
             json={
@@ -21,11 +24,19 @@ def _upstream(request: httpx.Request) -> httpx.Response:
                     {
                         "id": "qa/segundo:free",
                         "name": "Segundo modelo QA",
-                        "architecture": {
-                            "input_modalities": ["text"],
-                            "output_modalities": ["text"],
-                        },
-                    }
+                        "architecture": text,
+                    },
+                    {
+                        "id": "qa/conflito:free",
+                        "name": "Modelo com tarifa",
+                        "architecture": text,
+                        "pricing": {"request": "0.01"},
+                    },
+                    {
+                        "id": "qa/indefinido",
+                        "name": "Modelo sem tarifa informada",
+                        "architecture": text,
+                    },
                 ]
             },
         )

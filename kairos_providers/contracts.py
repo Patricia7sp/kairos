@@ -88,6 +88,18 @@ class ModelPrice:
     completion: Decimal | None = None
     request: Decimal | None = None
 
+    def with_known_charges(self, previous: ModelPrice) -> ModelPrice:
+        """Preserva uma tarifa omitida sem usar zeros antigos para inferir gratuidade."""
+
+        def resolve(value: Decimal | None, old: Decimal | None) -> Decimal | None:
+            return old if value is None and old is not None and old != 0 else value
+
+        return ModelPrice(
+            prompt=resolve(self.prompt, previous.prompt),
+            completion=resolve(self.completion, previous.completion),
+            request=resolve(self.request, previous.request),
+        )
+
 
 @dataclass(frozen=True)
 class CatalogModel:
@@ -108,12 +120,16 @@ class CatalogModel:
         return include_preview or self.stability is not ModelStability.PREVIEW
 
     @property
+    def has_free_identifier(self) -> bool:
+        return self.ref.provider == "openrouter" and (
+            self.ref.model.endswith(":free") or self.ref.model == "openrouter/free"
+        )
+
+    @property
     def is_free(self) -> bool:
-        """Indica modelos explicitamente gratuitos ou com preço integralmente zero."""
-        if self.ref.model.endswith(":free") or self.ref.model == "openrouter/free":
-            return True
+        """Um preço divergente invalida até a indicação explícita de gratuidade."""
         prices = (self.price.prompt, self.price.completion, self.price.request)
-        return all(price == Decimal("0") for price in prices)
+        return all(price == 0 or (price is None and self.has_free_identifier) for price in prices)
 
 
 @dataclass(frozen=True)

@@ -592,6 +592,113 @@ describe("fluxos reais do Chat", () => {
     expect(sessionStorage.getItem("outro")).toBe("preservar");
   });
 
+  it("busca gratuitos do OpenRouter sob demanda, sem chave, e conta apenas os modelos elegíveis do catálogo", async () => {
+    const discovery = deferred<Response>();
+    const fresh = { ...models[1], name: "Modelo novo", id: "vendor/novo" };
+    const ineligible = [
+      { ...fresh, id: "caro:free", pricing: { request: "0.01" } },
+      { ...fresh, id: "incerto", is_free: false },
+      { ...fresh, id: "outro", provider: "ollama" },
+      { ...fresh, id: "imagem", capabilities: { chat: false } },
+      { ...fresh, id: "desconhecido", capabilities: { chat: null } },
+      { ...fresh, id: "preview", stability: "preview" },
+      { ...fresh, id: "antigo", stability: "deprecated" },
+    ];
+    let syncing = false;
+    const { requests } = installBackend({
+      providers: [credentialedProviders[0]!, { ...credentialedProviders[1], configured: false, credential_state: "missing" }],
+      overrides: (path) => {
+        if (path === "/api/models/refresh") {
+          syncing = true;
+          return discovery.promise;
+        }
+        if (path === "/api/models" && syncing) return jsonResponse({ models: [...models, ...ineligible, fresh] });
+      },
+    });
+    const { root, input, cleanup } = await mount();
+    edit(input, "rascunho em edição");
+    const initialHash = location.hash;
+    root.querySelector<HTMLAnchorElement>("[data-change-model]")!.click();
+    const search = root.querySelector<HTMLInputElement>("[data-model-search]")!;
+    const favorites = root.querySelector<HTMLInputElement>("[data-model-favorites]")!;
+    const provider = root.querySelector<HTMLSelectElement>("[data-model-provider]")!;
+    const type = root.querySelector<HTMLSelectElement>("[data-model-type]")!;
+    const discover = root.querySelector<HTMLButtonElement>("[data-model-discover-free]")!;
+    const status = root.querySelector("dialog [role=status]")!;
+    const count = root.querySelector("[data-model-count]")!;
+    provider.value = "openai";
+    type.value = "paid";
+    edit(search, "gpt");
+    favorites.click();
+    expect(syncing).toBe(false);
+    expect(root.querySelector("[data-model-free-hint]")?.textContent).toContain("chave do OpenRouter");
+    discover.click();
+    expect(status.textContent).toContain("Consultando");
+    expect(discover.matches(":disabled")).toBe(true);
+    expect(requests.find(({ path }) => path === "/api/models/refresh")).toMatchObject({
+      method: "POST", body: { provider: "openrouter" },
+    });
+    discovery.resolve(jsonResponse({ source: "dynamic", models: [...ineligible, fresh] }));
+    await vi.waitFor(() => expect(status.textContent).toContain("Catálogo atualizado"));
+    expect(provider.value).toBe("openrouter");
+    expect(type.value).toBe("free");
+    expect(favorites.checked).toBe(false);
+    expect(search.value).toBe("");
+    const rows = [...root.querySelectorAll<HTMLElement>("[data-pick-model]")];
+    expect(rows.map((row) => row.dataset.pickModel)).toEqual(["openrouter/vendor/model:free", "openrouter/vendor/novo"]);
+    expect(count.textContent).toBe(`${rows.length} modelos`);
+    edit(search, "novo");
+    expect(count.textContent).toBe("1 modelo");
+    expect(root.querySelector("[data-pick-model]")?.textContent).toContain("Modelo novo");
+    expect(root.querySelector("[data-model-label]")?.textContent).toBe("GPT Test");
+    expect(requests.some(({ path }) => path === "/api/models/selection")).toBe(false);
+    expect(input.value).toBe("rascunho em edição");
+    expect(location.hash).toBe(initialHash);
+    cleanup();
+  });
+
+  it("distingue o catálogo local de uma atualização sem gratuitos e de um filtro sem resultados", async () => {
+    let source = "cache";
+    installBackend({ overrides: (path) => {
+      if (path === "/api/models/refresh") return jsonResponse({ source, models: [] });
+      if (path === "/api/models" && source === "dynamic") return jsonResponse({ models: [models[0], models[2]] });
+    } });
+    const { root, cleanup } = await mount();
+    root.querySelector<HTMLAnchorElement>("[data-change-model]")!.click();
+    const status = root.querySelector("dialog [role=status]")!;
+    const list = root.querySelector("[data-model-list]")!;
+    const discover = root.querySelector<HTMLButtonElement>("[data-model-discover-free]")!;
+    discover.click();
+    await vi.waitFor(() => expect(status.textContent).toContain("Catálogo local"));
+    expect(list.textContent).toContain("Vendor Free");
+    edit(root.querySelector<HTMLInputElement>("[data-model-search]")!, "inexistente");
+    expect(list.textContent).toContain("Nenhum modelo corresponde aos filtros");
+    source = "dynamic";
+    discover.click();
+    await vi.waitFor(() => expect(status.textContent).toContain("Catálogo atualizado"));
+    expect(list.textContent).toContain("Nenhum modelo gratuito do OpenRouter");
+    expect(root.querySelector("[data-model-count]")?.textContent).toBe("0 modelos");
+    cleanup();
+  });
+
+  it.each(["/api/models/refresh", "/api/models"])("mantém o catálogo e libera nova busca se %s falhar", async (endpoint) => {
+    let syncing = false;
+    installBackend({ overrides: (path) => {
+      if (path === "/api/models/refresh") syncing = true;
+      if (syncing && path === endpoint) return jsonResponse({ error: "indisponível" }, 503);
+      if (path === "/api/models/refresh") return jsonResponse({ source: "dynamic", models: [] });
+    } });
+    const { root, cleanup } = await mount();
+    root.querySelector<HTMLAnchorElement>("[data-change-model]")!.click();
+    const discover = root.querySelector<HTMLButtonElement>("[data-model-discover-free]")!;
+    discover.click();
+    await vi.waitFor(() => expect(root.querySelector("dialog [role=status]")?.textContent).toContain("Falha ao sincronizar"));
+    expect(discover.matches(":disabled")).toBe(false);
+    expect(root.querySelector("[data-pick-model]")?.textContent).toContain("Vendor Free");
+    expect(root.querySelector("[data-model-count]")?.textContent).toBe("1 modelo");
+    cleanup();
+  });
+
   it("sincroniza o catálogo e mantém modelo e texto anteriores se a troca falhar", async () => {
     const fresh = { ...models[1], name: "Modelo novo", id: "vendor/novo" };
     let synced = false;

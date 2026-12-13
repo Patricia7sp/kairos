@@ -71,6 +71,16 @@ def test_catalog_model_nao_infere_gratuidade_com_componente_desconhecido():
     assert model.is_free is False
 
 
+def test_identificador_gratuito_nao_prevalece_sobre_preco_nem_se_aplica_a_outro_provedor():
+    for name in ("example/chat:free", "openrouter/free"):
+        assert CatalogModel(ProviderModelRef("openrouter", name), name).is_free
+        assert not CatalogModel(ProviderModelRef("custom", name), name).is_free
+        for component in ("request", "prompt", "completion"):
+            price = ModelPrice(**{component: Decimal("0.0001")})
+            model = CatalogModel(ProviderModelRef("openrouter", name), name, price=price)
+            assert not model.is_free
+
+
 def test_requisicao_e_evento_usam_payload_canonico_independente_do_provider():
     """Adapters recebem partes canônicas e emitem um evento que o gateway entende."""
     request = AdapterRequest(

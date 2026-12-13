@@ -31,6 +31,24 @@ esses períodos, registrar o horário das medições de cada turno e distinguir
 dias sem dados de dias sem consumo. Preservar os totais acumulados existentes
 e conferir a soma por período antes de usar os dados para alertas de orçamento.
 
+### Descoberta de gratuitos no chat
+
+O [atalho do OpenRouter](../../providers-e-chat.md#modelos-e-openrouter)
+consulta o catálogo público sem chave e mantém a conversa e a seleção.
+Em 13 de dezembro de 2026, o Playwright encontrou 12 opções entre 466 modelos
+de texto no perfil temporário e recuperou os mesmos identificadores após F5.
+O total varia com o provedor. Veja as capturas de
+[390 px](../reports/descoberta-gratuitos/390.png),
+[900 px](../reports/descoberta-gratuitos/900.png) e
+[1400 px](../reports/descoberta-gratuitos/1400.png).
+
+Para repetir a conferência, use um perfil sem chaves, abra o seletor do chat,
+acione **Buscar gratuitos do OpenRouter** e confira o aviso de atualização.
+Recarregue, filtre novamente por OpenRouter e gratuitos e compare os IDs.
+A consulta pública não testa inferência. A jornada em `qa/chat.spec.js`
+exercita a geração com transporte HTTP local e dados de teste para verificar
+a continuidade, a chave inválida e o filtro de preços contraditórios.
+
 ## Sequência de execução
 
 | Ciclo | Frentes que podem avançar juntas | Dependências e prova de aceite |
