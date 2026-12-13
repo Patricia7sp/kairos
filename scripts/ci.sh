@@ -103,6 +103,7 @@ command -v "$UV" >/dev/null 2>&1 || UV="$HOME/.local/bin/uv"
 run "Cliente v8 para regressão de downgrade" env UV="$UV" bash scripts/prepare-skill-v8-client.sh
 run "Cliente v10 para regressão de downgrade" env UV="$UV" bash scripts/prepare-skill-v10-client.sh
 run "Cliente v18 para atualização e reversão" env UV="$UV" bash scripts/prepare-skill-v18-client.sh
+run "Cliente v20 para atualização e reversão" env UV="$UV" bash scripts/prepare-skill-v20-client.sh
 
 # Cobertura para o Sonar (advisory), espelhando o job `tests` do CI. O
 # `COVERAGE_PROCESS_START` ativa o `.pth` permanente do coverage em cada
