@@ -176,9 +176,7 @@ def test_cerca_do_broker_nao_fica_presa_durante_a_coleta(broker):
     assert state["summary"]["execution_state"] == "completed"
 
 
-def test_grant_nao_atravessa_o_socket_nem_vai_ao_log_ou_ao_diario(
-    broker, monkeypatch, caplog
-):
+def test_grant_nao_atravessa_o_socket_nem_vai_ao_log_ou_ao_diario(broker, monkeypatch, caplog):
     sent = []
     encode = wire.encode_message
 
@@ -212,3 +210,122 @@ def test_grant_nao_atravessa_o_socket_nem_vai_ao_log_ou_ao_diario(
     journal = json.dumps(load_security_events(broker.home).events)
     for where in (traffic, caplog.text, journal, broker.store.path.read_text()):
         assert grant not in where and secret not in where and secret[:16] not in where
+
+
+def test_resposta_fora_do_contrato_e_indisponivel():
+    from kairos_cron.audit_bridge import decode_outcome
+
+    for value in (
+        None,
+        {"outcome": "failure", "code": "Código Livre", "run_id": None},
+        {"outcome": "failure", "code": "x", "run_id": "nao-e-run"},
+        {"outcome": "run", "run": {"id": "run_" + "0" * 64}},
+        {"outcome": "pending", "extra": 1},
+    ):
+        assert decode_outcome(value)[1].code == "audit_unavailable"
+    run_id, failure = decode_outcome(
+        {"outcome": "failure", "code": "audit_capacity_unavailable", "run_id": None}
+    )
+    assert run_id is None and failure.code == "audit_capacity_unavailable"
+
+
+def test_pedido_invalido_no_socket_nao_coleta(broker):
+    from kairos_runtime.client import RuntimeClient
+    from kairos_runtime.errors import RuntimeErrorInfo
+
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=5)
+        _host, server = await _serve(broker.home, bridge)
+        client = RuntimeClient(broker.home / "run" / "runtime.sock")
+        try:
+            with pytest.raises(RuntimeErrorInfo):
+                await client._call("audit.collect", {"principal": PRINCIPAL})
+            with pytest.raises(RuntimeErrorInfo):
+                await client.audit_collect(
+                    principal=PRINCIPAL,
+                    project=broker.selectors["project"],
+                    revision=broker.selectors["revision"],
+                    activation_digest="não-é-digest",
+                    idempotency_key="chave",
+                )
+            return bridge.served
+        finally:
+            await client.aclose()
+            server.close()
+            await server.wait_closed()
+
+    assert asyncio.run(run()) == 0
+
+
+def test_broker_recusa_grant_trocado_sem_coletar(broker):
+    import time
+
+    broker.authority.revoke(broker.selectors["grant"])
+    broker.authority.grant(
+        PRINCIPAL,
+        broker.selectors["project"],
+        broker.selectors["revision"],
+        expires=int(time.time()) + 120,
+    )
+
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=30)
+        _host, server = await _serve(broker.home, bridge)
+        try:
+            await Scheduler(broker.home, Service(), audit_process="web").tick(now=_due(broker))
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(run())
+    status = security_status(broker.store.get(broker.job["id"]))
+    assert status["summary"]["failure"] == "audit_activation_stale"
+    assert status["last_run_id"] is None
+
+
+def test_reinicio_do_broker_retoma_a_mesma_admissao_sem_coletar_de_novo(broker):
+    entered, release = Event(), Event()
+    calls = []
+
+    def slow_snapshot(*args, **kwargs):
+        calls.append(None)
+        entered.set()
+        assert release.wait(20)
+        return inline_snapshot(*args, **kwargs)
+
+    async def run():
+        first = AuditBridge.configured(broker.home, grace=0.2)
+        first.backend.service._run_snapshot = slow_snapshot
+        _host, server = await _serve(broker.home, first)
+        now = _due(broker)
+        scheduler = Scheduler(broker.home, Service(), audit_process="web")
+        try:
+            await scheduler.tick(now=now)
+            assert await asyncio.to_thread(entered.wait, 10)
+        finally:
+            server.close()
+            await server.wait_closed()
+        # "Reinício": outro broker, sem a tarefa da coleta em curso na memória.
+        second = AuditBridge.configured(broker.home, grace=0.2)
+        second.backend.service._run_snapshot = slow_snapshot
+        _host, server = await _serve(broker.home, second)
+        try:
+            await scheduler.tick(now=now + timedelta(seconds=1))
+            pending = security_status(broker.store.get(broker.job["id"]))["last_outcome"]
+            release.set()
+            for _ in range(100):
+                await asyncio.sleep(0.1)
+                await scheduler.tick(now=now + timedelta(seconds=2))
+                state = security_status(broker.store.get(broker.job["id"]))
+                if state["last_outcome"] != "pending":
+                    return pending, state
+            return pending, state
+        finally:
+            release.set()
+            server.close()
+            await server.wait_closed()
+
+    pending, state = asyncio.run(run())
+    assert pending == "pending"
+    assert state["summary"]["execution_state"] == "completed"
+    assert len(calls) == 1  # a mesma chave não reiniciou a coleta
