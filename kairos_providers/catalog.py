@@ -84,7 +84,9 @@ class CatalogSnapshot:
             else:
                 merged.append(replace(model, price=price))
                 expires_at = min(expires_at, previous.expires_at)
-        return replace(self, models=tuple(merged), expires_at=expires_at)
+        return CatalogSnapshot(
+            models=tuple(merged), fetched_at=self.fetched_at, expires_at=expires_at
+        )
 
 
 class UnknownModelError(LookupError):
