@@ -3298,6 +3298,25 @@ proveniência gravada como comprovada e a readoção religava à linhagem antiga
   não recebe esse registro. Testes com o cliente real da main do FD-2
   (`scripts/prepare-skill-v20-client.sh`, revisão `08a4e98`).
 
+**Limite: instalações estabelecidas antes do schema 20.** O handle da raiz vem
+da prova do registro que estabeleceu a instalação. Uma instalação adotada,
+publicada ou restaurada antes do schema 20 tem prova sem handle e continua
+herdável por uma árvore recriada no mesmo inode, como antes do FD-3, até ser
+restabelecida. Restabelecer é gravar um registro novo com prova da raiz atual:
+
+- skill adotada: `kairos skills unadopt <nome> --yes` e `kairos skills adopt
+  <nome> --yes`. A readoção liga à mesma instalação (mesmo `installation_id`) e
+  passa a carregar o handle; testado com uma adoção gravada pelo cliente v18;
+- skill legada nunca adotada: a primeira `kairos skills adopt`;
+- skill publicada ou restaurada: a próxima publicação (sync ou promoção) ou a
+  restauração de uma remoção gravam provas com handle.
+
+**Cobertura no CI.** Os cenários de reuso só exercitam a correção onde o sistema
+de arquivos reusa números de inode (ext2/3/4, xfs); em tmpfs e btrfs pulam com
+motivo, e onde o FS reusa e o reuso não reproduz (5 homes, 10 s cada) o teste
+falha em vez de pular. O job de testes roda `scripts/inode-reuse-tests.sh`, que
+aponta o `TMPDIR` para o disco do runner e recusa um disco que não reusa inodes.
+
 **Corrigido: baixas do FD-2.** Versão não inteira em `schema_version` soltava
 `ValueError` cru; agora `read_schema_version` levanta `DatabaseError` e a leitura
 de skills recusa com `ledger_version` ("Versão do ledger inválida"). O backup

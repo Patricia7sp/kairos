@@ -243,3 +243,52 @@ class PreviousClientTests(InstallationFixture):
             self.assertEqual((self.home / "state.db").read_bytes(), before)
 
         self.with_reuse(scenario)
+
+
+class PreHandleInstallationTests(InstallationFixture):
+    """Instalação adotada antes do schema 20 (prova sem handle): unadopt + adopt a
+    restabelece com handle, e a árvore recriada no mesmo inode deixa de herdá-la."""
+
+    def setUp(self):
+        super().setUp()
+        provenance = Path(__file__).resolve().parents[1] / (
+            ".superpowers/test-fixtures/skill-client-v18/provenance.json"
+        )
+        self.assertTrue(
+            provenance.is_file(), "Fixture v18 ausente: execute scripts/prepare-skill-v18-client.sh"
+        )
+        self.old_python = json.loads(provenance.read_text())["python"]
+
+    def old(self, *args):
+        return subprocess.run(
+            [
+                self.old_python,
+                "-I",
+                "-c",
+                "from kairos_cli.main import main; raise SystemExit(main())",
+                *args,
+            ],
+            cwd=self.root,
+            env={**os.environ, "KAIROS_HOME": str(self.home)},
+            input="",
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=120,
+        )
+
+    def test_unadopt_and_adopt_reestablish_the_installation_with_a_handle(self):
+        def scenario():
+            self.write(self.target, "original")
+            adopted = self.old("skills", "adopt", "legacy-a", "--yes", "--json")
+            self.assertEqual(adopted.returncode, 0, adopted.stderr)
+            first = json.loads(adopted.stdout)
+            self.ok("skills", "unadopt", "legacy-a", "--yes", "--json")
+            again = self.ok("skills", "adopt", "legacy-a", "--yes", "--json")
+            self.assertEqual(again["installation_id"], first["installation_id"])
+            self.recreate_on_same_inode("substituta")
+            result = self.cli("skills", "remove", "legacy-a", "--yes", "--json")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Origem não comprovada", result.stderr)
+
+        self.with_reuse(scenario)
