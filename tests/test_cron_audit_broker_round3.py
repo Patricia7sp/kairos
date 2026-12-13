@@ -61,12 +61,25 @@ def _new_grant(broker):
 def test_cadastro_de_outra_montagem_tem_codigo_proprio_e_sem_vazamento(broker):
     _move_registration(broker)
     llm = Service()
-    status = _tick(broker, _due(broker), llm)
+    bridge = AuditBridge.configured(broker.home, grace=30)
+    status = _tick(broker, _due(broker), llm, bridge=bridge)
     assert status["summary"]["failure"] == "audit_project_registration_stale"
+    assert bridge.served == 0 and not bridge._tasks  # recusado na admissão do broker
     assert len(llm.envelopes) == 1
     content = llm.envelopes[0].content
     assert "audit_project_registration_stale" in content
     assert "outro-boot" not in content and str(broker.home) not in content
+
+
+def test_cadastro_de_outra_montagem_no_processo_unico(broker):
+    """O `kairos cron tick` de processo único distingue o mesmo caso."""
+    from kairos_cron.security_monitor import configured_audit_backend
+
+    _move_registration(broker)
+    backend = configured_audit_backend(broker.home, process="single")
+    asyncio.run(Scheduler(broker.home, Service(), audit_backend=backend).tick(now=_due(broker)))
+    status = security_status(broker.store.get(broker.job["id"]))
+    assert status["summary"]["failure"] == "audit_project_registration_stale"
 
 
 def test_reativacao_comeca_episodio_novo_e_o_alerta_reaparece(broker):
