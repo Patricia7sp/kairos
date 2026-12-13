@@ -49,6 +49,7 @@ _METHODS = frozenset(
         "account.login",
         "account.cancel",
         "account.logout",
+        "audit.collect",
     }
 )
 
@@ -158,6 +159,7 @@ class _Host:
         auth=None,
         startup_error=None,
         project_authority=None,
+        audit=None,
     ) -> None:
         self.config = config
         self.service = service
@@ -165,6 +167,8 @@ class _Host:
         self.auth = auth
         self.startup_error = startup_error
         self.project_authority = project_authority
+        #: Ponte do monitor de auditoria (E1.7-impl); ``None`` sem autoridade/âncora.
+        self.audit = audit
         self.accepting = True
         self.running = True
         self.mutations = MutationFence()
@@ -187,7 +191,10 @@ class _Host:
             if method == "events.subscribe":
                 await self._subscribe(params, reader, writer)
                 return
-            result = await self._dispatch(method, params)
+            if method == "audit.collect":
+                result = await self._dispatch_audit(params)
+            else:
+                result = await self._dispatch(method, params)
             writer.write(encode_message({"id": request_id, "result": result}))
             await writer.drain()
         except asyncio.CancelledError:
@@ -316,6 +323,28 @@ class _Host:
                         return revisions
                 raise RuntimeErrorInfo("project_not_found", "projeto indisponível", False)
         raise RuntimeErrorInfo("invalid_event", "projeto de runtime inválido", False)
+
+    async def _dispatch_audit(self, params: dict[str, Any]) -> dict:
+        """Coleta de auditoria pedida pelo tick do processo Web (E1.7-impl).
+
+        A admissão (resolver o grant com prazo e disparar a coleta) entra na
+        cerca compartilhada, como as operações de sessão; a coleta longa roda
+        fora dela, e a espera pelo desfecho também. Não depende do Codex: a
+        auditoria só usa a autoridade e o ``AuditService`` do broker.
+        """
+        bridge = self.audit
+        if bridge is None:
+            return {"outcome": "failure", "code": "audit_unavailable", "run_id": None}
+        try:
+            async with self.mutations.shared():
+                immediate = await bridge.admit(params)
+        except ValueError:
+            raise RuntimeErrorInfo(
+                "invalid_event", "requisição de runtime inválida", False
+            ) from None
+        if immediate is not None:
+            return immediate
+        return await bridge.outcome(params["idempotency_key"])
 
     async def _dispatch_account(self, method: str, params: dict[str, Any]) -> Any:
         self._available_service()
@@ -519,6 +548,8 @@ async def serve_runtime(home: Path) -> None:  # noqa: PLR0912, PLR0915
             await _close_host_resources(auth, service, supervisor, docker_resources)
             auth = service = supervisor = None
             docker_resources.clear()
+        from kairos_cron.audit_bridge import AuditBridge
+
         host = _Host(
             config=config,
             service=service,
@@ -526,6 +557,8 @@ async def serve_runtime(home: Path) -> None:  # noqa: PLR0912, PLR0915
             auth=auth,
             startup_error=startup_error,
             project_authority=project_authority,
+            # Autoridade, âncora e `state.db` existem só aqui (desenho da E2).
+            audit=AuditBridge.configured(canonical_home),
         )
         if service is not None and supervisor is not None:
             monitor_function = _monitor_docker if config.backend == "docker" else _monitor_runtime

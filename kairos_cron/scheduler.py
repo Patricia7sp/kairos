@@ -448,7 +448,20 @@ class Scheduler:
             return None, AuditFailure("audit_activation_missing")
         backend = self.audit_backend
         if backend is _CONFIGURED:
-            backend = configured_audit_backend(self.home, process=self.audit_process)
+            if self.audit_process == "web":
+                # Processo Web: a autoridade fica no broker; a coleta vai pelo
+                # socket de runtime (E1.7-impl), nunca pela autoridade local.
+                from kairos_cron.audit_bridge import BrokerAuditBackend
+
+                backend = BrokerAuditBackend(
+                    Path(self.home).expanduser().resolve() / "run" / "runtime.sock"
+                )
+            else:
+                backend = configured_audit_backend(self.home, process=self.audit_process)
+        if hasattr(backend, "collect"):
+            return await backend.collect(
+                job["monitor"], key, activation_digest=state["activation"]["grant_digest"]
+            )
         return await asyncio.to_thread(
             partial(
                 collect_audit,

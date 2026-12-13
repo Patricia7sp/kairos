@@ -101,6 +101,27 @@ class RuntimeClient:
     async def status(self) -> dict:
         return await self._call("runtime.status", {})
 
+    async def audit_collect(
+        self,
+        *,
+        principal: str,
+        project: str,
+        revision: str,
+        activation_digest: str,
+        idempotency_key: str,
+    ) -> dict:
+        """Coleta de auditoria no broker; leva o digest da ativação, nunca o grant."""
+        return await self._call(
+            "audit.collect",
+            {
+                "principal": principal,
+                "project": project,
+                "revision": revision,
+                "activation_digest": activation_digest,
+                "idempotency_key": idempotency_key,
+            },
+        )
+
     async def account_status(self) -> dict:
         return await self._call("account.status", {})
 

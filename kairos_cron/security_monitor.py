@@ -831,7 +831,13 @@ def configured_audit_backend(
 
 
 def _activated_read_grant(
-    authority, principal: str, project: str, revision: str, activation_digest: str
+    authority,
+    principal: str,
+    project: str,
+    revision: str,
+    activation_digest: str,
+    *,
+    lock_timeout: float | None = None,
 ) -> tuple[str | None, bool]:
     """O grant de leitura vigente **que foi ativado**, pelo digest do registro.
 
@@ -844,7 +850,7 @@ def _activated_read_grant(
     from kairos_tools.authorization import READ_SNAPSHOT, current_grants
 
     other = False
-    with authority.connection() as db:
+    with authority.connection(lock_timeout=lock_timeout) as db:
         for row in current_grants(
             db, Clock.read(), principal, project, revision, action=READ_SNAPSHOT
         ):

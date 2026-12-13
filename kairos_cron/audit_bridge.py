@@ -1,0 +1,242 @@
+"""Ponte do monitor de auditoria entre o processo Web e o broker de runtime.
+
+E1.7-impl. Pelo desenho da E2, a autoridade de projetos fica só no broker; a
+Web fala com ele pelo socket Unix de runtime. O tick do cron no processo Web
+usa ``BrokerAuditBackend`` e o broker atende ``audit.collect`` com
+``AuditBridge``, que monta o ``AuditService`` real do lado dele.
+
+Contrato do método ``audit.collect`` (submissão idempotente mais consulta):
+
+- parâmetros: ``principal``, ``project``, ``revision``, ``activation_digest`` e
+  ``idempotency_key``. **O grant nunca atravessa o socket**: o broker procura,
+  entre os grants de leitura vigentes, o que bate com o digest da ativação.
+- resultado, sempre no corpo (o canal de erro do socket reduz códigos fora do
+  catálogo do runtime a um genérico, e os códigos de espera precisam chegar
+  intactos ao tick): ``{"outcome": "pending"}``,
+  ``{"outcome": "failure", "code": ..., "run_id": ...}`` ou
+  ``{"outcome": "run", "run": {...}}``.
+
+Ordem no broker: cerca compartilhada → autoridade (com prazo) para resolver o
+grant → a coleta roda numa tarefa de fundo, **fora** da cerca. A chamada espera
+no máximo ``grace`` segundos e devolve ``pending``; a próxima chamada com a
+mesma chave pega o resultado. Se o broker reiniciar no meio, a mesma chave
+volta à admissão existente no ``AuditService`` (sem coletar de novo).
+
+Eventos de segurança continuam emitidos só pelo tick (lado Web), uma vez.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+__all__ = ["AuditBridge", "BrokerAuditBackend", "decode_outcome", "encode_outcome"]
+
+#: Prazo da trava da autoridade ao resolver o grant sob a cerca.
+AUTHORITY_TIMEOUT = 5.0
+#: Coletas em curso por broker; além disso, espera (sem falso alerta).
+MAX_INFLIGHT = 8
+#: Resultados prontos guardados para a próxima consulta.
+MAX_RESULTS = 64
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_RUN_ID = re.compile(r"run_[a-f0-9]{64}")
+_DIGEST = re.compile(r"[a-f0-9]{64}")
+_KEY = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
+_IDENT = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_PARAMS = ("principal", "project", "revision", "activation_digest", "idempotency_key")
+_RUN_FIELDS = (
+    "id",
+    "project",
+    "revision",
+    "profile",
+    "started_at",
+    "ended_at",
+    "execution_state",
+    "policy_outcome",
+    "result",
+    "error_code",
+    "cancel_requested_at",
+)
+
+
+def encode_outcome(run_id: str | None, observed) -> dict:
+    """``(run_id, observação)`` de ``collect_audit`` no formato do socket."""
+    from kairos_cron.security_monitor import AuditFailure
+
+    if observed is None:
+        return {"outcome": "pending"}
+    if isinstance(observed, AuditFailure):
+        return {"outcome": "failure", "code": observed.code, "run_id": run_id}
+    return {"outcome": "run", "run": {k: asdict(observed)[k] for k in _RUN_FIELDS}}
+
+
+def decode_outcome(value: object):
+    """Resultado do socket de volta a ``(run_id, observação)``; fora do contrato ⇒ falha."""
+    from kairos_cron.security_monitor import AuditFailure
+    from kairos_state.repositories.audits import AuditRun
+
+    unavailable = (None, AuditFailure("audit_unavailable"))
+    if not isinstance(value, dict):
+        return unavailable
+    outcome = value.get("outcome")
+    if outcome == "pending" and set(value) == {"outcome"}:
+        return None, None
+    if outcome == "failure" and set(value) == {"outcome", "code", "run_id"}:
+        code, run_id = value["code"], value["run_id"]
+        if not isinstance(code, str) or not _CODE.fullmatch(code):
+            return unavailable
+        if run_id is not None and (not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id)):
+            return unavailable
+        return run_id, AuditFailure(code)
+    if outcome == "run" and set(value) == {"outcome", "run"}:
+        run = value["run"]
+        if (
+            not isinstance(run, dict)
+            or set(run) != set(_RUN_FIELDS)
+            or not isinstance(run["id"], str)
+            or not _RUN_ID.fullmatch(run["id"])
+            or run["execution_state"] == "running"
+        ):
+            return unavailable
+        try:
+            return run["id"], AuditRun(**run)
+        except TypeError:
+            return unavailable
+    return unavailable
+
+
+def _valid_params(params: dict[str, Any]) -> dict[str, str]:
+    if set(params) != set(_PARAMS) or not all(isinstance(params[k], str) for k in _PARAMS):
+        raise ValueError("pedido de auditoria inválido")
+    if (
+        not _IDENT.fullmatch(params["principal"])
+        or not _IDENT.fullmatch(params["project"])
+        or not _IDENT.fullmatch(params["revision"])
+        or not _DIGEST.fullmatch(params["activation_digest"])
+        or not _KEY.fullmatch(params["idempotency_key"])
+    ):
+        raise ValueError("pedido de auditoria inválido")
+    return dict(params)
+
+
+class AuditBridge:
+    """Lado do broker: atende ``audit.collect`` com o ``AuditService`` local."""
+
+    def __init__(self, backend, *, grace: float = 2.0) -> None:
+        self.backend = backend
+        self.grace = grace
+        self.served = 0
+        self._tasks: dict[str, asyncio.Task] = {}
+
+    @classmethod
+    def configured(cls, home, *, grace: float = 2.0) -> AuditBridge | None:
+        """Composição do broker; ``None`` sem autoridade/âncora configuradas."""
+        from kairos_cron.security_monitor import AuditBackend, configured_audit_backend
+
+        backend = configured_audit_backend(Path(home), process="broker")
+        if not isinstance(backend, AuditBackend):
+            return None
+        return cls(backend, grace=grace)
+
+    async def admit(self, params: dict[str, Any]) -> dict | None:
+        """Sob a cerca compartilhada: resolve o grant com prazo e dispara a coleta.
+
+        Devolve um desfecho imediato (falha de autorização, espera por
+        capacidade) ou ``None`` quando a coleta foi disparada ou já existe.
+        """
+        from kairos_cron.security_monitor import _activated_read_grant
+
+        values = _valid_params(params)
+        key = values["idempotency_key"]
+        if key in self._tasks:
+            return None
+        if sum(not task.done() for task in self._tasks.values()) >= MAX_INFLIGHT:
+            return {"outcome": "failure", "code": "audit_capacity_unavailable", "run_id": None}
+        try:
+            grant, any_current = await asyncio.to_thread(
+                _activated_read_grant,
+                self.backend.authority,
+                values["principal"],
+                values["project"],
+                values["revision"],
+                values["activation_digest"],
+                lock_timeout=AUTHORITY_TIMEOUT,
+            )
+        except BlockingIOError:
+            return {"outcome": "failure", "code": "audit_storage_busy", "run_id": None}
+        except Exception:  # noqa: BLE001 - autoridade indisponível, sanitizada
+            return {"outcome": "failure", "code": "authority_denied", "run_id": None}
+        if grant is None:
+            code = "audit_activation_stale" if any_current else "authority_denied"
+            return {"outcome": "failure", "code": code, "run_id": None}
+        self._prune()
+        self._tasks[key] = asyncio.create_task(
+            asyncio.to_thread(self._collect, values), name="audit-bridge-collect"
+        )
+        return None
+
+    def _collect(self, values: dict[str, str]):
+        from kairos_cron.security_monitor import collect_audit
+
+        monitor = {k: values[k] for k in ("principal", "project", "revision")}
+        return collect_audit(
+            self.backend,
+            monitor,
+            values["idempotency_key"],
+            activation_digest=values["activation_digest"],
+        )
+
+    async def outcome(self, key: str) -> dict:
+        """Fora da cerca: espera até ``grace`` e devolve o desfecho ou ``pending``."""
+        task = self._tasks.get(key)
+        if task is None:
+            return {"outcome": "pending"}
+        try:
+            async with asyncio.timeout(self.grace):
+                run_id, observed = await asyncio.shield(task)
+        except TimeoutError:
+            return {"outcome": "pending"}
+        except Exception:  # noqa: BLE001 - coleta indisponível é falha explícita
+            self._tasks.pop(key, None)
+            return {"outcome": "failure", "code": "audit_execution_failed", "run_id": None}
+        self._tasks.pop(key, None)
+        self.served += 1
+        return encode_outcome(run_id, observed)
+
+    def _prune(self) -> None:
+        done = [key for key, task in self._tasks.items() if task.done()]
+        for key in done[: max(0, len(self._tasks) - MAX_RESULTS)]:
+            self._tasks.pop(key, None)
+
+
+class BrokerAuditBackend:
+    """Lado Web: o tick pede a coleta ao broker pelo socket de runtime."""
+
+    def __init__(self, socket_path: str | Path, *, timeout: float = 30.0) -> None:
+        self.socket_path = Path(socket_path)
+        self.timeout = timeout
+
+    async def collect(self, monitor: dict, key: str, *, activation_digest: str):
+        from kairos_cron.security_monitor import AuditFailure
+        from kairos_runtime.client import RuntimeClient
+        from kairos_runtime.errors import RuntimeErrorInfo
+
+        client = RuntimeClient(self.socket_path)
+        try:
+            async with asyncio.timeout(self.timeout):
+                value = await client.audit_collect(
+                    principal=monitor["principal"],
+                    project=monitor["project"],
+                    revision=monitor["revision"],
+                    activation_digest=activation_digest,
+                    idempotency_key=key,
+                )
+        except (RuntimeErrorInfo, TimeoutError):
+            # Broker ausente, sem o método, recusando ou lento: indisponível.
+            return None, AuditFailure("audit_unavailable")
+        finally:
+            await client.aclose()
+        return decode_outcome(value)
