@@ -11,6 +11,8 @@ import contextlib
 import io
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
@@ -21,6 +23,7 @@ from test_audit_service import PRINCIPAL, audit_service
 from test_security_snapshot import register
 
 from kairos_cli.main import build_parser
+from kairos_cron.audit_bridge import decode_outcome
 from kairos_cron.security_monitor import PROPOSALS, validate_security_monitor
 from kairos_security.models import AuditProfile
 from kairos_security.policy import SERVICE_PROFILES
@@ -42,6 +45,68 @@ def _monitor(profile: str) -> dict:
 
 def _served(profiles) -> bool:
     return all(AuditProfile(profile) in SERVICE_PROFILES for profile in profiles)
+
+
+#: Consumidores que executam ou conferem o perfil servido.
+CONSUMERS = (
+    "kairos_security.service",
+    "kairos_security.audit_worker",
+    "kairos_cron.audit_bridge",
+    "kairos_cron.security_monitor",
+)
+
+
+def _python(code: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
+    )
+
+
+class TravaTests(unittest.TestCase):
+    def test_anunciar_perfil_sem_ligar_consumidor_falha_na_importacao(self):
+        extra = next(p for p in AuditProfile if p not in SERVICE_PROFILES)
+        for module in CONSUMERS:
+            with self.subTest(module=module):
+                self.assertEqual(_python(f"import {module}").returncode, 0)
+                announced = _python(
+                    "import kairos_security.profiles as registry\n"
+                    "registry.SERVICE_PROFILE_NAMES = registry.SERVICE_PROFILE_NAMES"
+                    f" | {{{extra.value!r}}}\n"
+                    f"import {module}\n"
+                )
+                self.assertNotEqual(announced.returncode, 0)
+
+    def test_ponte_aceita_so_perfil_anunciado(self):
+        expected = {"project": PROJECT, "revision": REVISION}
+        for profile in AuditProfile:
+            with self.subTest(profile=profile.value):
+                run = {
+                    "id": "run_" + "b" * 64,
+                    "project": PROJECT,
+                    "revision": REVISION,
+                    "profile": profile.value,
+                    "execution_state": "completed",
+                }
+                from kairos_cron.audit_bridge import _RUN_FIELDS
+
+                run.update({k: None for k in _RUN_FIELDS if k not in run})
+                _, observed = decode_outcome({"outcome": "run", "run": run}, expected=expected)
+                refused = getattr(observed, "code", None) == "invalid_result"
+                self.assertIs(refused, profile not in SERVICE_PROFILES)
+
+
+class CustoTests(unittest.TestCase):
+    def test_anuncio_na_partida_nao_carrega_modelos_auditor_nem_ferramentas(self):
+        result = _python(
+            "import sys\n"
+            "def heavy(*names):\n"
+            "    return [n for n in sys.modules if n.split('.')[0] == 'kairos_tools' or n in names]\n"
+            "import kairos_cron.security_monitor\n"
+            "assert not heavy('kairos_security.models', 'kairos_security.policy'), heavy()\n"
+            "import kairos_security.policy\n"
+            "assert not heavy('kairos_security.auditor', 'kairos_security.service'), heavy()\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class CronTests(unittest.TestCase):

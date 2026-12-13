@@ -34,6 +34,8 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from kairos_security.profiles import SERVICE_PROFILE_NAMES
+
 __all__ = [
     "MAX_STALL_SECONDS",
     "MONITOR_TYPE",
@@ -67,7 +69,9 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 MONITOR_TYPE = "security_audit"
-_PROFILE = "snapshot_static"
+#: Desempacotado de ``SERVICE_PROFILE_NAMES``: anunciar outro perfil sem ligar este
+#: consumidor falha na importação, em vez de o anúncio mentir.
+(_PROFILE,) = SERVICE_PROFILE_NAMES
 #: Do mais grave ao menos grave.
 _SEVERITIES = ("critical", "high", "medium", "low", "info")
 _RANK = {severity: len(_SEVERITIES) - i for i, severity in enumerate(_SEVERITIES)}
@@ -96,10 +100,8 @@ _MAX_MISSED = 100_000
 
 
 def _served(profiles: tuple[str, ...]) -> bool:
-    """Todos os perfis da agenda são executados pelo AuditService (``SERVICE_PROFILES``)."""
-    from kairos_security.policy import SERVICE_PROFILES
-
-    return all(profile in {str(p) for p in SERVICE_PROFILES} for profile in profiles)
+    """Todos os perfis da agenda são executados pelo AuditService."""
+    return all(profile in SERVICE_PROFILE_NAMES for profile in profiles)
 
 
 #: Agendas propostas. Nascem **desativadas**; ativar exige o grant vigente.

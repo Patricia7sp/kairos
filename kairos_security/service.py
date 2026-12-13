@@ -21,7 +21,7 @@ from kairos_security.audit_process import (
     validate_audit_result,
 )
 from kairos_security.audit_worker import AuditProcessCancelled, InvalidAuditResult
-from kairos_security.models import AuditProfile
+from kairos_security.policy import SERVICE_PROFILES
 from kairos_state.audit_guard import AuditRestoreUnverified
 from kairos_state.repositories.audits import (
     AuditCollectorMismatch,
@@ -34,7 +34,9 @@ from kairos_tools.authorization import AuditAuthority, AuthorityDenied, require
 from kairos_tools.authorization import scope_digest as _scope_digest
 
 _LOG = logging.getLogger(__name__)
-_PROFILE = AuditProfile.SNAPSHOT_STATIC
+#: Desempacotado de ``SERVICE_PROFILES``: anunciar outro perfil sem ligar este
+#: consumidor falha na importação, em vez de o anúncio mentir.
+(_PROFILE,) = SERVICE_PROFILES
 _REQUEST_KEY = r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"
 
 
