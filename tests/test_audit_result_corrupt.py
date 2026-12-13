@@ -222,6 +222,9 @@ PROJECTION_TAMPERING = {
     "objeto_vazio": lambda p: {},
     "findings_texto": lambda p: p | {"findings": MARKER},
     "findings_inteiro": lambda p: p | {"findings": [1]},
+    "check_id_livre": lambda p: (
+        p | {"checks": [dict(p["checks"][0], check_id=LEAK_ID), *p["checks"][1:]]}
+    ),
     "campo_extra_projecao": lambda p: p | {"extra": MARKER},
     "campo_extra_achado": lambda p: _first_finding(p, "extra", MARKER),
 }
@@ -282,3 +285,35 @@ def test_security_conclusion_with_corrupt_child_result_is_inconclusive(tmp_path)
     assert [cause for _task, cause in conclusion.causes] == ["audit_result_corrupt"]
     assert conclusion.references == ()
     assert MARKER not in repr(conclusion)
+
+
+@pytest.mark.parametrize("kind", ["rule", "check_id"])
+def test_retired_catalog_entries_are_read_only_when_listed(tmp_path, monkeypatch, kind):
+    """Regra ou check aposentado: projeção antiga legítima segue legível se listado."""
+    from test_audit_exception_authority import DENIED, Harness
+
+    from kairos_security import audit_exceptions
+
+    retired = "SEC-APOSENTADA-001" if kind == "rule" else "snapshot_aposentado"
+    audit = Harness(tmp_path)
+    audit.approved()
+    current = audit.call("observe")
+    detector = []
+
+    def cite_retired(projection):
+        if kind == "rule":
+            projection["findings"][0]["rule"] = retired
+            detector.append(projection["findings"][0]["detector"])
+        else:
+            projection["checks"][-1]["check_id"] = retired
+        return projection
+
+    _tamper_projection(audit, cite_retired)
+    assert audit.call("open_proof", {"run_id": current["run_id"]}) == DENIED
+    if kind == "rule":
+        monkeypatch.setattr(audit_exceptions, "RETIRED_RULES", {detector[0]: frozenset({retired})})
+    else:
+        monkeypatch.setattr(audit_exceptions, "RETIRED_CHECK_IDS", frozenset({retired}))
+    history = audit.call("open_proof", {"run_id": current["run_id"]})
+    assert history != DENIED
+    assert history["historical"]
