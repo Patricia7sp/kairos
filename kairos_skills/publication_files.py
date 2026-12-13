@@ -24,6 +24,7 @@ from kairos_filesystem.tree import (
     delete_verified_tree,
     observed_mount_id,
     restore_tree,
+    same_inode,
 )
 from kairos_skills.mutation_contract import SkillMutationError, validate_id, validate_name
 from kairos_skills.publication_io import publication_errors
@@ -68,8 +69,7 @@ def observe_publication_trees(trees):
                 )
                 value = _metadata(fd, entry.mount_id)
                 _expect(
-                    (value.st_dev, value.st_ino, stat.S_IMODE(value.st_mode))
-                    == (entry.device, entry.inode, entry.mode),
+                    same_inode(fd, value, entry) and stat.S_IMODE(value.st_mode) == entry.mode,
                     kind="conflict",
                 )
                 checks.append((directory, component, fd, _stamp(value), entry.mount_id, chain))

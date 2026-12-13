@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from kairos_filesystem.contract import TreeCapture
+from kairos_filesystem.contract import TreeCapture, same_handle
 from kairos_filesystem.descriptors import check_chain, open_directory
 from kairos_filesystem.tree import capture_tree
 from kairos_skills.catalog import catalog_home_id
@@ -192,13 +192,16 @@ def _pending_layout(record, observed, *, inventory_only=False):
     )
 
 
-def _root_identity(proof):
-    root = proof.entries[0]
-    return root.device, root.inode, root.mount_id
+def _same_root(first, second):
+    """Mesma raiz física: (dispositivo, inode, montagem) e handle compatível."""
+    a, b = first.entries[0], second.entries[0]
+    return (a.device, a.inode, a.mount_id) == (b.device, b.inode, b.mount_id) and same_handle(
+        a.handle, b.handle
+    )
 
 
 def _relocated_installation(home, record, common):
-    expected = _root_identity(record.draft.staged_tree)
+    expected = record.draft.staged_tree
     candidates = []
     for item in common.pending(record.name):
         if isinstance(item, SkillTreeRecord) and item.action is SkillTreeAction.REMOVE:
@@ -213,7 +216,7 @@ def _relocated_installation(home, record, common):
             relative = f".skill-publications/{item.operation_id}/previous"
         else:
             continue
-        if _root_identity(proof) == expected:
+        if _same_root(proof, expected):
             candidates.append((relative, proof))
     if len(candidates) != 1:
         _refuse(record)
@@ -246,9 +249,7 @@ def _record_inventory(home, record, current, common):
             _refuse(record)
         if current is not None and current.operation_id == record.operation_id:
             installed = _capture(paths["installed"])
-            if installed is None or _root_identity(installed) != _root_identity(
-                record.draft.staged_tree
-            ):
+            if installed is None or not _same_root(installed, record.draft.staged_tree):
                 relocated = _relocated_installation(home, record, common)
                 return (
                     relocated,
@@ -258,13 +259,7 @@ def _record_inventory(home, record, current, common):
                         if proof is not None
                     ),
                 )
-            root = installed.entries[0]
-            expected = record.draft.staged_tree.entries[0]
-            if (root.device, root.inode, root.mount_id) != (
-                expected.device,
-                expected.inode,
-                expected.mount_id,
-            ):
+            if not _same_root(installed, record.draft.staged_tree):
                 _refuse(record)
             observed["installed"] = installed
     return tuple(

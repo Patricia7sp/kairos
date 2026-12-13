@@ -3146,4 +3146,119 @@ ancestrais em overlay (o caso do container, `/` e `/opt` acima de `/opt/data`);
 248.
 
 Erros de `name_to_handle_at` diferentes de "sem suporte" (`EOPNOTSUPP`,
-`ENOSYS`) recusam (`inode_identity`).
+`ENOSYS`) recusam (`inode_identity`). É decisão, não acidente: um filtro seccomp
+que devolve `EPERM` para a syscall faz toda abertura de cadeia recusar. A
+alternativa seria tratar `EPERM` como "sem suporte" e reter o componente, mas o
+mesmo `EPERM` também vem de LSMs e de políticas que negam o acesso ao inode, e
+rebaixar a identidade em silêncio nesses casos esconde o problema. Quem rodar
+sob um perfil assim precisa liberar `name_to_handle_at`.
+
+A chave da retenção compartilhada é `(dev, ino, handle bruto)`, com o handle
+mesmo quando a geração não é confiável. Em FUSE que não garante números de inode
+únicos, dois inodes distintos com o mesmo `(dev, ino)` só não se confundem se o
+sistema de arquivos oferecer handles distintos; sem handle, a colisão continua
+possível e um componente pode ser dado como preso pelo descritor de outro inode.
+Esse risco é o mesmo que a identidade `(dev, ino)` já tem em todo o resto do
+código nesses sistemas de arquivos, que não são suportados para o home.
+
+Cada cadeia solta o que reteve uma única vez (`PathLink.close`, idempotente sob a
+trava do conjunto retido); uma liberação repetida não toca a retenção de outras
+cadeias.
+
+## D-FS.FD2 — a prova de árvore carrega o handle com a geração do inode
+
+A prova de uma árvore (`TreeEntry`) identificava cada entrada por `(dispositivo,
+inode)`. Apagar e recriar a árvore no mesmo lugar, como faz uma restauração de
+backup extraída sobre o home, reusa os números de inode em ext4, e uma
+restauração preparada voltava a casar com a prova (o teste de adoção/backup
+falhava 3/42). `TreeEntry.handle` guarda, em hex, o handle de
+`name_to_handle_at` quando a geração é confiável (a mesma regra do D-FS.FD1).
+
+- Handles divergentes provam inodes distintos. A falta de handle — prova gravada
+  antes deste campo, ou sistema de arquivos sem geração confiável — recai em
+  `(dispositivo, inode)`, como antes: provas antigas continuam válidas depois da
+  atualização. A igualdade de `TreeEntry` usa essa regra e o hash usa só os
+  campos de base.
+- `same_inode` (descritor aberto contra entrada) e `_same_root` (raiz contra
+  raiz) são os comparadores; captura, `retired_owned`, fallback de
+  identificação, inventário de backup e observação de publicação e de fonte os
+  usam. Com descritor aberto, uma prova que traz handle e um descritor que não
+  tem não casam: só a prova antiga, sem handle, recai em `(dispositivo, inode)`.
+
+**Forma persistida e versão.** A leitura das provas exige que o texto regravado
+seja idêntico ao armazenado (manifestos de remoção, recibos e rascunhos de
+publicação), então a chave nova não pode aparecer onde o código anterior não a
+espera:
+
+- **Ida:** `handle` só é gravado quando existe (`entry_dict`,
+  `persisted_dict_factory`). Uma prova sem handle continua byte a byte igual à
+  do código anterior, e os manifestos, recibos e rascunhos gravados antes da
+  atualização continuam lidos.
+- **Volta:** o schema global sobe para 20 (o 19 é das tarefas do #180), com uma migração sem DDL que só
+  declara que as provas podem trazer `handle`. Escolhemos a versão porque é
+  barata (nenhuma tabela muda) e dá ao código anterior a mesma recusa limpa que
+  v8/v10 já têm: o `migrate` dele recusa "schema futuro", e o ledger de skills,
+  a versão desconhecida, sem traceback e sem tocar no banco. A mão única ficaria
+  pior: o código anterior quebraria em `TreeEntry(**entry)` no primeiro registro
+  com handle.
+- Abaixo de 20, os repositórios gravam o formato anterior mesmo com o handle em
+  memória (`ledger_accepts_handles`). Isso cobre a sessão de publicação, que
+  migra só até 11: um banco que ainda não está em 20 nunca recebe a chave nova,
+  e o registro fica protegido só por `(dispositivo, inode)`.
+- O `metadata.json` de remoção de plugins é gravado sempre na versão 1, sem
+  handle. A remoção de plugins não passa pelo banco, então o schema 20 não a
+  protege; uma versão 2 faria o código anterior recusar a remoção de *qualquer*
+  plugin depois da reversão ("Formato da prova de remoção inválido"). O ganho de
+  identidade ali não paga esse custo: a identidade com geração na remoção de
+  plugins fica para o FD-3, com um esquema de reversão próprio. A leitura da
+  versão 2 continua aceita, para homes em que uma versão intermediária desta
+  mudança já a gravou.
+- **Reversão é de mão única para o produto inteiro.** A migração 20 roda na
+  primeira operação que chama `migrate` (início do serviço, `doctor`, qualquer
+  escrita de skills), e depois dela o código anterior recusa o banco todo, não
+  só o ledger de skills: o `migrate` dele responde "schema futuro não
+  suportado". Voltar a uma versão anterior exige restaurar um backup feito antes
+  da atualização.
+- **Leitura confere a versão antes das provas.** No lado novo,
+  `require_known_schema` recusa um ledger gravado por um Kairos mais novo em
+  `database_connection` e na leitura do repositório, com mensagem própria e sem
+  tocar no banco. O código anterior não tem essa checagem no caminho de leitura
+  e não pode ser corrigido retroativamente: depois da reversão, `skills history`
+  nele lê as provas, tropeça no formato e responde "Ledger de skills
+  incoerente", ainda sem alterar o banco. As escritas dele recusam pela versão.
+- Um backup gerado antes da atualização (schema 18) restaura e é migrado na
+  primeira escrita, como qualquer banco anterior. Os testes usam o cliente real
+  da base (`scripts/prepare-skill-v18-client.sh`, revisão `a453098`).
+
+Inventário de `(st_dev, st_ino)` como identidade fora da prova:
+
+- **Comparação com descritor aberto no mesmo instante** (o fd prende o inode,
+  sem risco de reuso): `kairos_filesystem/descriptors.py`, `tree.py`,
+  `mutation_io.py` (exceto o ponto da lista FD-3 abaixo), `publication_session.py`,
+  `removal_state.py`,
+  `kairos_cli/backup.py`, `kairos_state/audit_guard.py`,
+  `kairos_tools/protected_chat_create.py`, `kairos_skills/org_policy.py`,
+  `kairos_runtime/experimental/snapshot.py`,
+  `kairos_runtime/docker_backend/worker_admin.py` (socket contra `lstat` do mesmo
+  caminho).
+- **Carimbos com `st_ctime_ns`** (o ctime de um inode recriado é o da criação, e
+  não pode ser ajustado por quem recria): `kairos_state/repositories/skill_record_memo.py`,
+  `kairos_mcp/admin.py`. Risco baixo: só uma recriação dentro do mesmo tique do
+  relógio grosso do kernel repetiria o carimbo.
+- **Bloqueio por identidade** (`kairos_filesystem/protected_workspaces.py`): um
+  reuso bloqueia a entrada errada, nunca libera; falha fechada.
+- **Identidade persistida em colunas próprias, comparada ao longo do tempo** —
+  mesmo risco, pendente (FD-3), porque exige migração do esquema do ledger:
+  instalação e adoção (`SkillAdoptionDraft.device/inode`, evidência de instalação
+  em `kairos_state/repositories/skill_mutations.py` e `skill_adoptions.py`,
+  `kairos_skills/adoptions.py`, `adoption_recovery.py`, `removal_origin.py:205`,
+  `publication_contract.py:160`); identidade de diretório de uma criação
+  (`kairos_skills/mutation_io.py`, que compara o diretório aberto com
+  `identity.directory_dev`/`directory_ino` vindos do ledger); prova da remoção de
+  plugins (`kairos_plugins/removal_records.py`, `metadata.json` mantido em v1 sem
+  handle, ver acima); identidade de projeto do runtime
+  (`kairos_runtime/policy.py`, `kairos_state/repositories/runtime.py`,
+  `kairos_runtime/docker_backend/registry.py`); identidade de exportação
+  autorizada (`kairos_tools/authorization.py`, que inclui boot e namespace de
+  montagem e por isso só reusa dentro do mesmo boot); vínculo do coletor de
+  auditoria (`kairos_tools/audit_store.py`).

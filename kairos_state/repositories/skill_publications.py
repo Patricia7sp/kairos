@@ -24,7 +24,7 @@ from kairos_skills.publication_contract import (
     record_payload,
 )
 from kairos_state.skill_publications_schema import publication_record, validate_publication_schema
-from kairos_state.skill_writer import skill_ledger_version
+from kairos_state.skill_writer import ledger_accepts_handles, skill_ledger_version
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,7 +87,12 @@ class SkillPublicationRepository:
                 return current
             self._conn.execute(
                 "INSERT INTO skill_acquisition_receipts VALUES(?,?,?,?)",
-                (receipt.acquisition_id, receipt.home_id, receipt.name, record_payload(receipt)),
+                (
+                    receipt.acquisition_id,
+                    receipt.home_id,
+                    receipt.name,
+                    record_payload(receipt, handles=ledger_accepts_handles(self._conn)),
+                ),
             )
             return receipt
 
@@ -157,7 +162,7 @@ class SkillPublicationRepository:
                     draft.home_id,
                     draft.name,
                     draft.writer.value,
-                    record_payload(draft),
+                    record_payload(draft, handles=ledger_accepts_handles(self._conn)),
                 ),
             )
             from kairos_state.repositories.skill_org_protections import insert_policy_intent

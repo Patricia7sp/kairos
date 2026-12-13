@@ -52,10 +52,12 @@ class LocalSonarScopeTests(unittest.TestCase):
         scripts = self.checkout / "scripts"
         scripts.mkdir()
         shutil.copyfile(REPO / "scripts/ci.sh", scripts / "ci.sh")
-        for version in (8, 10):
-            (scripts / f"prepare-skill-v{version}-client.sh").write_text(
-                f"#!{self.bash}\nexit 0\n", encoding="utf-8"
-            )
+        # Um stub por cliente de downgrade que o ci.sh real prepara: a lista vem do
+        # repositório, para um cliente novo não quebrar o fixture em silêncio.
+        clients = sorted(REPO.glob("scripts/prepare-skill-v*-client.sh"))
+        self.assertTrue(clients)
+        for client in clients:
+            (scripts / client.name).write_text(f"#!{self.bash}\nexit 0\n", encoding="utf-8")
         (self.checkout / "README.md").write_text("fixture\n", encoding="utf-8")
         self.git("init", "--quiet", "-b", "feature/sonar-scope")
         self.git("add", ".")

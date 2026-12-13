@@ -18,8 +18,15 @@ from kairos_filesystem.contract import (
     TreeCapture,
     TreeEntry,
     TreeLimits,
+    valid_handle,
 )
-from kairos_filesystem.descriptors import check_chain, observed_mount_id, open_fd, same_entry
+from kairos_filesystem.descriptors import (
+    check_chain,
+    observed_mount_id,
+    open_fd,
+    same_entry,
+    trusted_handle,
+)
 
 MAX_LIMITS = TreeLimits(256 * 1024 * 1024, 256 * 1024 * 1024, 10000, 32)
 
@@ -83,6 +90,24 @@ def _metadata(fd: int, mount: int) -> os.stat_result:
         ) from None
     _require(not attributes, "ACL ou atributo estendido não preservável.")
     return value
+
+
+def same_inode(fd: int, value: os.stat_result, entry: TreeEntry) -> bool:
+    """`fd` (com `value = fstat(fd)`) é o mesmo inode físico registrado em `entry`.
+
+    Prova sem handle (anterior a ele) recai em (dispositivo, inode). Prova com
+    handle exige o mesmo handle no descritor: se ele não tem, é outro inode, não
+    uma comparação rebaixada.
+    """
+    if (value.st_dev, value.st_ino) != (entry.device, entry.inode):
+        return False
+    return entry.handle is None or entry_handle(fd) == entry.handle
+
+
+def entry_handle(fd: int) -> str | None:
+    """Handle com geração do inode de `fd`, em hex, para a prova; None se não confiável."""
+    handle = trusted_handle(fd)
+    return None if handle is None else handle[0].hex()
 
 
 def _check_mount_chain(chain: list[tuple[int, str, int]], mount: int) -> None:
@@ -196,6 +221,7 @@ def _scan(
             before.st_dev,
             before.st_ino,
             mount,
+            entry_handle(fd),
         )
         entries.append(entry)
         handles[path] = (parent, component, fd, before)
@@ -305,7 +331,8 @@ def validate_capture(
             and type(entry.inode) is int
             and 0 < entry.inode < 2**64
             and type(entry.mount_id) is int
-            and 0 < entry.mount_id < 2**64,
+            and 0 < entry.mount_id < 2**64
+            and valid_handle(entry.handle),
             "Identidade inválida.",
         )
         if entry.kind == "directory":

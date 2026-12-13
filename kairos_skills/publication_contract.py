@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 
 from kairos_domain.ownership import Actor, Provenance
-from kairos_filesystem.contract import TreeCapture, TreeEntry
+from kairos_filesystem.contract import TreeCapture, TreeEntry, persisted_dict_factory
 from kairos_skills.adoption_contract import AdoptionAuthority
 from kairos_skills.mutation_contract import (
     SkillMutationState,
@@ -299,5 +299,6 @@ def draft_from_json(value):
     return PublicationDraft(**value)
 
 
-def record_payload(value) -> str:
-    return canonical_json(asdict(value))
+def record_payload(value, *, handles: bool = True) -> str:
+    """Forma persistida; entradas de prova sem `handle` quando ausente (D-FS.FD2)."""
+    return canonical_json(asdict(value, dict_factory=persisted_dict_factory(handles=handles)))

@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Union
 
 from kairos_domain.ownership import Actor, Provenance
-from kairos_filesystem.contract import TreeCapture, TreeEntry
+from kairos_filesystem.contract import TreeCapture, TreeEntry, valid_handle
 from kairos_skills.adoption_contract import (
     INSTALLATION_SOURCES,
     AdoptionAuthority,
@@ -58,6 +58,7 @@ def validate_capture(capture: TreeCapture, *, contents: bool = False) -> None:
         for value in (entry.device, entry.inode, entry.mount_id):
             require(type(value) is int and 0 <= value < 2**64)
         require(entry.inode > 0 and entry.mount_id > 0)
+        require(valid_handle(entry.handle))
         if entry.kind == "directory":
             require(entry.size == 0 and entry.sha256 is None)
         else:

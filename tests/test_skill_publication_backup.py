@@ -550,6 +550,12 @@ class PublicationBackupTests(PublicationServiceFixture):
         except SkillMutationError as error:
             self.assertEqual(publication_refusal_diagnosis(error), ("mount_identity", None))
 
+    def test_newer_ledger_refusal_is_named_in_the_diagnosis(self):
+        from kairos_cli.backup import publication_refusal_diagnosis
+
+        error = SkillMutationError("corrupt", "recusa", reason="ledger_version")
+        self.assertEqual(publication_refusal_diagnosis(error), ("ledger_version", None))
+
     def test_unknown_stage_is_journaled_as_unknown(self):
         from kairos_cli.backup import _publication_backup_error
         from kairos_observability.service_events import read_service_events
