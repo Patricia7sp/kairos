@@ -430,6 +430,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 
 - **13/12 12:58 UTC (retomada automática):** a `main` está em `f08192a`, que traz o #189 da usuária (fixar conversas). CI e deploy verdes, gate `OK`, `/api/health` ok. O PR #190 (`feat/exportar-no-chat`, da usuária) segue em rascunho, fora desta orquestração. Nenhum agente ativo e nenhuma decisão nova: nada despachado.
 
+- **13/12 14:58 UTC (retomada automática):** `main` em `5685b35` (#190 da usuária, exportar conversas), CI/deploy verdes, gate `OK`, `/api/health` ok. Só #112/#101 abertos (outras sessões). Nenhum agente ativo; sem decisão nova: nada despachado.
+
 ## Como retomar
 
 1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
