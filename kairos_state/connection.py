@@ -187,4 +187,9 @@ def read_schema_version(conn: sqlite3.Connection) -> int | None:
         row = conn.execute("SELECT version FROM schema_version").fetchone()
     except sqlite3.OperationalError:
         return None
-    return None if row is None else int(row["version"])
+    if row is None:
+        return None
+    if type(row["version"]) is not int:
+        # Versão não inteira é banco incoerente, não erro de programação.
+        raise sqlite3.DatabaseError("versão de schema inválida")
+    return row["version"]

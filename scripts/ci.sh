@@ -100,9 +100,13 @@ sonar_local() {
 UV="${UV:-uv}"
 command -v "$UV" >/dev/null 2>&1 || UV="$HOME/.local/bin/uv"
 
+# Mesmo passo "Instalar" do job de testes: os testes rodam com `uv run --no-sync`,
+# então o ambiente precisa estar sincronizado antes.
+run "Instalar (uv sync)" "$UV" sync --extra dev
 run "Cliente v8 para regressão de downgrade" env UV="$UV" bash scripts/prepare-skill-v8-client.sh
 run "Cliente v10 para regressão de downgrade" env UV="$UV" bash scripts/prepare-skill-v10-client.sh
 run "Cliente v18 para atualização e reversão" env UV="$UV" bash scripts/prepare-skill-v18-client.sh
+run "Cliente v20 para atualização e reversão" env UV="$UV" bash scripts/prepare-skill-v20-client.sh
 
 # Cobertura para o Sonar (advisory), espelhando o job `tests` do CI. O
 # `COVERAGE_PROCESS_START` ativa o `.pth` permanente do coverage em cada
@@ -113,7 +117,8 @@ export KAIROS_COVERAGE_ROOT="$PWD"
 export COVERAGE_PROCESS_START COVERAGE_FILE
 
 run "Testes (unitários, com cobertura)" \
-    "$UV" run coverage run -m pytest -q --deselect tests/test_container.py::RealImageTests
+    "$UV" run --frozen --no-sync --no-build coverage run -m pytest -q -rs --deselect tests/test_container.py::RealImageTests
+run "Reuso de inode no disco"  env UV="$UV" bash scripts/inode-reuse-tests.sh
 run "Combinar cobertura"       "$UV" run coverage combine
 run "Relatório de cobertura"   "$UV" run coverage xml
 

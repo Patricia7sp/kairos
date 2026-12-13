@@ -144,6 +144,14 @@ def _v20_proof_handles(conn: sqlite3.Connection) -> None:
     """
 
 
+def _v21_installation_identity(conn: sqlite3.Connection) -> None:
+    """Sem DDL: a versão declara que o ledger pode ter adoções que, com o mesmo
+    (dev, ino) da instalação corrente, começam uma instalação nova por prova de
+    handle divergente. O cliente anterior as leria como incoerentes; pela versão,
+    ele recusa antes de ler (D-FS.FD2, FD-3).
+    """
+
+
 def _v3_cron_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, CRON_SCHEMA_SQL)
 
@@ -196,6 +204,11 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(18, "tarefas com fonte canônica de turno ou de auditoria", _v18_task_sources),
     Migration(19, "vaga pesada, cancelamento em árvore e pausa de tarefas", _v19_task_controls),
     Migration(20, "provas de árvore com handle da geração do inode", _v20_proof_handles),
+    Migration(
+        21,
+        "instalação nova sobre inode reusado e identidade com handle",
+        _v21_installation_identity,
+    ),
 )
 
 

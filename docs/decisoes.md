@@ -3248,7 +3248,7 @@ Inventário de `(st_dev, st_ino)` como identidade fora da prova:
 - **Bloqueio por identidade** (`kairos_filesystem/protected_workspaces.py`): um
   reuso bloqueia a entrada errada, nunca libera; falha fechada.
 - **Identidade persistida em colunas próprias, comparada ao longo do tempo** —
-  mesmo risco, pendente (FD-3), porque exige migração do esquema do ledger:
+  mesmo risco, tratada no FD-3 (seção D-FS.FD3, abaixo):
   instalação e adoção (`SkillAdoptionDraft.device/inode`, evidência de instalação
   em `kairos_state/repositories/skill_mutations.py` e `skill_adoptions.py`,
   `kairos_skills/adoptions.py`, `adoption_recovery.py`, `removal_origin.py:205`,
@@ -3262,3 +3262,98 @@ Inventário de `(st_dev, st_ino)` como identidade fora da prova:
   autorizada (`kairos_tools/authorization.py`, que inclui boot e namespace de
   montagem e por isso só reusa dentro do mesmo boot); vínculo do coletor de
   auditoria (`kairos_tools/audit_store.py`).
+
+## D-FS.FD3 — identidades (dev, ino) persistidas fora da prova de árvore
+
+Triagem da lista que o D-FS.FD2 deixou pendente. O critério é o que um reuso de
+inode causa em cada ponto e quanto custa corrigi-lo (formato, migração,
+reversão).
+
+**Corrigido: instalação e adoção.** A identidade da instalação projetada
+(`InstallationProof`) era `(dev, ino)`. Trocar a árvore de uma skill no mesmo
+lugar (`rm -rf skills/x && cp -r outra skills/x`) reusa o inode da raiz em ext4,
+e a árvore nova herdava a instalação anterior: a origem da remoção dava a
+proveniência gravada como comprovada e a readoção religava à linhagem antiga.
+
+- `InstallationProof.root_handle` e `SkillAdoptionDraft.root_handle` vivem só
+  em memória: vêm da prova do registro que estabeleceu a instalação (raiz da
+  publicação, da restauração e do snapshot da adoção, que já carregam o handle
+  desde o schema 20). Não são colunas, não entram em payload (a forma
+  persistida descarta `root_handle`) nem na igualdade.
+- O handle decide onde se grava algo novo: origem da remoção
+  (`removal_origin`), raiz da adoção e validação antes de gravar a remoção.
+  Comparações que já confrontam a captura inteira com o snapshot (verificação
+  pós-adoção, recuperação da adoção) ganharam o handle pela igualdade de
+  `TreeEntry` e não precisam de linha própria; a recuperação da autoridade de
+  remoção compara dois registros e segue a decisão gravada.
+- A projeção reproduz o histórico gravado: com o mesmo `(dev, ino)`, uma adoção
+  só é raiz nova com prova de handle divergente, e um registro que já ligou à
+  instalação corrente continua coerente. Ledgers decididos só por `(dev, ino)`
+  continuam válidos depois da atualização.
+- **Schema 21**, sem DDL: a main do FD-2 (schema 20) leria uma adoção de raiz
+  nova sobre inode reusado como "Ledger de skills incoerente". Pela versão, ela
+  recusa antes de ler ("versão mais nova"), sem tocar no banco. Como no
+  schema 20, a reversão é de mão única para o produto inteiro. As escritas de
+  adoção migram até a versão atual antes de gravar, então um banco abaixo de 21
+  não recebe esse registro. Testes com o cliente real da main do FD-2
+  (`scripts/prepare-skill-v20-client.sh`, revisão `08a4e98`).
+
+**Limite: instalações estabelecidas antes do schema 20.** O handle da raiz vem
+da prova do registro que estabeleceu a instalação. Uma instalação adotada,
+publicada ou restaurada antes do schema 20 tem prova sem handle e continua
+herdável por uma árvore recriada no mesmo inode, como antes do FD-3, até ser
+restabelecida. Restabelecer é gravar um registro novo com prova da raiz atual:
+
+- skill adotada: `kairos skills unadopt <nome> --yes` e `kairos skills adopt
+  <nome> --yes`. A readoção liga à mesma instalação (mesmo `installation_id`) e
+  passa a carregar o handle; testado com uma adoção gravada pelo cliente v18;
+- skill legada nunca adotada: a primeira `kairos skills adopt`;
+- skill publicada ou restaurada: a próxima publicação (sync ou promoção) ou a
+  restauração de uma remoção gravam provas com handle.
+
+**Cobertura no CI.** Os cenários de reuso só exercitam a correção onde o sistema
+de arquivos reusa números de inode (ext2/3/4, xfs); em tmpfs e btrfs pulam com
+motivo, e onde o FS reusa e o reuso não reproduz (5 homes, 10 s cada) o teste
+falha em vez de pular. No runner `ubuntu-26.04` o `/tmp` é ext4, e os cenários
+rodam no pytest principal. Para não depender disso, o job de testes também roda
+`scripts/inode-reuse-tests.sh`, que aponta o `TMPDIR` para o disco do runner e
+recusa um disco que não reusa inodes. A instalação restaurada é verificada por
+asserção direta (o handle projetado é o da raiz restaurada), não por reuso: a
+raiz restaurada nasce no staging, e a escolha de grupo do alocador do ext4 ali
+variou com a ocupação do disco (no runner o reuso não reproduzia). Os testes de
+overlay e bind mount do FD-1 (`unshare -Urm`) pulam no runner, que não permite
+namespace de usuário sem privilégio; o stub de overlay cobre a regra.
+
+**Corrigido: baixas do FD-2.** Versão não inteira em `schema_version` soltava
+`ValueError` cru; agora `read_schema_version` levanta `DatabaseError` e a leitura
+de skills recusa com `ledger_version` ("Versão do ledger inválida"). O backup
+confere a versão antes de escolher o caminho e registra `stage=database`,
+`check=ledger_version`.
+
+**Documentado, sem mudança de código:**
+
+- *Identidade de diretório de uma criação* (`SkillDirectoryIdentity`,
+  `mutation_io.directory_owned`). O rollback e a recuperação comparam a entrada
+  inteira — identidade do diretório **e** do `SKILL.md`, mais o conteúdo. Errar
+  exige reusar os dois inodes com conteúdo idêntico, e o efeito seria retirar
+  uma cópia idêntica à criação. Corrigir pediria outro formato persistido
+  (`identity_json`, com igualdade tolerante a registros antigos) para um risco
+  baixo.
+- *Prova da remoção de plugins* (`metadata.json`, mantido em v1 sem handle). A
+  prova só é lida na recuperação depois de uma queda, com a árvore na área
+  privada 0700; no fluxo normal a captura em memória já tem o handle. Um esquema
+  de reversão próprio seria possível (o leitor anterior não enumera o diretório
+  da operação, então tolera um arquivo lateral), mas o custo de manter mais um
+  formato não paga o ganho.
+- *Identidade de projeto do runtime* (`kairos_runtime/policy.py`,
+  `kairos_state/repositories/runtime.py`, `docker_backend/registry.py`). O reuso
+  só acontece com o diretório apagado e recriado **no mesmo caminho canônico**,
+  e a autoridade ali já é o caminho. Corrigir mexeria em colunas do runtime e do
+  registro Docker, de outra frente.
+- *Exportação autorizada* (`kairos_tools/authorization.py`) e *vínculo do
+  coletor de auditoria* (`kairos_tools/audit_store.py`). A identidade de
+  montagem e de boot ali é intencional e faz parte da fronteira de autoridade da
+  E2; a decisão sobre persistência (AUTH-PERSIST) está pendente com a usuária.
+  O reuso exige o mesmo boot e namespace de montagem (exportação) ou recriar
+  lock e banco com o vínculo copiado (coletor), pelo próprio usuário.
+

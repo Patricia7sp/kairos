@@ -221,3 +221,71 @@ class FutureLedgerTests(unittest.TestCase):
                 read_skill_repository(db, self.home)
         self.assertEqual(caught.exception.reason, "ledger_version")
         self.assertIn("versão mais nova", str(caught.exception))
+
+    def mark_version(self, value):
+        for args in (
+            ("skills", "adopt", "legacy-a", "--yes", "--json"),
+            ("skills", "remove", "legacy-a", "--yes", "--json"),
+        ):
+            self.assertEqual(self.cli(*args).returncode, 0)
+        with closing(sqlite3.connect(self.home / "state.db")) as db:
+            db.execute("UPDATE schema_version SET version=?", (value,))
+            db.commit()
+        return (self.home / "state.db").read_bytes()
+
+    def test_textual_schema_version_is_refused_by_version_without_traceback(self):
+        before = self.mark_version("vinte")
+        for args in (
+            ("skills", "history"),
+            ("skills", "remove", "legacy-a", "--yes", "--json"),
+            ("skills", "adopt", "legacy-a", "--yes", "--json"),
+        ):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Versão do ledger inválida", result.stderr)
+                self.assertNotIn("ValueError", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual((self.home / "state.db").read_bytes(), before)
+
+    def test_backup_of_a_newer_ledger_journals_ledger_version(self):
+        from kairos_observability.service_events import read_service_events
+        from kairos_state.schema import SCHEMA_VERSION
+
+        self.mark_version(SCHEMA_VERSION + 1)
+        result = LedgerUpgradeTests.run_cli(self, sys.executable, "backup", home=self.home)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("não foi possível atestar os artefatos de publicação", result.stderr)
+        events = read_service_events(self.home, service="backup")["events"]
+        self.assertEqual(
+            [(event["meta"]["stage"], event["meta"]["check"]) for event in events],
+            [("database", "ledger_version")],
+        )
+
+    def test_require_known_schema_only_decides_readable_versions(self):
+        from kairos_skills.mutation_contract import SkillMutationError
+        from kairos_state.schema import SCHEMA_VERSION
+        from kairos_state.skill_writer import require_known_schema
+
+        path = self.root / "probe.db"
+        cases = (
+            (SCHEMA_VERSION, None),
+            (SCHEMA_VERSION + 1, "ledger_version"),
+            ("x", "ledger_version"),
+        )
+        for value, reason in cases:
+            with self.subTest(value=value):
+                path.unlink(missing_ok=True)
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute("CREATE TABLE schema_version(version INTEGER)")
+                    db.execute("INSERT INTO schema_version VALUES (?)", (value,))
+                    db.commit()
+                    if reason is None:
+                        self.assertIsNone(require_known_schema(db))
+                    else:
+                        with self.assertRaises(SkillMutationError) as caught:
+                            require_known_schema(db)
+                        self.assertEqual(caught.exception.reason, reason)
+        path.write_bytes(b"isto nao e um banco sqlite\n")
+        with closing(sqlite3.connect(path)) as db:
+            self.assertIsNone(require_known_schema(db))

@@ -43,6 +43,8 @@ jobs:
         run: bash scripts/prepare-skill-v10-client.sh
       - name: Preparar cliente v18 para atualização e reversão
         run: bash scripts/prepare-skill-v18-client.sh
+      - name: Preparar cliente v20 para atualização e reversão
+        run: bash scripts/prepare-skill-v20-client.sh
       # Sem Docker aqui: os testes de integração ficam no job `image`, para
       # que uma falha de build não se confunda com falha de lógica.
       # Regressões cruzam o journal Python com o reducer JavaScript servido.
@@ -61,9 +63,18 @@ jobs:
           COVERAGE_FILE: ${{ github.workspace }}/.coverage
           KAIROS_COVERAGE_ROOT: ${{ github.workspace }}
         run: |
-          uv run coverage run -m pytest -q -m "not runtime_live" --deselect tests/test_container.py::RealImageTests
+          uv run --frozen --no-sync --no-build coverage run -m pytest -q -rs -m "not runtime_live" --deselect tests/test_container.py::RealImageTests
           uv run coverage combine
           uv run coverage xml
+      # Os cenários de identidade do FD-2/FD-3 só exercitam a correção onde o FS
+      # reusa números de inode. No ubuntu-26.04 o /tmp é ext4 (run 49085451138), e
+      # eles já rodam no passo acima; se a imagem passar a montar /tmp como tmpfs
+      # (padrão do Ubuntu desde 25.10), lá eles pulariam. Este passo os roda no
+      # disco do runner e falha se ele não reusar inodes (D-FS.FD3).
+      - name: Reuso de inode no disco do runner
+        env:
+          KAIROS_REUSE_TMPDIR: ${{ runner.temp }}
+        run: bash scripts/inode-reuse-tests.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage

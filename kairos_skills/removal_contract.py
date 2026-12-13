@@ -5,12 +5,12 @@ from __future__ import annotations
 import hashlib
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Union
 
 from kairos_domain.ownership import Actor, Provenance
-from kairos_filesystem.contract import TreeCapture, TreeEntry, valid_handle
+from kairos_filesystem.contract import TreeCapture, TreeEntry, same_handle, valid_handle
 from kairos_skills.adoption_contract import (
     INSTALLATION_SOURCES,
     AdoptionAuthority,
@@ -181,9 +181,13 @@ class InstallationProof:
     inode: int
     adoption: AdoptionAuthority | None = None
     installation_source: str | None = None
+    # Handle da raiz, vindo da prova do registro que estabeleceu a instalação. Só em
+    # memória: nunca persistido nem comparado na igualdade (D-FS.FD2, FD-3).
+    root_handle: str | None = field(default=None, compare=False)
 
     def __post_init__(self):
         validate_id(self.operation_id)
+        require(valid_handle(self.root_handle))
         require(
             (
                 type(self.provenance) is Provenance
@@ -200,6 +204,20 @@ class InstallationProof:
                 self.adoption.installation_id == self.operation_id
                 and self.provenance is Provenance.USER
             )
+
+
+def same_installation_root(current: InstallationProof | None, root) -> bool:
+    """A raiz capturada `root` (TreeEntry) é a instalação projetada `current`.
+
+    (dispositivo, inode) iguais e handle compatível: uma árvore recriada no mesmo
+    inode, com handle diferente, é outra instalação; sem handle de um dos lados,
+    recai em (dispositivo, inode), como antes.
+    """
+    return (
+        current is not None
+        and (current.device, current.inode) == (root.device, root.inode)
+        and same_handle(current.root_handle, root.handle)
+    )
 
 
 CommonRecord = Union[

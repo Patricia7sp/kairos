@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 
 from kairos_domain.ownership import Actor
-from kairos_filesystem.contract import TreeCapture
+from kairos_filesystem.contract import TreeCapture, same_handle
 from kairos_skills.adoption_contract import (
     SkillAdoptionAction,
     SkillAdoptionDraft,
@@ -73,6 +74,8 @@ class SkillAdoptionRepository:
                 (draft.device, draft.inode)
                 == (snapshot.entries[0].device, snapshot.entries[0].inode)
             )
+            # O handle da raiz não é coluna: vem do snapshot da própria adoção.
+            draft = replace(draft, root_handle=snapshot.entries[0].handle)
         events = self._conn.execute(
             authority_query(
                 self._conn,
@@ -188,6 +191,7 @@ class SkillAdoptionRepository:
         validate_capture(snapshot, contents=True)
         require(
             (draft.device, draft.inode) == (snapshot.entries[0].device, snapshot.entries[0].inode)
+            and same_handle(draft.root_handle, snapshot.entries[0].handle)
         )
 
         def operation():

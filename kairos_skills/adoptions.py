@@ -29,13 +29,13 @@ from kairos_skills.mutation_lock import skill_mutation_lock
 from kairos_skills.org_policy import OrgPolicySession
 from kairos_skills.org_policy_contract import OrgPolicyAction
 from kairos_skills.org_policy_guard import attest_policy_home, repository_guard
+from kairos_skills.removal_contract import same_installation_root
 from kairos_skills.removal_origin import resolve_removal_origin
 from kairos_state.repositories.skill_mutations import SkillMutationRepository
 
 
 def _same_root(current, captured: TreeCapture) -> bool:
-    root = captured.entries[0]
-    return current is not None and (current.device, current.inode) == (root.device, root.inode)
+    return same_installation_root(current, captured.entries[0])
 
 
 def _source_from_origin(origin: OriginEvidence) -> str:
@@ -302,6 +302,7 @@ class SkillAdoptionService:
                     captured.entries[0].inode,
                     source,
                     operation_id,
+                    root_handle=captured.entries[0].handle,
                 )
                 adoption_repository = self.repository._adoption_repository()
                 self._check(name, OrgPolicyAction.ADOPT)

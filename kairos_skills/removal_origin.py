@@ -21,7 +21,11 @@ from kairos_skills.mutation_io import (
     open_fd,
     read_regular,
 )
-from kairos_skills.removal_contract import InstallationProof, validate_capture
+from kairos_skills.removal_contract import (
+    InstallationProof,
+    same_installation_root,
+    validate_capture,
+)
 from kairos_skills.removal_io import _observed_tree_errors, capture_skill
 
 
@@ -202,7 +206,7 @@ def resolve_removal_origin(
         root = captured.entries[0]
         manifest = None
         if current is not None:
-            if (current.device, current.inode) != (root.device, root.inode):
+            if not same_installation_root(current, root):
                 result = OriginEvidence(None, False, "none", ("replaced_root",))
             else:
                 result = OriginEvidence(
