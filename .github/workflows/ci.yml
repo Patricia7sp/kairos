@@ -63,7 +63,7 @@ jobs:
           COVERAGE_FILE: ${{ github.workspace }}/.coverage
           KAIROS_COVERAGE_ROOT: ${{ github.workspace }}
         run: |
-          uv run coverage run -m pytest -q -rs -m "not runtime_live" --deselect tests/test_container.py::RealImageTests
+          uv run --frozen --no-sync --no-build coverage run -m pytest -q -rs -m "not runtime_live" --deselect tests/test_container.py::RealImageTests
           uv run coverage combine
           uv run coverage xml
       # Os cenários de identidade do FD-2/FD-3 só exercitam a correção onde o FS
