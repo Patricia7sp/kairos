@@ -329,3 +329,38 @@ def test_reinicio_do_broker_retoma_a_mesma_admissao_sem_coletar_de_novo(broker):
     assert pending == "pending"
     assert state["summary"]["execution_state"] == "completed"
     assert len(calls) == 1  # a mesma chave não reiniciou a coleta
+
+
+def test_admissao_respeita_a_cerca_exclusiva_do_broker(broker):
+    """Recuperação ou conta com a cerca exclusiva: a admissão espera a vez."""
+
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=30)
+        host, server = await _serve(broker.home, bridge)
+        held, release = asyncio.Event(), asyncio.Event()
+
+        async def recovery():
+            async with host.mutations.exclusive():
+                held.set()
+                await release.wait()
+
+        owner = asyncio.create_task(recovery())
+        try:
+            await held.wait()
+            now = _due(broker)
+            tick = asyncio.create_task(
+                Scheduler(broker.home, Service(), audit_process="web").tick(now=now)
+            )
+            await asyncio.sleep(0.3)
+            admitted_while_held = bool(bridge._tasks)
+            release.set()
+            await asyncio.wait_for(tick, 30)
+            return admitted_while_held, bridge.served
+        finally:
+            release.set()
+            await owner
+            server.close()
+            await server.wait_closed()
+
+    admitted_while_held, served = asyncio.run(run())
+    assert not admitted_while_held and served == 1
