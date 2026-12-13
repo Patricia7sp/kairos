@@ -77,6 +77,28 @@ def _frozen(value):
     return value
 
 
+def _recorded_child(child) -> tuple[str, str | None, str | None]:
+    """``(estado, política, causa)`` de um filho pelo registro gravado da coleta."""
+    if child["execution_state"] == "running":
+        return "running", None, None
+    result = json.loads(child["result_json"]) if child["result_json"] is not None else None
+    coverage = bool(isinstance(result, dict) and result.get("coverage_complete"))
+    state, cause = audit_task_state(
+        child["execution_state"], child["policy_outcome"], child["error_code"], coverage
+    )
+    if state != "succeeded":
+        return state, None, cause or state
+    if not child["bound"]:
+        return state, None, "reference_denied"
+    try:
+        _state, outcome, _data = validate_report(
+            child["execution_state"], child["policy_outcome"], result
+        )
+    except (AuditProcessFailed, ValueError):
+        return state, None, "output_invalid"
+    return state, outcome, None
+
+
 def _active(member) -> bool:
     if member["kind"] == "audit":
         return member["run_state"] == "running"
@@ -541,36 +563,44 @@ class TaskService:
     def security_conclusion(
         self, task_id: str, *, principal: str, grant: str
     ) -> SecurityConclusion:
-        """Conclusão de segurança do pai (AG-05), só com filhos validados.
+        """Conclusão de segurança do pai (AG-05) sobre os registros gravados.
 
-        Todo filho de coleta é obrigatório. Filho ativo deixa a conclusão
-        ``pending``; falha de coleta, interrupção, cancelamento, prazo,
-        cobertura parcial ou entrega recusada tornam a conclusão
-        ``inconclusive``, com a causa por filho, e nunca produzem um resumo
-        tranquilizador. Só com todos os resultados entregues e cobertura
-        integral a política decide entre ``blocking_findings`` e
-        ``no_blocking_findings``. A conclusão não escreve nada e não muda
-        autoridade.
+        Primeiro reconcilia e autoriza cada filho de coleta com o grant de
+        leitura vigente do operador; depois lê pai e filhos numa única
+        transação. Pai ativo deixa ``pending`` (um filho admitido depois não
+        pode ser ignorado); pai ``failed``, ``cancelled`` ou ``interrupted``
+        dá ``inconclusive`` com a causa do pai. Todo filho de coleta é
+        obrigatório: filho ativo deixa ``pending``; falha, interrupção,
+        cancelamento, prazo, cobertura parcial ou resultado fora do contrato
+        dão ``inconclusive`` com a causa. Só com o pai concluído, todos os
+        resultados válidos e cobertura integral a política decide entre
+        ``blocking_findings`` e ``no_blocking_findings``.
+
+        Lê o registro terminal da coleta, que a autoridade validou e fechou
+        ao gravar: não refaz a entrega ao pai, não depende do prazo do grant
+        delegado e não escreve no estado nem no diário.
         """
         with _storage_errors():
             members, _requested_at = self._tasks.tree(task_id, principal)
-        children = [member for member in members if member["kind"] == "audit"]
-        causes, references, outcomes, pending = [], [], [], False
+        for member in members:
+            if member["kind"] == "audit":
+                self.status(member["id"], principal=principal, grant=grant)
+        with _storage_errors():
+            root, children = self._tasks.conclusion_snapshot(task_id, principal)
+        parent_state = RUNTIME_TERMINAL.get(root["turn_state"], "running")
+        causes, references, outcomes = [], [], []
+        pending = parent_state == "running"
+        if parent_state not in ("running", "succeeded"):
+            causes.append((task_id, parent_state))
         for child in children:
-            status = self.status(child["id"], principal=principal, grant=grant)
-            if status.state == "running":
+            state, outcome, cause = _recorded_child(child)
+            if state == "running":
                 pending = True
-                continue
-            if status.state != "succeeded":
-                causes.append((child["id"], status.cause or status.state))
-                continue
-            try:
-                result = self.deliver_result(child["id"], principal=principal)
-            except DelegationDenied as exc:
-                causes.append((child["id"], exc.code))
-                continue
-            references.append((child["id"], result.audit_run_id))
-            outcomes.append(result.policy_outcome)
+            elif cause is not None:
+                causes.append((child["id"], cause))
+            else:
+                references.append((child["id"], child["run_id"]))
+                outcomes.append(outcome)
         if pending:
             verdict = "pending"
         elif causes or not children:

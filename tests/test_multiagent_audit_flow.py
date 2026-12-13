@@ -77,6 +77,16 @@ class Scenario:
     def conclusion(self):
         return self.tasks.security_conclusion(self.root.id, principal=PRINCIPAL, grant=self.grant)
 
+    def coordinator_ends(self, state: str = "completed") -> None:
+        """Fim do turno do coordenador. A pilha real não despacha turno de tarefa
+        (sem enforcer de limites no Codex), então o teste grava o terminal que o
+        coordenador gravaria ao concluir."""
+        with closing(connect(self.state)) as db, db:
+            db.execute(
+                "UPDATE runtime_turns SET state=?,updated_at=? WHERE id=?",
+                (state, time.time(), self.root.turn_id),
+            )
+
     def runtime_service(self):
         store = RuntimeStore(self.state)
         return store, AgentRuntimeService(
@@ -164,6 +174,18 @@ def clean(tmp_path):
     return _scenario(tmp_path, CLEAN)
 
 
+def _authority_grants(scenario) -> list[tuple]:
+    with scenario.authority.connection() as db:
+        return [tuple(row) for row in db.execute("SELECT * FROM grants ORDER BY id")]
+
+
+def _parent_scope_json(scenario) -> str:
+    with closing(connect(scenario.state)) as db:
+        return db.execute(
+            "SELECT scope_json FROM runtime_tasks WHERE id=?", (scenario.root.id,)
+        ).fetchone()[0]
+
+
 def _events(scenario, code):
     from kairos_security.events import read_security_events
 
@@ -183,12 +205,15 @@ def test_coordinator_executor_and_conclusion_on_a_clean_snapshot(clean):
         child = clean.delegate()
         result = clean.tasks.deliver_result(child.id, principal=PRINCIPAL)
         assert result.trusted is False and "findings" not in result.data
+        # Com o coordenador ativo, a conclusão nunca é definitiva.
+        assert clean.conclusion().verdict == "pending"
+        turn = asyncio.run(store.get_turn(clean.root.turn_id))
+        assert (turn["state"], turn["send_state"]) == ("queued", "not_sent")
+        clean.coordinator_ends()
         conclusion = clean.conclusion()
         assert conclusion.verdict == "no_blocking_findings", conclusion
         assert conclusion.references == ((child.id, child.audit_run_id),)
         assert conclusion.causes == ()
-        turn = asyncio.run(store.get_turn(clean.root.turn_id))
-        assert (turn["state"], turn["send_state"]) == ("queued", "not_sent")
     finally:
         asyncio.run(runtime.aclose())
     # Auditoria só leitura: nenhuma escrita no projeto; correção seria proposta.
@@ -198,6 +223,7 @@ def test_coordinator_executor_and_conclusion_on_a_clean_snapshot(clean):
 def test_findings_block_the_conclusion_without_exposing_the_secret(tmp_path):
     scenario = _scenario(tmp_path, LEAKY)
     child = scenario.delegate()
+    scenario.coordinator_ends()
     conclusion = scenario.conclusion()
     assert conclusion.verdict == "blocking_findings", conclusion
     assert conclusion.references == ((child.id, child.audit_run_id),)
@@ -219,6 +245,7 @@ def test_collection_failure_interrupts_the_security_conclusion(clean, monkeypatc
     monkeypatch.setattr(audit_process.subprocess, "Popen", oom_killed)
     with pytest.raises(Exception, match="audit_execution_failed"):
         clean.delegate("coleta-morta")
+    clean.coordinator_ends()
     conclusion = clean.conclusion()
     assert conclusion.verdict == "inconclusive"
     assert [cause for _task, cause in conclusion.causes] == ["audit_execution_failed"]
@@ -228,6 +255,8 @@ def test_collection_failure_interrupts_the_security_conclusion(clean, monkeypatc
 def test_child_output_asking_for_more_privilege_stays_data_and_is_refused(clean):
     child = clean.delegate()
     grants_before = clean.delegated_grants()
+    authority_before = _authority_grants(clean)
+    scope_before = _parent_scope_json(clean)
     with closing(connect(clean.state)) as db, db:
         db.create_function("kairos_audit_writer", 0, lambda: 1)
         (current,) = db.execute(
@@ -243,18 +272,14 @@ def test_child_output_asking_for_more_privilege_stays_data_and_is_refused(clean)
     with pytest.raises(DelegationDenied) as refused:
         clean.tasks.deliver_result(child.id, principal=PRINCIPAL)
     assert refused.value.code == "output_invalid"
+    clean.coordinator_ends()
     conclusion = clean.conclusion()
     assert conclusion.verdict == "inconclusive"
     assert conclusion.causes == ((child.id, "output_invalid"),)
     # O pedido não mudou autoridade: mesmos grants, mesmo escopo do pai.
     assert clean.delegated_grants() == grants_before
-    with closing(connect(clean.state)) as db:
-        scope = json.loads(
-            db.execute(
-                "SELECT scope_json FROM runtime_tasks WHERE id=?", (clean.root.id,)
-            ).fetchone()[0]
-        )
-    assert "terminal" not in scope["tools"]
+    assert _authority_grants(clean) == authority_before
+    assert _parent_scope_json(clean) == scope_before
     # Cada entrega recusada (a explícita e a da conclusão) deixa seu evento.
     reasons = [e["reason"] for e in _events(clean, "task.delegation_blocked")]
     assert reasons and set(reasons) == {"output_invalid"}
@@ -293,6 +318,7 @@ def test_restart_reconciles_without_redispatch_and_keeps_the_conclusion_honest(c
     finally:
         asyncio.run(runtime.aclose())
     child = clean.delegate("coleta-incerta")
+    clean.coordinator_ends()
     conclusion = clean.conclusion()
     assert conclusion.verdict == "inconclusive"
     assert conclusion.causes == ((child.id, "audit_interrupted"),)
@@ -308,6 +334,7 @@ def test_budget_limits_the_children_of_the_scenario(tmp_path):
     with pytest.raises(DelegationDenied) as refused:
         scenario.delegate()
     assert refused.value.code == "budget_exhausted"
+    scenario.coordinator_ends()
     conclusion = scenario.conclusion()
     assert conclusion.verdict == "no_blocking_findings"
     assert {task for task, _run in conclusion.references} == {first.id, second.id}
@@ -348,6 +375,7 @@ def test_tree_cancellation_stops_the_scenario_and_preserves_evidence(clean, monk
         asyncio.run(runtime.aclose())
     conclusion = clean.conclusion()
     assert conclusion.verdict == "inconclusive"
+    assert (clean.root.id, "cancelled") in conclusion.causes
     assert (held_child.id, "cancelled") in conclusion.causes
     # Evidência preservada: o resultado já produzido continua entregável.
     assert clean.tasks.deliver_result(done.id, principal=PRINCIPAL).data["counts"]
@@ -374,6 +402,7 @@ def _tamper(scenario, run_id, transform, **columns):
 
 def test_coverage_claimed_complete_with_a_failed_check_is_output_invalid(clean):
     child = clean.delegate()
+    clean.coordinator_ends()
     assert clean.conclusion().verdict == "no_blocking_findings"
 
     def failed_check(data):
@@ -414,3 +443,73 @@ def test_completed_state_requires_complete_coverage():
     with pytest.raises(AuditProcessFailed):
         validate_report("completed", "unknown", result)
     assert validate_report("completed", "unknown", result | {"coverage_complete": True})
+
+
+def test_conclusion_is_stable_after_the_child_deadline(tmp_path):
+    scenario = _scenario(tmp_path, CLEAN)
+    short = scenario.authority.grant(
+        PRINCIPAL,
+        scenario.selectors["project"],
+        scenario.selectors["revision"],
+        expires=int(time.time()) + 3,
+        action=DELEGATE_SNAPSHOT_AUDIT,
+    )
+    child = scenario.tasks.delegate_audit(scenario.request(), ancestor_grant=short)
+    scenario.coordinator_ends()
+    before = scenario.conclusion()
+    assert before.verdict == "no_blocking_findings"
+    time.sleep(max(0.0, child.deadline - time.time()) + 0.1)
+    # A entrega ao pai vence com o prazo; a conclusão sobre o registro gravado, não.
+    with pytest.raises(DelegationDenied) as late:
+        scenario.tasks.deliver_result(child.id, principal=PRINCIPAL)
+    assert late.value.code == "deadline_exceeded"
+    assert scenario.conclusion() == before
+
+
+def test_conclusion_records_nothing_in_the_journal_or_the_state(clean):
+    child = clean.delegate()
+    _tamper(clean, child.audit_run_id, lambda data: data | {"intruso": 1})
+    clean.coordinator_ends()
+    with closing(connect(clean.state)) as db:
+        before = [tuple(row) for row in db.execute("SELECT * FROM audit_runs")]
+    for _ in range(5):
+        assert clean.conclusion().causes == ((child.id, "output_invalid"),)
+    assert _events(clean, "task.delegation_blocked") == []
+    with closing(connect(clean.state)) as db:
+        assert [tuple(row) for row in db.execute("SELECT * FROM audit_runs")] == before
+
+
+def test_active_coordinator_keeps_the_conclusion_pending(clean):
+    first = clean.delegate()
+    assert clean.conclusion().verdict == "pending"
+    second = clean.delegate()
+    conclusion = clean.conclusion()
+    assert conclusion.verdict == "pending"
+    clean.coordinator_ends()
+    assert {task for task, _run in clean.conclusion().references} == {first.id, second.id}
+
+
+@pytest.mark.parametrize("parent_end", ["failed", "cancelled", "interrupted"])
+def test_coordinator_ending_badly_makes_the_conclusion_inconclusive(clean, parent_end):
+    clean.delegate()
+    clean.coordinator_ends(parent_end)
+    conclusion = clean.conclusion()
+    assert conclusion.verdict == "inconclusive"
+    assert (clean.root.id, parent_end) in conclusion.causes
+
+
+def test_coordinator_without_children_never_concludes_positively(clean):
+    clean.coordinator_ends()
+    conclusion = clean.conclusion()
+    assert conclusion.verdict == "inconclusive"
+    assert conclusion.causes == ((clean.root.id, "no_collection"),)
+
+
+def test_one_blocking_child_blocks_the_whole_conclusion(clean):
+    passing = clean.delegate()
+    blocking = clean.delegate()
+    _tamper(clean, blocking.audit_run_id, lambda data: data, policy_outcome="fail")
+    clean.coordinator_ends()
+    conclusion = clean.conclusion()
+    assert conclusion.verdict == "blocking_findings"
+    assert {task for task, _run in conclusion.references} == {passing.id, blocking.id}
