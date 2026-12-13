@@ -399,7 +399,9 @@ def test_ancora_de_auditoria_e_opt_in_so_no_broker_e_gravavel(tmp_path):
     anchor = mounts.pop("/opt/audit-anchor")
     assert anchor["source"] == str(tmp_path)
     assert anchor["type"] == "bind" and not anchor.get("read_only", False)
-    assert anchor.get("bind", {}).get("create_host_path", False) is False
+    # Ausente é o padrão do Compose (`true`): só `false` explícito impede criar o
+    # diretório no host e esconder uma âncora que não foi provisionada.
+    assert anchor.get("bind", {}).get("create_host_path", True) is False
     assert broker["environment"]["KAIROS_AUDIT_ANCHOR"] == "/opt/audit-anchor"
     # Fora do KAIROS_HOME (o guard recusa âncora dentro dos backups).
     assert not anchor["target"].startswith(broker["environment"]["KAIROS_HOME"])
