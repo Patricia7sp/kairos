@@ -45,6 +45,7 @@ _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 #: Contenção (vaga, teto de coletas, trava da autoridade): espera, não falha.
 _WAIT_CODES = frozenset({"audit_capacity_unavailable", "audit_storage_busy"})
 _PENDING = {"outcome": "pending"}
+_PROFILE = "snapshot_static"
 _RUN_ID = re.compile(r"run_[a-f0-9]{64}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 _KEY = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
@@ -76,8 +77,13 @@ def encode_outcome(run_id: str | None, observed) -> dict:
     return {"outcome": "run", "run": {k: asdict(observed)[k] for k in _RUN_FIELDS}}
 
 
-def decode_outcome(value: object):
-    """Resultado do socket de volta a ``(run_id, observação)``; fora do contrato ⇒ falha."""
+def decode_outcome(value: object, *, expected: dict[str, str]):
+    """Resultado do socket de volta a ``(run_id, observação)``; fora do contrato ⇒ falha.
+
+    ``expected`` traz o projeto e a revisão pedidos: um ``run`` de outro alvo
+    ou de outro perfil é ``invalid_result``, nunca uma execução limpa. O
+    principal não viaja no ``run``; o broker o confere na leitura.
+    """
     from kairos_cron.security_monitor import AuditFailure
     from kairos_state.repositories.audits import AuditRun
 
@@ -108,6 +114,12 @@ def decode_outcome(value: object):
             or run["execution_state"] == "running"
         ):
             return unavailable
+        if (run["project"], run["revision"], run["profile"]) != (
+            expected["project"],
+            expected["revision"],
+            _PROFILE,
+        ):
+            return run["id"], AuditFailure("invalid_result")
         try:
             return run["id"], AuditRun(**run)
         except TypeError:
@@ -282,4 +294,6 @@ class BrokerAuditBackend:
             return None, AuditFailure("audit_unavailable")
         finally:
             await client.aclose()
-        return decode_outcome(value)
+        return decode_outcome(
+            value, expected={"project": monitor["project"], "revision": monitor["revision"]}
+        )

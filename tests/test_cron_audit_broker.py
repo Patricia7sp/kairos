@@ -212,6 +212,9 @@ def test_grant_nao_atravessa_o_socket_nem_vai_ao_log_ou_ao_diario(broker, monkey
         assert grant not in where and secret not in where and secret[:16] not in where
 
 
+EXPECTED = {"project": "projeto", "revision": "revisao"}
+
+
 def test_resposta_fora_do_contrato_e_indisponivel():
     from kairos_cron.audit_bridge import decode_outcome
 
@@ -222,15 +225,17 @@ def test_resposta_fora_do_contrato_e_indisponivel():
         {"outcome": "run", "run": {"id": "run_" + "0" * 64}},
         {"outcome": "pending", "extra": 1},
     ):
-        assert decode_outcome(value)[1].code == "audit_unavailable"
+        assert decode_outcome(value, expected=EXPECTED)[1].code == "audit_unavailable"
     # Códigos de espera chegam como espera (``pending``), nunca como falha.
     for code in ("audit_capacity_unavailable", "audit_storage_busy"):
-        assert decode_outcome({"outcome": "failure", "code": code, "run_id": None}) == (
+        assert decode_outcome(
+            {"outcome": "failure", "code": code, "run_id": None}, expected=EXPECTED
+        ) == (
             None,
             None,
         )
     run_id, failure = decode_outcome(
-        {"outcome": "failure", "code": "audit_timeout", "run_id": None}
+        {"outcome": "failure", "code": "audit_timeout", "run_id": None}, expected=EXPECTED
     )
     assert run_id is None and failure.code == "audit_timeout"
 

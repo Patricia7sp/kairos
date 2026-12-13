@@ -10,7 +10,7 @@ from test_audit_service import PRINCIPAL, inline_snapshot
 from test_cron_audit_broker import _due, _serve
 from test_cron_security_monitor import Service, make_due
 
-from kairos_cron.audit_bridge import AuditBridge
+from kairos_cron.audit_bridge import AuditBridge, decode_outcome
 from kairos_cron.scheduler import Scheduler
 from kairos_cron.security_monitor import security_status
 from kairos_runtime.client import RuntimeClient
@@ -168,6 +168,45 @@ def test_chave_conhecida_confere_principal_projeto_e_digest(broker):
     intruders, legit = asyncio.run(run())
     assert all(answer["outcome"] == "failure" for answer in intruders)
     assert legit["outcome"] == "run"
+
+
+# -- 3. o cliente confere o `run` ------------------------------------------
+
+
+def _run_payload(**overrides):
+    run = {
+        "id": "run_" + "a" * 64,
+        "project": "projeto",
+        "revision": "revisao",
+        "profile": "snapshot_static",
+        "started_at": 1.0,
+        "ended_at": 2.0,
+        "execution_state": "completed",
+        "policy_outcome": "pass",
+        "result": None,
+        "error_code": None,
+        "cancel_requested_at": None,
+    }
+    return {"outcome": "run", "run": {**run, **overrides}}
+
+
+def test_cliente_recusa_run_de_outro_projeto_revisao_ou_perfil():
+    expected = {"project": "projeto", "revision": "revisao"}
+    _run_id, observed = decode_outcome(_run_payload(), expected=expected)
+    assert observed.project == "projeto"
+    for override in (
+        {"project": "outro"},
+        {"revision": "outra"},
+        {"profile": "local_runtime"},
+    ):
+        _run_id, failure = decode_outcome(_run_payload(**override), expected=expected)
+        assert failure.code == "invalid_result"
+
+
+def test_cliente_recusa_run_em_execucao():
+    expected = {"project": "projeto", "revision": "revisao"}
+    _run_id, failure = decode_outcome(_run_payload(execution_state="running"), expected=expected)
+    assert failure.code == "audit_unavailable"
 
 
 # -- 4. teto de coletas sob concorrência -----------------------------------
