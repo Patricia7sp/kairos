@@ -6,6 +6,7 @@ import time
 from datetime import timedelta
 from threading import Event
 
+import pytest
 import test_cron_audit_broker as base
 from test_audit_service import PRINCIPAL
 from test_cron_audit_broker import _due, _serve
@@ -87,6 +88,55 @@ def test_reativacao_comeca_episodio_novo_e_o_alerta_reaparece(broker):
     status = _tick(broker, later, llm)
     assert status["summary"]["failure"] == "audit_project_registration_stale"
     assert len(llm.envelopes) == 2  # a ativação abriu um episódio novo
+
+
+# -- 2. destino de entrega obrigatório ------------------------------------
+
+
+def test_monitor_de_auditoria_exige_destino_de_entrega(broker):
+    from kairos_cron.security_monitor import create_security_audit_job
+
+    for delivery in (None, {}):
+        with pytest.raises(ValueError, match="destino de entrega"):
+            create_security_audit_job(
+                broker.store,
+                broker.authority,
+                principal=PRINCIPAL,
+                name="Sem destino",
+                proposal="diaria-leve",
+                delivery=delivery,
+                **broker.selectors,
+            )
+    assert [job["id"] for job in broker.store.list()] == [broker.job["id"]]
+    assert broker.store.get(broker.job["id"])["delivery"]["target"]
+
+
+def test_cli_audit_create_exige_deliver(broker, monkeypatch, capsys):
+    import io
+
+    from kairos_cli.main import main
+
+    argv = [
+        "cron",
+        "audit-create",
+        "--name",
+        "Auditoria",
+        "--project",
+        broker.selectors["project"],
+        "--revision",
+        broker.selectors["revision"],
+        "--proposal",
+        "diaria-leve",
+        "--grant-stdin",
+    ]
+    monkeypatch.setattr("sys.stdin", io.StringIO(broker.selectors["grant"]))
+    with pytest.raises(SystemExit):
+        main(argv)  # argparse: --deliver obrigatório
+    capsys.readouterr()
+    monkeypatch.setattr("sys.stdin", io.StringIO(broker.selectors["grant"]))
+    assert main([*argv, "--deliver", "telegram:operadora", "--json"]) == 0
+    jobs = [job for job in broker.store.list() if job["id"] != broker.job["id"]]
+    assert [job["delivery"] for job in jobs] == [{"target": "telegram:operadora"}]
 
 
 # -- 3. mutações sobreviventes da ponte -----------------------------------

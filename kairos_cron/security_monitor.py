@@ -970,6 +970,7 @@ def create_security_audit_job(
     revision: str,
     grant: str,
     name: str,
+    delivery: dict | None,
     prompt: str = DEFAULT_PROMPT,
     schedule: dict | None = None,
     proposal: str | None = None,
@@ -978,9 +979,19 @@ def create_security_audit_job(
 ) -> dict:
     """Cria **desativado**; exige o grant de leitura vigente do projeto.
 
-    ``times`` é recusado: esgotar o limite encerraria a agenda e também a
-    coleta, deixando o projeto sem vigilância de forma silenciosa.
+    ``delivery`` é obrigatório (``{"target": "plataforma:destino"}``): sem
+    destino, o alerta do monitor ficaria só no histórico e não chegaria a
+    ninguém. ``times`` é recusado: esgotar o limite encerraria a agenda e
+    também a coleta, deixando o projeto sem vigilância de forma silenciosa.
     """
+    from kairos_cron.delivery import validate_delivery
+
+    if not delivery:
+        raise ValueError(
+            "monitor de auditoria exige destino de entrega (plataforma:destino): "
+            "sem ele o alerta não chega a ninguém"
+        )
+    delivery = validate_delivery(delivery)
     if times is not None:
         raise ValueError(
             "limite de ocorrências não se aplica ao monitor de auditoria: pause ou remova o job"
@@ -1010,6 +1021,7 @@ def create_security_audit_job(
         schedule=schedule,
         times=times,
         monitor=monitor,
+        delivery=delivery,
         now=now,
         paused=True,
         authorized=True,

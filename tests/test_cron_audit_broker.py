@@ -54,6 +54,7 @@ def broker(tmp_path, monkeypatch):
         authority,
         principal=PRINCIPAL,
         name="Auditoria",
+        delivery={"target": "telegram:operadora"},
         schedule={"kind": "interval", "minutes": 60},
         **selectors,
     )
