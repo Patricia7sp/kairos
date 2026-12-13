@@ -829,6 +829,25 @@ def test_custo_desconhecido_do_padrao_so_permite_opcoes_gratuitas(
     assert gateway.requests == []
 
 
+def test_preco_contraditorio_do_padrao_gratuito_nao_libera_pagos(deployed_catalog, monkeypatch):
+    from dataclasses import replace
+
+    from kairos_providers.contracts import ProviderModelRef
+    from kairos_web.protected_deployment import protected_dashboard
+
+    _, gateway, _, _, _, proxy, token = deployed_catalog
+    default = ProviderModelRef("openrouter", "test/conflict:free")
+    monkeypatch.setenv("KAIROS_E14B_MODEL", default.model)
+    gateway.models += (replace(gateway.models[0], ref=default),)
+    path = "/api/protected/models"
+    with _model_client(protected_dashboard(gateway=gateway), proxy, token) as client:
+        assert client.get(path).json()["models"] == []
+        for name in ("test/next", default.model):
+            response = client.post(path, json={"provider": "openrouter", "model": name})
+            assert response.status_code == 422
+    assert gateway.requests == []
+
+
 def test_falha_de_gravacao_preserva_modelo_depois_de_reiniciar(deployed_catalog):
     from contextlib import closing
 

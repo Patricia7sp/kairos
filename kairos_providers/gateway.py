@@ -137,9 +137,11 @@ class ProviderGateway:
 
         now = self._clock()
         snapshot = CatalogSnapshot(models, now, now + self._ttl)
+        if provider == "openrouter":
+            snapshot = snapshot.reconcile_prices(self._snapshots.load(provider))
         self._snapshots.save(provider, snapshot)
-        self.catalog.merge(models, origin=CatalogOrigin.DYNAMIC)
-        return ProviderCatalogResult(models, CatalogOrigin.DYNAMIC, snapshot.expires_at)
+        self.catalog.merge(snapshot.models, origin=CatalogOrigin.DYNAMIC)
+        return ProviderCatalogResult(snapshot.models, CatalogOrigin.DYNAMIC, snapshot.expires_at)
 
     def create_adapter(self, ref: ProviderModelRef) -> ProviderAdapter:
         return self._create_adapter(ref.provider, model=ref.model)

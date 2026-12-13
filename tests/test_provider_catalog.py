@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
+from decimal import Decimal
 
 from kairos_providers.catalog import CatalogSnapshot, ModelCatalog
 from kairos_providers.contracts import (
@@ -10,6 +12,7 @@ from kairos_providers.contracts import (
     CatalogOrigin,
     ModelCapabilities,
     ModelKind,
+    ModelPrice,
     ModelStability,
     ProviderModelRef,
 )
@@ -122,6 +125,55 @@ class ModelCatalogTests(unittest.TestCase):
             catalog.find(ProviderModelRef("p", "m")).capabilities.context_length,
             100,
         )
+
+    def test_preco_do_snapshot_nao_se_perde_na_curadoria_apos_reabrir(self):
+        catalog = ModelCatalog(clock=lambda: 1000.0)
+        curated = CatalogModel(
+            ProviderModelRef("openrouter", "openrouter/free"),
+            "Roteador",
+            ModelCapabilities(chat=True),
+        )
+        catalog.merge([curated], origin=CatalogOrigin.CURATED)
+        for timestamp, amount in ((800, "0"), (900, "0.01")):
+            price = ModelPrice(request=Decimal(amount))
+            cached = replace(curated, display_name="Outro nome", price=price)
+            catalog.load_snapshot(CatalogSnapshot((cached,), timestamp, 1100))
+            found = catalog.find(curated.ref)
+            self.assertEqual(found.display_name, curated.display_name)
+            self.assertEqual(found.price, price)
+            self.assertEqual(found.is_free, price.request == 0)
+
+    def test_preco_dinamico_prevalece_sobre_cache_e_curadoria_em_qualquer_ordem(self):
+        from itertools import permutations
+
+        curated = self.model()
+        cached = replace(curated, price=ModelPrice(request=Decimal("0.02")))
+        live = replace(curated, price=ModelPrice(request=Decimal("0.01")))
+        entries = (
+            (CatalogOrigin.CURATED, curated),
+            (CatalogOrigin.CACHE, cached),
+            (CatalogOrigin.DYNAMIC, live),
+        )
+        for order in permutations(entries):
+            catalog = ModelCatalog()
+            for origin, model in order:
+                catalog.merge([model], origin=origin)
+            self.assertEqual(catalog.find(live.ref).price, live.price)
+        catalog = ModelCatalog()
+        catalog.merge([cached], origin=CatalogOrigin.CACHE)
+        catalog.merge([curated], origin=CatalogOrigin.CURATED)
+        self.assertEqual(catalog.find(cached.ref).price, cached.price)
+
+    def test_tarifa_vencida_e_zero_antigo_nao_completam_cotacao_parcial(self):
+        model = self.model()
+        old = replace(model, price=ModelPrice(prompt=Decimal("0"), request=Decimal("0.01")))
+        previous = CatalogSnapshot((old,), 500, 900)
+        expired = CatalogSnapshot((model,), 901, 1500)
+        self.assertEqual(expired.reconcile_prices(previous), expired)
+        partial = replace(model, price=ModelPrice(completion=Decimal("0"), request=Decimal("0")))
+        fresh = CatalogSnapshot((partial,), 800, 1400)
+        self.assertEqual(fresh.reconcile_prices(previous), fresh)
+        self.assertFalse(fresh.models[0].is_free)
 
     def test_preview_e_deprecated_ficam_ocultos_por_padrao(self):
         catalog = ModelCatalog()

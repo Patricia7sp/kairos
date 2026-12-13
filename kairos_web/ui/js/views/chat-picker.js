@@ -24,6 +24,11 @@ export function createModelPicker(chat, { catalog, providers, selected, choose, 
     <p>A escolha vale para esta conversa.</p>
     <fieldset>
       <input class="k-input" type="search" aria-label="Buscar modelo" placeholder="Buscar por nome ou ID" data-model-search autofocus>
+      <button class="k-btn" data-model-discover-free aria-labelledby="chat-free-title" aria-describedby="chat-free-hint">
+        ${icons.explore}
+        <span><strong id="chat-free-title">Buscar gratuitos do OpenRouter</strong>
+          <small id="chat-free-hint" data-model-free-hint>A busca é pública. Esses modelos exigem uma chave do OpenRouter.</small></span>
+      </button>
       <select class="k-select" aria-label="Provedor" data-model-provider>
         <option value="">Todos os provedores</option>
       </select>
@@ -33,11 +38,16 @@ export function createModelPicker(chat, { catalog, providers, selected, choose, 
         <option value="local">Locais · Ollama</option><option value="tools">Ferramentas</option>
         <option value="vision">Visão</option><option value="reasoning">Raciocínio</option>
       </select>
-      <label><input type="checkbox" data-model-favorites> Só favoritos</label>
-      <button class="k-btn k-btn--ghost" data-model-refresh>${icons.refresh}<span></span></button>
+      <div class="k-chat-picker__actions">
+        <label><input type="checkbox" data-model-favorites> Só favoritos</label>
+        <button class="k-btn k-btn--ghost" data-model-refresh>${icons.refresh}<span></span></button>
+      </div>
+      <div class="k-chat-picker__summary">
+        <strong data-model-count aria-live="polite" aria-atomic="true"></strong>
+        <div role="status"></div>
+      </div>
       <div class="k-chat-picker__list" data-model-list></div>
-    </fieldset>
-    <div role="status"></div>`;
+    </fieldset>`;
   chat.append(dialog);
 
   const query = dialog.querySelector("[data-model-search]");
@@ -45,6 +55,8 @@ export function createModelPicker(chat, { catalog, providers, selected, choose, 
   const provider = dialog.querySelector("[data-model-provider]");
   const favoriteOnly = dialog.querySelector("[data-model-favorites]");
   const list = dialog.querySelector("[data-model-list]");
+  const count = dialog.querySelector("[data-model-count]");
+  const discover = dialog.querySelector("[data-model-discover-free]");
   const status = dialog.querySelector("[role=status]");
   const fields = dialog.querySelector("fieldset");
   const sync = dialog.querySelector("[data-model-refresh]");
@@ -57,6 +69,7 @@ export function createModelPicker(chat, { catalog, providers, selected, choose, 
     const label = byId.get(id)?.requires_credential ? `${name} · requer chave` : name;
     provider.add(new Option(label, id));
   }
+  discover.hidden = !names.has("openrouter");
   const favorites = loadFavorites();
   const refreshTarget = () => provider.value || (names.has("openrouter") ? "openrouter" : selected().provider);
 
@@ -67,7 +80,7 @@ export function createModelPicker(chat, { catalog, providers, selected, choose, 
     sync.querySelector("span").textContent = `Sincronizar ${names.get(target) || target || "catálogo"}`;
     sync.disabled = !target;
     const rows = (catalog.models || []).filter((model) => {
-      if (model.capabilities?.chat === false || ["deprecated", "preview"].includes(model.stability)) return false;
+      if (model.capabilities?.chat !== true || ["deprecated", "preview"].includes(model.stability)) return false;
       if (provider.value && provider.value !== model.provider) return false;
       if (favoriteOnly.checked && !favorites.has(keyOf(model))) return false;
       if (type.value === "free" && (!model.is_free || hasPrice(model))) return false;
@@ -79,7 +92,12 @@ export function createModelPicker(chat, { catalog, providers, selected, choose, 
     const priority = (model) => matches(model, current) ? 2 : Number(favorites.has(keyOf(model)));
     rows.sort((a, b) => priority(b) - priority(a));
     list.replaceChildren();
-    if (!rows.length) list.textContent = "Nenhum modelo corresponde aos filtros.";
+    count.textContent = rows.length === 1 ? "1 modelo" : `${rows.length.toLocaleString("pt-BR")} modelos`;
+    if (!rows.length) {
+      const freeOnly = provider.value === "openrouter" && type.value === "free" && !term && !favoriteOnly.checked;
+      list.textContent = freeOnly ? "Nenhum modelo gratuito do OpenRouter neste catálogo."
+        : "Nenhum modelo corresponde aos filtros.";
+    }
     for (const model of rows) {
       const key = keyOf(model);
       const active = matches(model, current);
@@ -122,24 +140,37 @@ export function createModelPicker(chat, { catalog, providers, selected, choose, 
     }
   }
 
-  sync.addEventListener("click", async () => {
+  async function synchronize({ currentTarget: trigger }) {
+    if (trigger === discover) {
+      provider.value = "openrouter";
+      type.value = "free";
+      query.value = "";
+      favoriteOnly.checked = false;
+      list.scrollTop = 0;
+      render();
+    }
     fields.disabled = true;
     status.textContent = "Consultando catálogo…";
     try {
       const result = await api.atualizarCatalogo(refreshTarget());
       if (disposed()) return;
+      if (!result?.source) throw new Error("Origem do catálogo ausente.");
       const payload = await api.modelos();
       if (disposed()) return;
+      if (!Array.isArray(payload?.models)) throw new Error("Catálogo inválido.");
       refresh(payload);
       render();
       status.textContent = result.source === "dynamic" ? "Catálogo atualizado."
-        : "Catálogo local carregado. O provedor não retornou uma atualização ao vivo.";
-    } catch (error) {
-      status.textContent = error.message || "Falha ao sincronizar o catálogo.";
+        : "Catálogo local. O provedor não retornou uma atualização ao vivo.";
+    } catch {
+      status.textContent = "Falha ao sincronizar. Catálogo anterior mantido.";
     } finally {
       fields.disabled = false;
+      if (dialog.open && !dialog.contains(document.activeElement)) trigger.focus();
     }
-  });
+  }
+  sync.addEventListener("click", synchronize);
+  discover.addEventListener("click", synchronize);
   fields.addEventListener("input", render);
   dialog.querySelector("[data-picker-close]").addEventListener("click", () => dialog.close());
   return () => {
