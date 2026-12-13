@@ -282,36 +282,108 @@ O `compose.yaml` base não monta a âncora: sem ela o monitor fica em
 opcional `compose.audit-anchor.yaml`, que acrescenta ao `runtime-broker` o bind
 **gravável** `/opt/audit-anchor` (a trava é aberta para escrita e o selo é
 atualizado a cada mutação de auditoria) e `KAIROS_AUDIT_ANCHOR=/opt/audit-anchor`.
-A aplicação Web não recebe âncora nem autoridade. Passos manuais, uma vez, no
-host de produção (o deploy pelo CI não os executa):
+A aplicação Web não recebe âncora nem autoridade.
+
+Pré-requisitos (os mesmos da E2, `docs/superpowers/plans/2026-12-10-painel-e2.md`):
+
+- perfil `agent-runtime` com `KAIROS_RUNTIME_EXTERNAL=1`. No modo interno não
+  há broker separado, e o monitor fica em `audit_unavailable`;
+- `KAIROS_PROJECT_AUTHORITY_HOME` definido na stack, com a autoridade já
+  inicializada, e o catálogo montado no broker e listado em
+  `agent_runtime.project_catalogs`;
+- o projeto cadastrado na autoridade (UUID) e a revisão exportada (SHA). O
+  grant de leitura é emitido no passo 4, dentro do broker.
+
+Passos manuais, uma vez, no host de produção (o deploy pelo CI não os executa).
+Os scripts abaixo usam heredoc com `'PY'` entre aspas e leem os caminhos do
+ambiente **do contêiner**; o shell do host não expande nada.
 
 1. Criar a âncora fora de `/opt/data` e da autoridade, do UID do broker:
    `install -d -o 10000 -g 10000 -m 0700 /srv/kairos-audit-anchor`.
 2. No Komodo, definir `KAIROS_AUDIT_ANCHOR_HOST=/srv/kairos-audit-anchor` e
    incluir `compose.audit-anchor.yaml` na lista de arquivos da stack, **depois**
-   de `compose.worker-admin.yaml` quando ele estiver em uso (aquele overlay
-   redefine os volumes do broker). Conferir com
-   `docker compose -f compose.yaml -f compose.https.yaml -f compose.audit-anchor.yaml --profile agent-runtime config --quiet`.
-3. Provisionar o registro de auditoria com os consumidores parados (E1.5):
+   de `compose.worker-admin.yaml` quando ele estiver em uso. Aquele overlay
+   redefine os volumes do broker com `!override`; na ordem invertida o bind some
+   e o broker desliga a ponte na partida com o erro "âncora de auditoria
+   configurada, mas ausente ou sem escrita" no log. Fazer o deploy desta versão
+   (a Web migra o `state.db`).
+3. Provisionar o registro de auditoria com os consumidores parados (E1.5).
+   Rodar no diretório da stack, com as mesmas variáveis do Komodo (o `.env` da
+   stack): sem elas, o Compose falha em `KAIROS_AUDIT_ANCHOR_HOST` ou a
+   autoridade fica vazia. `ARQUIVOS` é a mesma lista de `-f` da stack, incluindo
+   o overlay da âncora.
    ```sh
-   docker compose ... --profile agent-runtime stop kairos runtime-broker
-   docker compose ... --profile agent-runtime run --rm --no-deps \
-     --entrypoint /opt/kairos/.venv/bin/python runtime-broker -c \
-     'import sys; from pathlib import Path; from kairos_security.service import AuditService; from kairos_tools.authorization import AuditAuthority; home, state, anchor = map(Path, sys.argv[1:]); AuditService(AuditAuthority(home), state, anchor=anchor).provision()' \
-     "$KAIROS_PROJECT_AUTHORITY_HOME" /opt/data/state.db /opt/audit-anchor
+   docker compose $ARQUIVOS --profile agent-runtime stop kairos runtime-broker
+   docker compose $ARQUIVOS --profile agent-runtime run --rm --no-deps -T \
+     --entrypoint /opt/kairos/.venv/bin/python runtime-broker - <<'PY'
+   import os
+   from pathlib import Path
+   from kairos_security.service import AuditService
+   from kairos_tools.authorization import AuditAuthority
+   AuditService(
+       AuditAuthority(Path(os.environ["KAIROS_PROJECT_AUTHORITY_HOME"])),
+       Path(os.environ["KAIROS_HOME"]) / "state.db",
+       anchor=Path(os.environ["KAIROS_AUDIT_ANCHOR"]),
+   ).provision()
+   PY
+   docker compose $ARQUIVOS --profile agent-runtime up -d
    ```
-   e reaplicar a stack. Preserve a âncora na custódia administrativa.
-4. Criar e ativar o monitor **no broker**, onde está a autoridade, com o grant
-   pela entrada padrão:
+   Preserve a âncora na custódia administrativa; nunca a apague à mão.
+4. Emitir o grant, criar e ativar o monitor **dentro** do broker, num único
+   processo: o grant não é impresso nem sai do contêiner. Troque só `PROJETO`,
+   `REVISAO` e a validade.
    ```sh
-   printf '%s' "$GRANT" | docker exec -i kairos-runtime-broker \
-     /opt/kairos/.venv/bin/kairos cron audit-create --name 'Auditoria diária' \
-     --proposal diaria-leve --project UUID --revision SHA --grant-stdin
-   printf '%s' "$GRANT" | docker exec -i kairos-runtime-broker \
-     /opt/kairos/.venv/bin/kairos cron audit-activate ID --grant-stdin
+   docker exec -i kairos-runtime-broker /opt/kairos/.venv/bin/python - <<'PY'
+   import os, time
+   from pathlib import Path
+   from kairos_cron.jobs import JobStore
+   from kairos_cron.security_monitor import (
+       activate_security_audit_job, create_security_audit_job)
+   from kairos_tools.authorization import WEB_PROJECT_OPERATOR, AuditAuthority
+   PROJETO, REVISAO = "UUID-DO-PROJETO", "SHA-DA-REVISAO"
+   authority = AuditAuthority(Path(os.environ["KAIROS_PROJECT_AUTHORITY_HOME"]))
+   grant = authority.grant(
+       WEB_PROJECT_OPERATOR, PROJETO, REVISAO, expires=int(time.time()) + 30 * 86400)
+   store = JobStore(Path(os.environ["KAIROS_HOME"]))
+   job = create_security_audit_job(
+       store, authority, principal=WEB_PROJECT_OPERATOR, project=PROJETO,
+       revision=REVISAO, grant=grant, name="Auditoria diária", proposal="diaria-leve")
+   activate_security_audit_job(store, authority, job["id"], grant=grant)
+   print(job["id"])
+   PY
    ```
-   O job fica no `cron/jobs.json` do volume compartilhado e o tick da Web o
-   executa pelo broker.
+   O job fica no `cron/jobs.json` do volume compartilhado, e o tick da Web o
+   executa pelo broker. A proposta `diaria-leve` roda às 06:00 **UTC**.
+
+Armadilhas conhecidas:
+
+- **Grant preso ao boot.** O grant vale só no boot em que foi emitido. Depois
+  de reiniciar o host, o monitor alerta `authority_denied` (sem grant vigente)
+  ou `audit_activation_stale` (outro grant vigente) e não coleta, até um grant
+  novo e uma nova ativação do job existente, também dentro do broker:
+  ```sh
+  docker exec -i kairos-runtime-broker /opt/kairos/.venv/bin/python - <<'PY'
+  import os, time
+  from pathlib import Path
+  from kairos_cron.jobs import JobStore
+  from kairos_cron.security_monitor import activate_security_audit_job
+  from kairos_tools.authorization import WEB_PROJECT_OPERATOR, AuditAuthority
+  PROJETO, REVISAO, JOB = "UUID-DO-PROJETO", "SHA-DA-REVISAO", "ID-DO-JOB"
+  authority = AuditAuthority(Path(os.environ["KAIROS_PROJECT_AUTHORITY_HOME"]))
+  grant = authority.grant(
+      WEB_PROJECT_OPERATOR, PROJETO, REVISAO, expires=int(time.time()) + 30 * 86400)
+  store = JobStore(Path(os.environ["KAIROS_HOME"]))
+  activate_security_audit_job(store, authority, JOB, grant=grant)
+  PY
+  ```
+- **Validade.** Ao fim da validade o mesmo alerta aparece; o script acima renova.
+- **Desligamento com coleta em curso.** No `stop` normal, o broker espera a
+  coleta terminar no próprio prazo (60 s mais a carência, dentro dos 90 s de
+  `stop_grace_period`), e o desfecho é registrado. Se o processo morrer
+  (`SIGKILL`), a coleta fica `running` com a vaga pesada tomada; a primeira
+  admissão seguinte, de qualquer chave, comprova a parada do coletor, marca a
+  execução `interrupted` e libera a vaga na mesma transação. Na mesma
+  ocorrência, o tick alerta `audit_interrupted`, e a seguinte coleta.
 
 `GET /api/cron/jobs/{id}/audit`
 expõe o estado; `monitor-run`/`POST .../monitor/run` são recusados para esse
