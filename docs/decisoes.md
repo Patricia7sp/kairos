@@ -2850,6 +2850,60 @@ fica para a decisão da operadora junto com a escolha da fonte.
 Nenhum dos dois perfis está ligado à CLI, à Web ou ao cron. Eles só aparecem
 quando um chamador fornece a observação ou o snapshot.
 
+### Integração (E1.3-int)
+
+`SERVICE_PROFILES` (`kairos_security/policy.py`) é a fonte única dos perfis
+que o `AuditService` executa. Hoje ela tem só `snapshot_static`. Dela derivam:
+
+- a disponibilidade das propostas do monitor;
+- o perfil aceito por `validate_security_monitor`;
+- as opções de `--proposal` de `kairos cron audit-create`. A proposta
+  `semanal-ampla` não aparece mais nas opções nem na ajuda.
+
+A Web já recusava qualquer monitor de auditoria, que só nasce pelo
+`audit-create`.
+
+Os dois perfis seguem desligados, e isso é deliberado. Ligar qualquer um
+exige decisões ainda abertas:
+
+- **`runtime_config`.** O `AuditService` roda no broker, que não tem acesso ao
+  Docker (desenho da E2). Só o administrador de workers, outro processo com
+  outro UID, inspeciona containers. O protocolo dele (`ready`, `create`,
+  `status`, `remove`) devolve somente o estado e o AppArmor. Uma recusa por
+  política (`refused`) e uma falha de infraestrutura (`unavailable`) não
+  trazem a inspeção. Ligar o perfil exige:
+  1. **Canal privilegiado.** Acrescentar ao administrador uma operação de
+     inspeção que devolva a observação sanitizada, com os campos da
+     `WorkerPolicy`. A alternativa é aceitar como observação o atestado do
+     `status`, que já roda `WorkerPolicy.validate`, a sonda de kernel e a
+     versão do Codex. Nessa alternativa, uma divergência vira `unknown` em
+     vez de achado com severidade.
+  2. **Autoridade sobre o alvo.** Workers são por sessão e efêmeros. É preciso
+     definir quem pode auditar qual worker e com qual grant; hoje a
+     autoridade só conhece projeto, revisão e grant de leitura.
+  3. **Registro.** O `AuditRun` é indexado por projeto, revisão e
+     `scope_digest`, e o schema restringe `CHECK(profile = 'snapshot_static')`.
+     Um alvo de runtime exige migração e um seletor próprio. Sem worker vivo,
+     o perfil fica `unavailable`, nunca `not_applicable`.
+- **`dependency_advisories`.** A consulta externa está bloqueada pela decisão
+  sem egress. O inventário local poderia rodar sobre o mesmo snapshot do
+  serviço, mas não foi ligado por dois motivos:
+  1. Como perfil próprio, ele ficaria `unknown` em todo projeto com
+     manifesto. O monitor alertaria a perda de cobertura a cada execução, e
+     isso é ruído sem sinal novo.
+  2. Como check dentro de `snapshot_static`, mudaria a cobertura obrigatória
+     de um perfil já aceito, com regressão de `pass` para `unknown`. Também
+     mudaria o vocabulário que `validate_audit_result`, `finding_refs`, a base
+     do monitor e a projeção da prova de exceção validam.
+
+  A ligação fica para quando a fonte de advisories for decidida.
+
+Quando um perfil for ligado, ele entra em `SERVICE_PROFILES`, e os testes de
+anúncio passam a exigir a proposta e o monitor correspondentes. A
+compatibilidade com os resultados gravados (modo legado de
+`validate_audit_result`, base do monitor e projeção da exceção) precisa ser
+tratada nessa mesma mudança.
+
 ## Ainda em aberto
 
 ### Fonte de advisories de dependências
