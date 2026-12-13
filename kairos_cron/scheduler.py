@@ -363,8 +363,9 @@ class Scheduler:
                 job.get("monitor_state") or default_security_state(), kind="security_audit"
             )
         except ValueError:
-            await self._security_state_invalid(job, now, report)
-            return None
+            return await self._security_state_invalid(job, now, report)
+        if job.get("audit_state_alerted_at") is not None:
+            self.store.clear_state_alert(job["id"])
         run_id, observed = await self._observe_security(job, state, key)
         state.update(
             last_checked_at=now.isoformat(),
@@ -472,15 +473,21 @@ class Scheduler:
             )
         )
 
-    async def _security_state_invalid(self, job: dict, now: datetime, report: dict) -> None:
+    async def _security_state_invalid(
+        self, job: dict, now: datetime, report: dict
+    ) -> tuple[dict, str, str] | None:
         """Estado do monitor ilegível: erro visível e isolado deste job.
 
-        Sem coleta e sem LLM; a agenda avança (sem repetir a cada minuto) e o
-        estado bruto fica preservado para diagnóstico. Os demais jobs seguem.
+        Sem coleta; o estado bruto fica preservado para diagnóstico e os demais
+        jobs seguem. Na primeira vez do episódio, o modelo avisa o operador
+        (uma ocorrência reservada); depois, a agenda só avança.
         """
-        from kairos_cron.security_monitor import emit_audit_events
+        from kairos_cron.security_monitor import STATE_INVALID, emit_audit_events
 
-        self.store.advance_schedule(job["id"], now=now)
+        alert = self.store.mark_state_alert(job["id"], now=now)
+        claimed = self.store.claim(job["id"], now) if alert else None
+        if claimed is None:
+            self.store.advance_schedule(job["id"], now=now)
         report["source_errors"] += 1
         emit_audit_events(
             self.home, job, [("audit.collection_failed", "failed", "state_invalid", 1)]
@@ -496,6 +503,17 @@ class Scheduler:
                 "conversation_id": "cron-monitor-" + job["id"],
             },
         )
+        if claimed is None:
+            return None
+        report["security_alerts"] += 1
+        block = (
+            "SECURITY AUDIT MONITOR — estado do monitor ilegível\n\n"
+            f"motivos: {STATE_INVALID}\n"
+            "A vigilância deste projeto está parada: o estado persistido do monitor "
+            "não pôde ser lido. Pause e remova o job e recrie o monitor com "
+            "`kairos cron audit-create`."
+        )
+        return claimed[0], claimed[1], block
 
     def _emit_audit_event(self, job: dict, change) -> None:
         """Catálogo E1.6: falha de coleta, perda de cobertura e mudança de achados."""
