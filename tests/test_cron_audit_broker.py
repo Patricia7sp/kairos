@@ -240,15 +240,23 @@ def test_pedido_invalido_no_socket_nao_coleta(broker):
         try:
             with pytest.raises(RuntimeErrorInfo):
                 await client._call("audit.collect", {"principal": PRINCIPAL})
-            with pytest.raises(RuntimeErrorInfo):
-                await client.audit_collect(
-                    principal=PRINCIPAL,
-                    project=broker.selectors["project"],
-                    revision=broker.selectors["revision"],
-                    activation_digest="não-é-digest",
-                    idempotency_key="chave",
-                )
-            return bridge.served
+            digest = broker.store.get(broker.job["id"])["monitor_state"]["activation"][
+                "grant_digest"
+            ]
+            good_key = "0" * 8 + "-0000-4000-8000-" + "0" * 12
+            for bad in ({"activation_digest": "não-é-digest"}, {"idempotency_key": "chave"}):
+                with pytest.raises(RuntimeErrorInfo):
+                    await client.audit_collect(
+                        **{
+                            "principal": PRINCIPAL,
+                            "project": broker.selectors["project"],
+                            "revision": broker.selectors["revision"],
+                            "activation_digest": digest,
+                            "idempotency_key": good_key,
+                            **bad,
+                        }
+                    )
+            return bridge.served + len(bridge._tasks)
         finally:
             await client.aclose()
             server.close()
@@ -273,11 +281,14 @@ def test_broker_recusa_grant_trocado_sem_coletar(broker):
         _host, server = await _serve(broker.home, bridge)
         try:
             await Scheduler(broker.home, Service(), audit_process="web").tick(now=_due(broker))
+            return bridge
         finally:
             server.close()
             await server.wait_closed()
 
-    asyncio.run(run())
+    bridge = asyncio.run(run())
+    # Recusado na admissão do broker, sem abrir tarefa de coleta.
+    assert bridge.served == 0 and not bridge._tasks
     status = security_status(broker.store.get(broker.job["id"]))
     assert status["summary"]["failure"] == "audit_activation_stale"
     assert status["last_run_id"] is None
