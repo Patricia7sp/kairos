@@ -143,17 +143,18 @@ def write_metadata(operation_fd: int, name: str, operation_id: str, capture: Tre
     validate_capture(capture, limits=PLUGIN_LIMITS)
     if capture.contents is not None or _directory_id(operation_fd) != operation_id:
         raise FilesystemError("corrupt", "Identidade da prova divergente.")
-    # Versão 2 só quando a prova traz handle: o código anterior recusa pela versão,
-    # e uma prova sem handle continua idêntica à versão 1 (D-FS.FD2).
-    version = 2 if any(entry.handle is not None for entry in capture.entries) else 1
+    # Sempre versão 1, sem handle: a remoção de plugins não passa pelo banco, e uma
+    # versão 2 faria o código anterior recusar a remoção de qualquer plugin na
+    # reversão. A identidade com geração aqui fica para o FD-3 (D-FS.FD2); a leitura
+    # da versão 2 continua aceita para homes em que esta branch já a gravou.
     _write(
         operation_fd,
         "metadata.json",
         {
-            "version": version,
+            "version": 1,
             "operation_id": operation_id,
             "name": name,
-            "entries": [entry_dict(entry) for entry in capture.entries],
+            "entries": [entry_dict(entry, handles=False) for entry in capture.entries],
         },
     )
 

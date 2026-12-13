@@ -147,13 +147,54 @@ class PluginMetadataFormatTests(unittest.TestCase):
         self.assertTrue(all(entry.handle is None for entry in read.entries))
         self.assertIsNone(self.old_reader(directory))
 
-    def test_proof_with_handles_is_version_2_and_previous_client_refuses_it(self):
+    def test_proof_with_handles_is_still_written_as_version_1(self):
         if self.capture.entries[0].handle is None:
             self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD2)")
         directory, stored, read = self.roundtrip(self.capture, str(uuid.uuid4()))
-        self.assertEqual(stored["version"], 2)
+        self.assertEqual(stored["version"], 1)
+        self.assertTrue(all("handle" not in entry for entry in stored["entries"]))
+        self.assertTrue(all(entry.handle is None for entry in read.entries))
+        self.assertIsNone(self.old_reader(directory))
+
+    def stored_metadata(self, version, *, handles):
+        """metadata.json escrito à mão: a versão 2 é a que esta branch chegou a gravar."""
+        from kairos_filesystem.contract import entry_dict
+        from kairos_plugins.removal_records import read_metadata
+
+        operation_id = str(uuid.uuid4())
+        directory = self.root / operation_id
+        directory.mkdir(mode=0o700)
+        entries = [entry_dict(entry, handles=handles) for entry in self.capture.entries]
+        path = directory / "metadata.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "version": version,
+                    "operation_id": operation_id,
+                    "name": "plugin",
+                    "entries": entries,
+                }
+            )
+        )
+        path.chmod(0o600)
+        with ExitStack() as stack:
+            fd = open_fd(stack, str(directory), os.O_RDONLY | os.O_DIRECTORY)
+            return read_metadata(fd)[2]
+
+    def test_version_2_already_written_is_still_read(self):
+        if self.capture.entries[0].handle is None:
+            self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD2)")
+        read = self.stored_metadata(2, handles=True)
         self.assertEqual(
             [entry.handle for entry in read.entries],
             [entry.handle for entry in self.capture.entries],
         )
-        self.assertEqual(self.old_reader(directory), "corrupt")
+
+    def test_version_1_with_handle_is_refused(self):
+        from kairos_filesystem.contract import FilesystemError
+
+        if self.capture.entries[0].handle is None:
+            self.skipTest("sistema de arquivos sem geração de inode confiável (ver D-FS.FD2)")
+        with self.assertRaises(FilesystemError) as caught:
+            self.stored_metadata(1, handles=True)
+        self.assertEqual(caught.exception.kind, "corrupt")

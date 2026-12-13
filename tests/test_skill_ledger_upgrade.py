@@ -129,6 +129,20 @@ class LedgerUpgradeTests(unittest.TestCase):
         self.assertEqual((self.home / "state.db").read_bytes(), before)
         self.assertTrue((self.home / "skills" / "legacy-a").is_dir())
 
+    def test_previous_client_still_removes_plugins_after_upgrade(self):
+        """A remoção de plugins não passa pelo banco: o registro dela fica no formato v1."""
+        for name in ("p-um", "p-dois"):
+            plugin = self.home / "plugins" / name
+            plugin.mkdir(parents=True)
+            (plugin / "plugin.py").write_text("VALOR = 1\n")
+        self.ok(self.new("--json", "plugins", "remove", "p-um", "--yes"))
+        records = list((self.home / ".plugins-retired").glob("*/metadata.json"))
+        self.assertEqual(len(records), 1)
+        self.assertEqual(json.loads(records[0].read_text())["version"], 1)
+        result = self.old("--json", "plugins", "remove", "p-dois", "--yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / "plugins" / "p-dois").exists())
+
     def test_backup_from_previous_client_restores_into_current(self):
         import shutil
 
