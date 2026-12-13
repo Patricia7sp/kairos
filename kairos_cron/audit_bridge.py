@@ -139,6 +139,8 @@ class AuditBridge:
         self.max_inflight = MAX_INFLIGHT
         self.served = 0
         self._tasks: dict[str, asyncio.Task] = {}
+        #: Vagas do teto reservadas por admissões ainda resolvendo o grant.
+        self._reserved = 0
         #: Pedido de cada chave admitida, para conferir as consultas seguintes.
         self._admitted: dict[str, dict[str, str]] = {}
 
@@ -166,18 +168,28 @@ class AuditBridge:
         admitted = self._admitted.get(key)
         if admitted is not None and admitted != values:
             return {"outcome": "failure", "code": "authority_denied", "run_id": None}
-        if key not in self._tasks and self._inflight() >= self.max_inflight:
-            return dict(_PENDING)  # teto de coletas: espera, não falha
-        refusal = await self._resolve_grant(values)
-        if refusal is not None:
-            return refusal
+        reserved = False
         if key not in self._tasks:
-            self._prune()
-            self._admitted[key] = values
-            self._tasks[key] = asyncio.create_task(
-                asyncio.to_thread(self._collect, values), name="audit-bridge-collect"
-            )
-        return None
+            # A vaga do teto é reservada antes do `await`: admissões simultâneas
+            # não passam todas pela checagem antes de alguma criar a tarefa.
+            if self._inflight() + self._reserved >= self.max_inflight:
+                return dict(_PENDING)  # teto de coletas: espera, não falha
+            self._reserved += 1
+            reserved = True
+        try:
+            refusal = await self._resolve_grant(values)
+            if refusal is not None:
+                return refusal
+            if key not in self._tasks:
+                self._prune()
+                self._admitted[key] = values
+                self._tasks[key] = asyncio.create_task(
+                    asyncio.to_thread(self._collect, values), name="audit-bridge-collect"
+                )
+            return None
+        finally:
+            if reserved:
+                self._reserved -= 1
 
     async def _resolve_grant(self, values: dict[str, str]) -> dict | None:
         """O grant vigente do digest, com prazo; recusa ou espera, ou ``None``."""

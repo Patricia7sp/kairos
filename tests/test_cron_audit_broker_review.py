@@ -168,3 +168,27 @@ def test_chave_conhecida_confere_principal_projeto_e_digest(broker):
     intruders, legit = asyncio.run(run())
     assert all(answer["outcome"] == "failure" for answer in intruders)
     assert legit["outcome"] == "run"
+
+
+# -- 4. teto de coletas sob concorrência -----------------------------------
+
+
+def test_teto_de_coletas_resiste_a_admissoes_simultaneas(broker):
+    entered, release = Event(), Event()
+
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=0.2)
+        bridge.backend.service._run_snapshot = _slow(entered, release)
+        try:
+            answers = await asyncio.gather(
+                *(bridge.admit(_params(broker, _key(i))) for i in range(12))
+            )
+            running = sum(not task.done() for task in bridge._tasks.values())
+            return answers, len(bridge._tasks), running
+        finally:
+            release.set()
+            await asyncio.gather(*bridge._tasks.values(), return_exceptions=True)
+
+    answers, created, _running = asyncio.run(run())
+    assert created == 8
+    assert sum(answer == {"outcome": "pending"} for answer in answers) == 4
