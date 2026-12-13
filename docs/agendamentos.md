@@ -151,7 +151,9 @@ O grant de leitura vem de **uma** fonte: `--grant-stdin`, `--grant-file`
   o nome "ampla" seria alegar cobertura inexistente.
 - **Ativação registrada.** `audit-activate` grava em `monitor_state.activation`
   o digest do grant revalidado e o horário, na mesma escrita que libera a
-  agenda; pausar apaga o registro. Um job ativo sem esse registro (por exemplo,
+  agenda; pausar apaga o registro. A ativação também abre um episódio novo: a
+  falha corrente é esquecida, e a próxima falha alerta de novo, mesmo com o
+  mesmo código (uma reativação que não resolve nada não fica em silêncio). Um job ativo sem esse registro (por exemplo,
   `enabled`/`paused` editados à mão em `cron/jobs.json`) não coleta: o tick
   registra a falha `audit_activation_missing`. A ativação fica presa ao grant
   autorizado: cada coleta usa o grant vigente cujo digest bate com o registro.
@@ -211,7 +213,7 @@ achados abertos:
 |---|---|---|
 | Mesmo resultado com outro horário/duração | não (`cron.no_change`, sem LLM) | inalterado |
 | Achado novo, agravado ou reincidente | sim | achados atualizados |
-| Falha da coleta (crash, interrupção, autoridade, serviço ausente, espera acima do teto) | sim, na transição; a mesma falha repetida não realerta | achados **intocados** |
+| Falha da coleta (crash, interrupção, autoridade, serviço ausente, espera acima do teto) | sim, na transição; a mesma falha repetida não realerta até a próxima ativação, que abre um episódio novo | achados **intocados** |
 | Coleta volta depois de `audit_collection_stalled` | sim (`collection_recovered`) | achados comparados normalmente |
 | Perda de cobertura | sim | ausência **não** resolve |
 | Mudança de política/perfil/detector | sim | ausência não resolve nesse tick |
@@ -330,8 +332,14 @@ ambiente **do contêiner**; o shell do host não expande nada.
    ```
    Preserve a âncora na custódia administrativa; nunca a apague à mão.
 4. Emitir o grant, criar e ativar o monitor **dentro** do broker, num único
-   processo: o grant não é impresso nem sai do contêiner. Troque só `PROJETO`,
-   `REVISAO` e a validade.
+   processo: o grant não é impresso nem sai do contêiner. Troque `PROJETO`,
+   `REVISAO`, `DESTINO` e a validade. O destino de entrega é obrigatório
+   (`plataforma:destino` de um adapter registrado no gateway, por exemplo o
+   canal Telegram da operadora): sem ele o alerta ficaria só no histórico e não
+   chegaria a ninguém, e a criação é recusada. **Se o projeto foi cadastrado
+   antes do deploy do passo 2** (ou de qualquer deploy ou reboot posterior), o
+   cadastro já pertence a outra montagem: use a receita de recadastro da seção
+   seguinte em vez deste passo.
    ```sh
    docker exec -i kairos-runtime-broker /opt/kairos/.venv/bin/python - <<'PY'
    import os, time
@@ -341,42 +349,94 @@ ambiente **do contêiner**; o shell do host não expande nada.
        activate_security_audit_job, create_security_audit_job)
    from kairos_tools.authorization import WEB_PROJECT_OPERATOR, AuditAuthority
    PROJETO, REVISAO = "UUID-DO-PROJETO", "SHA-DA-REVISAO"
+   DESTINO = "telegram:ID-DO-CHAT-DA-OPERADORA"
    authority = AuditAuthority(Path(os.environ["KAIROS_PROJECT_AUTHORITY_HOME"]))
    grant = authority.grant(
        WEB_PROJECT_OPERATOR, PROJETO, REVISAO, expires=int(time.time()) + 30 * 86400)
    store = JobStore(Path(os.environ["KAIROS_HOME"]))
    job = create_security_audit_job(
        store, authority, principal=WEB_PROJECT_OPERATOR, project=PROJETO,
-       revision=REVISAO, grant=grant, name="Auditoria diária", proposal="diaria-leve")
+       revision=REVISAO, grant=grant, name="Auditoria diária", proposal="diaria-leve",
+       delivery={"target": DESTINO})
    activate_security_audit_job(store, authority, job["id"], grant=grant)
    print(job["id"])
    PY
    ```
    O job fica no `cron/jobs.json` do volume compartilhado, e o tick da Web o
-   executa pelo broker. A proposta `diaria-leve` roda às 06:00 **UTC**.
+   executa pelo broker. A proposta `diaria-leve` roda às 06:00 **UTC**. Pela CLI
+   no broker, o equivalente é `kairos cron audit-create ... --deliver DESTINO
+   --grant-stdin`.
 
-Armadilhas conhecidas:
+### O monitor não sobrevive a deploys (limite do desenho atual)
 
-- **Grant preso ao boot.** O grant vale só no boot em que foi emitido. Depois
-  de reiniciar o host, o monitor alerta `authority_denied` (sem grant vigente)
-  ou `audit_activation_stale` (outro grant vigente) e não coleta, até um grant
-  novo e uma nova ativação do job existente, também dentro do broker:
-  ```sh
-  docker exec -i kairos-runtime-broker /opt/kairos/.venv/bin/python - <<'PY'
-  import os, time
-  from pathlib import Path
-  from kairos_cron.jobs import JobStore
-  from kairos_cron.security_monitor import activate_security_audit_job
-  from kairos_tools.authorization import WEB_PROJECT_OPERATOR, AuditAuthority
-  PROJETO, REVISAO, JOB = "UUID-DO-PROJETO", "SHA-DA-REVISAO", "ID-DO-JOB"
-  authority = AuditAuthority(Path(os.environ["KAIROS_PROJECT_AUTHORITY_HOME"]))
-  grant = authority.grant(
-      WEB_PROJECT_OPERATOR, PROJETO, REVISAO, expires=int(time.time()) + 30 * 86400)
-  store = JobStore(Path(os.environ["KAIROS_HOME"]))
-  activate_security_audit_job(store, authority, JOB, grant=grant)
-  PY
-  ```
-- **Validade.** Ao fim da validade o mesmo alerta aparece; o script acima renova.
+**No desenho atual, o monitor para a cada deploy da `main` e a cada reinício do
+host.** O cadastro do projeto na autoridade fica preso à identidade de montagem
+do catálogo (boot, namespace de montagem, dispositivo, inode e id da montagem),
+e a captura exige a mesma identidade. O Komodo recria o contêiner do broker a
+cada deploy, e o namespace de montagem muda; um reboot muda o boot. Depois
+disso:
+
+- o tick alerta uma vez `audit_project_registration_stale` (no diário,
+  `audit.collection_failed` com motivo `target_unavailable`) e não coleta;
+- **um grant novo não resolve**, nem recadastrar a mesma revisão (a autoridade
+  recusa a identidade divergente). Reativar o mesmo job é aceito, mas o tick
+  seguinte falha de novo; a ativação abre um episódio novo, e o alerta reaparece
+  em vez de silenciar;
+- o job antigo não serve: o monitor é fixo no UUID do projeto, e o recadastro
+  gera outro UUID.
+
+Mudar isso, por exemplo atestando o catálogo por outra identidade estável entre
+recriações, é decisão de desenho da autoridade de projetos (E1.4a/E2), fora do
+escopo do monitor. Até lá, depois de **cada deploy ou reboot**, recadastre e crie
+um monitor novo, dentro do broker, num único processo:
+
+```sh
+docker exec -i kairos-runtime-broker /opt/kairos/.venv/bin/python - <<'PY'
+import os, time
+from pathlib import Path
+from kairos_cron.jobs import JobStore
+from kairos_cron.security_monitor import (
+    activate_security_audit_job, create_security_audit_job)
+from kairos_tools.authorization import WEB_PROJECT_OPERATOR, AuditAuthority
+PROJETO_ANTIGO, JOB_ANTIGO = "UUID-DO-PROJETO-ANTIGO", "ID-DO-JOB-ANTIGO"
+CATALOGO, REVISAO = Path("/projects/versions"), "SHA-DA-REVISAO"
+DESTINO = "telegram:ID-DO-CHAT-DA-OPERADORA"
+authority = AuditAuthority(Path(os.environ["KAIROS_PROJECT_AUTHORITY_HOME"]))
+store = JobStore(Path(os.environ["KAIROS_HOME"]))
+store.remove(JOB_ANTIGO)           # evento audit.monitor_changed (removed)
+authority.retire(PROJETO_ANTIGO)   # apaga cadastro, exportações e TODOS os grants dele
+projeto = authority.register(CATALOGO, REVISAO)  # UUID novo, identidade atual
+grant = authority.grant(
+    WEB_PROJECT_OPERATOR, projeto, REVISAO, expires=int(time.time()) + 30 * 86400)
+job = create_security_audit_job(
+    store, authority, principal=WEB_PROJECT_OPERATOR, project=projeto,
+    revision=REVISAO, grant=grant, name="Auditoria diária", proposal="diaria-leve",
+    delivery={"target": DESTINO})
+activate_security_audit_job(store, authority, job["id"], grant=grant)
+print(projeto, job["id"])
+PY
+```
+
+Cuidados da receita:
+
+- `retire` apaga **todas** as concessões do projeto, inclusive as da E2
+  (`view_assistant_project`, `bind_runtime_project`): reemita-as para o UUID novo
+  como na E2, ou o Assistente perde o projeto.
+- Cada revisão do projeto em uso precisa de um `register` próprio depois do
+  `retire`; a receita recadastra só `REVISAO`.
+- `CATALOGO` é o caminho **dentro** do broker em que o catálogo foi cadastrado
+  (o bind `/projects/versions` do `compose.yaml`).
+- A receita está coberta por
+  `test_receita_documentada_religa_o_monitor_depois_de_recriar_o_broker`
+  (`tests/test_cron_audit_broker_round3.py`).
+
+Outras armadilhas:
+
+- **Validade do grant.** Ao fim da validade, o monitor alerta
+  `authority_denied` (ou `audit_activation_stale`, se houver outro grant
+  vigente). Sem reboot nem deploy no meio, basta um grant novo e uma nova
+  ativação do mesmo job (o mesmo script do passo 4, trocando a criação por
+  `activate_security_audit_job(store, authority, JOB, grant=grant)`).
 - **Desligamento com coleta em curso.** No `stop` normal, o broker espera a
   coleta terminar no próprio prazo (60 s mais a carência, dentro dos 90 s de
   `stop_grace_period`), e o desfecho é registrado. Se o processo morrer
