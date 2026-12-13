@@ -538,6 +538,18 @@ def test_conclusion_is_stable_after_the_child_deadline(tmp_path):
     assert scenario.conclusion() == before
 
 
+def test_revoking_the_delegation_after_termination_keeps_the_evidence(clean):
+    child = clean.delegate()
+    clean.coordinator_ends()
+    before = clean.conclusion()
+    assert before.verdict == "no_blocking_findings"
+    clean.authority.revoke(clean.ancestor)
+    # A entrega ao pai exige a delegação vigente; a evidência gravada, não.
+    with pytest.raises(DelegationDenied):
+        clean.tasks.deliver_result(child.id, principal=PRINCIPAL)
+    assert clean.conclusion() == before
+
+
 def test_conclusion_records_nothing_in_the_journal_or_the_state(clean):
     child = clean.delegate()
     _tamper(clean, child.audit_run_id, lambda data: data | {"intruso": 1})
