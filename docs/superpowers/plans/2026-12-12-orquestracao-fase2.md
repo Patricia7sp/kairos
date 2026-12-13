@@ -75,7 +75,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E4.1-prazo | Prazo de tarefa consultado só para a sessão ativa | sessão Codex | **na `main`** (#167, `4df2ff4`) | — | — |
 | E1.7 | Monitor cron de auditorias | Opus (`claude-agent/opus`) | **na `main`** (#172, `92c1af2`); Fable aprovou na 3ª rodada; CI e gate `OK`; **em produção** (CI da `main` 49025932741 verde, deploy ok, containers healthy, `kairos cron list` ok com o job existente preservado, sem erros no log). Em produção fica em `audit_unavailable` até a E1.7-impl | — | — |
 | E1.7-fup | Baixas da 3ª rodada da E1.7 | Opus | **na `main`** (#175, `81f0da5`); **em produção** (CI 49033103772 verde junto com o #173, deploy ok, cron ok, gate `OK`). Baixas restantes vão para a E1.7-impl | — | — |
-| E1.7-impl | Auditoria agendada pedida ao broker pelo socket de runtime (a autoridade fica no broker, como na E2) | Opus (`claude-agent/opus`, sessão da E1.7) | em execução (`feat/e17-impl-auditoria-broker`, `.worktrees/e17-impl`, base `0501e67`); inclui as baixas da E1.7-fup | E1.7, E4.3 | tick em produção coletando pelo broker |
+| E1.7-impl | Auditoria agendada pedida ao broker pelo socket de runtime | Opus (`claude-agent/opus`) | **PR #183** (`fb38e7e`, sobre `77ad9ab`): `audit.collect` no broker (cerca compartilhada só na admissão; coleta em tarefa de fundo; espera de 2 s); só o digest atravessa o socket; desfecho no corpo, com códigos de espera intactos; overlay opcional `compose.audit-anchor.yaml` (âncora gravável só no broker); ressalvas da E1.7-fup; 11 mutações; 1423 testes. Revisão do Fable em curso. **Passos manuais de produção pendentes de autorização da usuária** (ver Ações da usuária) | E1.7, E4.3 | tick em produção coletando pelo broker |
 | E4.2 | Autoridade pai/filho e grant delegado | Opus (`claude-agent/opus`) | **na `main`** (#171, `f2928df`): 4 rodadas do Fable, CI e gate `OK`. Backup prévio verificado em `~/.local/share/kairos-production-backups/20261212T213321Z-pre-pr171-merge/` (SHA-256 `35c38a88a4a3…`, schema 17, 1777 sessões, `integrity_check` ok). **Em produção:** CI 49029187784 verde, deploy ok, schema 18, `integrity_check` ok, 0 violações de FK, 1777 sessões e 183 mensagens preservadas, gate da `main` `OK`. Autoridade de produção **não** migrada para v3 (a delegação fica recusada, fail closed, até haver chamador) | — | — |
 | E4.2-fup | Entrega da E4.2 exige as versões vigentes (modo `findings_optional`) | Opus | **na `main`** (#179, `77ad9ab`): refatoração com complexidade 32 → 2 e teste do coletor; Fable confirmou; CI e gate `OK`; **em produção** (CI 49049222773 verde, deploy ok, containers healthy, gate `OK`) | — | — |
 | E4.3 | Fila, orçamento, cancelamento, kill switch | Opus (`claude-agent/opus`) | **na `main`** (#180, `0501e67`): 2 rodadas do Fable, CI e gate `OK`. Backup prévio verificado em `~/.local/share/kairos-production-backups/20261213T002816Z-pre-pr180/` (SHA-256 `1b4bb8714103…`, schema 18, 1780 sessões). **Em produção:** CI 49045923418 verde, deploy ok, schema 19, `integrity_check` ok, 0 FK, 1780 sessões e 183 mensagens preservadas, tabelas `task_heavy_slot`/`task_cancel_requests`/`task_admission_control` criadas, cron ok, gate `OK` | — | — |
@@ -150,15 +150,22 @@ Próximos: #165 (bloqueado pelo gate do Sonar; aguarda a operadora) → `fix/fd1
    - **Analista:** (a) o turno do pai resume, hoje bloqueado; (b) um analista determinístico, sem LLM, que resume referências e limites a partir do relatório estruturado, **recomendado agora**; ou (c) um enforcer verificável de `tool_calls` no Codex, que libera (a) e as tarefas `runtime` (decisão maior).
    - **Retentativa de coleta:** um filho interrompido mantém a conclusão `inconclusive` mesmo depois de uma nova coleta bem-sucedida. Substituir a coleta exige marcar a substituição.
    - **Coordenador sem LLM:** o turno da raiz não é despachado; depende da opção (c).
-6. **SonarCloud (marcação manual):** os 3 falsos positivos de taint do
+6. **Ativação da coleta de auditorias em produção (PR #183, depois do merge):** passos manuais descritos em `docs/agendamentos.md`, seção "Implantação da coleta pelo broker":
+   1. criar a âncora no host (`install -d -o 10000 -g 10000 -m 0700 /srv/kairos-audit-anchor`);
+   2. no Komodo, definir `KAIROS_AUDIT_ANCHOR_HOST` e incluir o overlay `compose.audit-anchor.yaml`;
+   3. provisionar o registro de auditoria com `kairos` e `runtime-broker` parados (breve indisponibilidade) e reaplicar a stack;
+   4. criar e ativar o monitor dentro do broker, com o grant.
+
+   O orquestrador só executa com autorização explícita da usuária. Sem esses passos, o monitor fica em `audit_unavailable` (visível).
+7. **SonarCloud (marcação manual):** os 3 falsos positivos de taint do
    `worker_admin`/`worker_stream` (texto em
    `docs/superpowers/reports/2026-12-12-sonar-taint-worker-admin.md`), o quarto
    alerta de `_serve` se continuar aberto, e o `githubactions:S8541` do job `qa`
    no PR #165 (build editável do próprio projeto). Sem isso, o gate da `main`
    segue `ERROR` e o #165 não entra.
-7. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
+8. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
    pública, geração OpenRouter com `data_collection: deny`, Slack.
-8. **Retomada automática (autorizada em 12/12):** automação
+9. **Retomada automática (autorizada em 12/12):** automação
    `aut_26a54ac390016y92E6f6JN7Pwa` envia um prompt de retomada a esta sessão a
    cada 2 h até 19/12/2026 12:00 UTC. **Entrega validada:** o disparo de teste
    (`aut_26a54ac4a001BAGjDYT7SCmJX6`) chegou a esta sessão e foi registrado às 2026-12-12T13:00:47Z.
