@@ -80,7 +80,7 @@ Status: `feito` (merge na main com CI), `em revisão`, `em execução`,
 | E4.2-fup | Entrega da E4.2 exige as versões vigentes (modo `findings_optional`) | Opus | **na `main`** (#179, `77ad9ab`): refatoração com complexidade 32 → 2 e teste do coletor; Fable confirmou; CI e gate `OK`; deploy em acompanhamento | — | — |
 | E4.3 | Fila, orçamento, cancelamento, kill switch | Opus (`claude-agent/opus`) | **na `main`** (#180, `0501e67`): 2 rodadas do Fable, CI e gate `OK`. Backup prévio verificado em `~/.local/share/kairos-production-backups/20261213T002816Z-pre-pr180/` (SHA-256 `1b4bb8714103…`, schema 18, 1780 sessões). **Em produção:** CI 49045923418 verde, deploy ok, schema 19, `integrity_check` ok, 0 FK, 1780 sessões e 183 mensagens preservadas, tabelas `task_heavy_slot`/`task_cancel_requests`/`task_admission_control` criadas, cron ok, gate `OK` | — | — |
 | E4.3-fup | Baixas da 2ª rodada da E4.3: filho cancelado pela intenção esconde a falha do pai (o terminal do pai diferente de sucesso deveria prevalecer); 4 mutações (membro cancelado antes da intenção, árvore `cancelled` só por filho, profundidade na admissão `runtime`, filho `runtime` sem `timeout_seconds`) | Opus | **PR #181** (`cd8f01b`): o terminal do pai diferente de sucesso prevalece (tabela de precedência no desenho, um teste por linha); 4 mutações detectadas; 414 testes. Fable **aprovou** (tabela coerente com o desenho; 5 mutações detectadas; a linha `timed_out` é inalcançável até o runtime distinguir prazo; a projeção de dependência falhada no pai continua não implementada, fora deste PR). Próximo do lote: atualizar com `77ad9ab` (D-ORQ.9: também mexe em `task_service.py`), depois CI, gate e merge | E4.3 | — |
-| E4.4 | Cenário auditor→executor→analista | Opus (`claude-agent/opus`, sessão da E4.2/E4.3) | em execução (`feat/e44-cenario-auditoria`, `.worktrees/e44`, base `0501e67`): primeiro a análise de viabilidade. O analista como filho `runtime` está bloqueado (sem enforcer de `tool_calls` no Codex); opções: o turno do pai resume, analista determinístico, ou enforcer (decisão maior). Implementa o que couber sem afrouxar o bloqueio | E4.3 | cenário ponta a ponta |
+| E4.4 | Cenário auditor→executor→analista | Opus (`claude-agent/opus`) | **PR #182** (`98463d0`, parcial): portão `security_conclusion` (AG-05; `inconclusive` em qualquer falha ou cobertura parcial; nunca diz "seguro") e `test_multiagent_audit_flow.py` (7 cenários pela pilha real); AG-05, AG-06 e AG-08 cobertos ponta a ponta; 553 testes. **O analista aguarda decisão da usuária.** Revisão do Fable em curso | E4.3 | cenário ponta a ponta |
 | QA-1 | Harness Playwright e baseline de UI | Astra | PR #151 em rascunho (`4c7193f`); Fable aprovou e as ressalvas foram corrigidas; CI verde; aguarda merge | — | vitest 227/227, tsc e resumo do harness verificados pelo orquestrador |
 | UI-1 | Correções de UI fora dos arquivos do Codex | Astra | PR #151 (junto com QA-1) | QA-1 | 39 telas sem overflow nem violação axe séria ou crítica |
 | UI-2/UI-3 | Menu móvel e tela Runtime | Astra | **na `main`** (#164, `e83ec52`) | — | Playwright verde nas 42 combinações |
@@ -145,15 +145,19 @@ Próximos: #165 (bloqueado pelo gate do Sonar; aguarda a operadora) → `fix/fd1
    - valor padrão do orçamento por pai (filhos e soma dos prazos) e quem o define na concessão da tarefa raiz; hoje, pai sem orçamento não delega;
    - quem pode acionar o kill switch de admissões e por qual superfície (CLI local, Web, cron); hoje é só API interna;
    - limites de memória e CPU do coletor (`RLIMIT`), que exigem medir o consumo real; hoje ficam declarados como desconhecidos, e um perfil que os exija é recusado.
-5. **SonarCloud (marcação manual):** os 3 falsos positivos de taint do
+5. **Decisões da E4.4 (PR #182):**
+   - **Analista:** (a) o turno do pai resume, hoje bloqueado; (b) um analista determinístico, sem LLM, que resume referências e limites a partir do relatório estruturado, **recomendado agora**; ou (c) um enforcer verificável de `tool_calls` no Codex, que libera (a) e as tarefas `runtime` (decisão maior).
+   - **Retentativa de coleta:** um filho interrompido mantém a conclusão `inconclusive` mesmo depois de uma nova coleta bem-sucedida. Substituir a coleta exige marcar a substituição.
+   - **Coordenador sem LLM:** o turno da raiz não é despachado; depende da opção (c).
+6. **SonarCloud (marcação manual):** os 3 falsos positivos de taint do
    `worker_admin`/`worker_stream` (texto em
    `docs/superpowers/reports/2026-12-12-sonar-taint-worker-admin.md`), o quarto
    alerta de `_serve` se continuar aberto, e o `githubactions:S8541` do job `qa`
    no PR #165 (build editável do próprio projeto). Sem isso, o gate da `main`
    segue `ERROR` e o #165 não entra.
-6. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
+7. **Aceites com contas reais:** subscribe da Meta e webhook do Telegram com URL
    pública, geração OpenRouter com `data_collection: deny`, Slack.
-7. **Retomada automática (autorizada em 12/12):** automação
+8. **Retomada automática (autorizada em 12/12):** automação
    `aut_26a54ac390016y92E6f6JN7Pwa` envia um prompt de retomada a esta sessão a
    cada 2 h até 19/12/2026 12:00 UTC. **Entrega validada:** o disparo de teste
    (`aut_26a54ac4a001BAGjDYT7SCmJX6`) chegou a esta sessão e foi registrado às 2026-12-12T13:00:47Z.
