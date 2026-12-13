@@ -81,6 +81,18 @@ O estado público é calculado na leitura. Um pai cuja fonte concluiu fica `runn
 
 O comando de cancelar a árvore grava uma intenção idempotente em `task_cancel_requests`, com FK única para a tarefa e hora/operador, antes de solicitar cancelamento ao pai e aos filhos nos seus serviços canônicos. A tabela registra o pedido. `RuntimeStore` e `AuditRun` registram atividade e inatividade. A criação de novos filhos consulta a intenção na mesma transação de relações. Um reinício retoma a entrega da intenção aos alvos ainda ativos. `cancel_partial` no runtime mantém o indicador de cancelamento até reconciliação. A repetição relê a intenção e atua apenas em alvos cuja inatividade ainda não foi confirmada. Resultados já produzidos permanecem disponíveis conforme sua autorização.
 
+Estado da árvore com a intenção de cancelamento gravada (E4.3):
+
+| Situação dos membros | Estado da árvore |
+| --- | --- |
+| Algum membro ainda ativo na fonte | `running`, com `cancel_requested` (e `cancel_pending` se um turno despachado aguarda o runtime) |
+| Pai terminou `failed`, `interrupted` ou `timed_out` | o estado do pai, mesmo com filhos cancelados |
+| Pai terminou `cancelled` | `cancelled` |
+| Pai `succeeded` e algum membro terminou cancelado na fonte depois da intenção | `cancelled` |
+| Pai `succeeded` e nenhum membro cancelado depois da intenção | `succeeded` |
+
+Sem intenção, vale o estado do pai. `cancel_tree` sobre uma árvore já terminal não grava a intenção e responde o estado terminal.
+
 Na inicialização, perda do lease ou cancelamento parcial, o serviço canônico do detentor reconcilia fonte e reserva. Para o runtime, vale a confirmação de inatividade do backend observada pelo reconciliador existente e vinculada à geração. Para a auditoria, E1.5 precisa prever confirmação equivalente pelo coletor proprietário. Enquanto a atividade for incerta, o painel mostra `running` com `reconciling` e a reserva permanece indisponível. Após comprovar inatividade, a fonte encerra a execução como `interrupted` se o resultado é incerto e libera a reserva na geração do detentor. Cancelamento só se torna `cancelled` quando a fonte confirma cancelamento e inatividade. O serviço pode reapresentar uma solicitação de cancelamento, mas uma nova execução exige admissão deliberada.
 
 Backups usam as APIs SQLite do projeto, em janela coordenada de quiescência entre os dois bancos. A abertura operacional compara a geração de autoridade registrada com uma âncora administrativa mantida fora do conjunto de backups. Antes de instalar uma restauração, troca-se a geração nessa âncora e faz-se o reset da autoridade, com remoção das concessões antigas. Qualquer diferença preserva a admissão fechada. A restauração mantém registros terminais como histórico restrito e reconcilia admissões da geração antiga como interrompidas após confirmar inatividade, sem retomá-las. A abertura posterior de histórico exige vínculo administrativo e permissão de leitura atuais. A restauração isolada de `state.db` também exige a troca de geração para impedir reabertura de chaves de submissões que aconteceram após a cópia. As FKs de execução ficam no banco de estado. O rollback operacional fecha a admissão e drena trabalho ativo antes da volta a uma versão compatível ou de uma restauração coordenada.

@@ -82,6 +82,27 @@ def _active(member) -> bool:
     return member["turn_state"] not in RUNTIME_TERMINAL
 
 
+#: Terminais do pai que prevalecem sobre filhos cancelados: o desenho manda o
+#: terminal do pai diferente de sucesso valer para a árvore.
+_PARENT_PREVAILS = frozenset({"failed", "interrupted", "timed_out"})
+
+
+def _cancelled_tree_state(root_state, members, states, requested_at):
+    """Árvore inativa com intenção: precedência do desenho do TaskService.
+
+    Pai com terminal diferente de sucesso e de cancelamento prevalece; pai
+    cancelado dá ``cancelled``; pai concluído só vira ``cancelled`` se algum
+    membro terminou cancelado na fonte depois da intenção.
+    """
+    if root_state in _PARENT_PREVAILS:
+        return root_state, None
+    if root_state == "cancelled" or any(
+        _cancelled_after(member, states[member["id"]], requested_at) for member in members
+    ):
+        return "cancelled", None
+    return root_state, None
+
+
 def _cancelled_after(member, state: str, requested_at: float) -> bool:
     if state != "cancelled":
         return False
@@ -527,12 +548,8 @@ class TaskService:
         if requested and active:
             state = "running"
             cause = "cancel_pending" if pending_runtime else None
-        elif requested and any(
-            _cancelled_after(member, states[member["id"]], requested_at) for member in members
-        ):
-            # Só confirma cancelled quando a fonte de algum membro registrou o
-            # cancelamento pedido pela intenção; o resto segue o estado das fontes.
-            state, cause = "cancelled", None
+        elif requested:
+            state, cause = _cancelled_tree_state(states[task_id], members, states, requested_at)
         else:
             state, cause = states[task_id], None
         return TreeStatus(task_id, state, cause, requested, MappingProxyType(states))
