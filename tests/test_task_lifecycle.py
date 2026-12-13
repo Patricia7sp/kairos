@@ -484,3 +484,63 @@ def test_kill_switch_isolates_a_failing_root_and_keeps_going(delegation, tmp_pat
     assert sorted(events) == [("cancel_failed", "cancel_delivery_failed"), ("paused", "incident")]
     journal = "".join(path.read_text() for path in home.rglob("*") if path.is_file())
     assert "/caminho/privado" not in journal
+
+
+# -- revisão do PR #180: mutações sobreviventes ---------------------------------
+
+
+def test_admission_clears_a_slot_left_by_a_finished_collection(delegation):
+    done = delegation.delegate()
+    with delegation.db() as db, db:
+        db.execute(
+            "UPDATE task_heavy_slot SET generation=generation+1,source_kind='audit_run',"
+            "source_id=?,holder='collector:resto',acquired_at=1 WHERE slot=1",
+            (done.audit_run_id,),
+        )
+    assert delegation.delegate().audit_run_id != done.audit_run_id
+    assert _slot(delegation)["source_id"] is None
+
+
+def test_restore_reopening_releases_the_slot_of_an_interrupted_collection(tmp_path, monkeypatch):
+    from contextlib import closing
+    from uuid import uuid4
+
+    from test_audit_recovery import installation as _installation
+
+    from kairos_state import connect
+
+    _authority, selectors, state, service, recovery = _installation.__wrapped__(tmp_path)
+
+    def stopped(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(service, "_collect", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        service.submit(principal=PRINCIPAL, idempotency_key=str(uuid4()), **selectors)
+    with closing(connect(state)) as db:
+        assert db.execute("SELECT source_kind FROM task_heavy_slot").fetchone()[0] == "audit_run"
+    recovery.reopen(recovery.prepare())
+    with closing(connect(state)) as db:
+        assert db.execute("SELECT source_id FROM task_heavy_slot").fetchone()[0] is None
+
+
+def test_tree_of_another_operator_is_not_visible_nor_cancellable(delegation):
+    for operation in (delegation.service.tree_status, delegation.service.cancel_tree):
+        with pytest.raises(DelegationDenied) as refused:
+            operation(delegation.parent.id, principal="outro", grant=delegation.selectors["grant"])
+        assert refused.value.code == "reference_denied"
+    assert _intents(delegation) == 0
+
+
+def test_pause_between_precheck_and_admission_is_honoured_in_the_transaction(delegation):
+    precheck = delegation.service._tasks.precheck_parent
+
+    def pause_after_precheck(request):
+        precheck(request)
+        delegation.service._tasks.set_admission_control(
+            paused=True, operator="local:admin", reason="incident"
+        )
+
+    delegation.service._tasks.precheck_parent = pause_after_precheck
+    _refused(delegation, "admissions_paused")
+    assert _slot(delegation)["source_id"] is None and delegation.delegated_grants() == []
