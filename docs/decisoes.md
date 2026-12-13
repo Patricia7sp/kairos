@@ -3110,19 +3110,47 @@ falhava 3/42). `TreeEntry.handle` guarda, em hex, o handle de
 - Handles divergentes provam inodes distintos. A falta de handle — prova gravada
   antes deste campo, ou sistema de arquivos sem geração confiável — recai em
   `(dispositivo, inode)`, como antes: provas antigas continuam válidas depois da
-  atualização, sem migração. A igualdade de `TreeEntry` usa essa regra e o hash
-  usa só os campos de base.
-- O JSON das provas ganha a chave `handle`. Clientes v8/v10 já recusam o ledger
-  v11 pela versão, antes de ler as provas.
-- `same_inode` (fd aberto contra entrada) e `_same_root` (raiz contra raiz) são
-  os comparadores; captura, `retired_owned`, fallback de identificação,
-  inventário de backup e observação de publicação passaram a usá-los.
+  atualização. A igualdade de `TreeEntry` usa essa regra e o hash usa só os
+  campos de base.
+- `same_inode` (descritor aberto contra entrada) e `_same_root` (raiz contra
+  raiz) são os comparadores; captura, `retired_owned`, fallback de
+  identificação, inventário de backup e observação de publicação e de fonte os
+  usam. Com descritor aberto, uma prova que traz handle e um descritor que não
+  tem não casam: só a prova antiga, sem handle, recai em `(dispositivo, inode)`.
+
+**Forma persistida e versão.** A leitura das provas exige que o texto regravado
+seja idêntico ao armazenado (manifestos de remoção, recibos e rascunhos de
+publicação), então a chave nova não pode aparecer onde o código anterior não a
+espera:
+
+- **Ida:** `handle` só é gravado quando existe (`entry_dict`,
+  `persisted_dict_factory`). Uma prova sem handle continua byte a byte igual à
+  do código anterior, e os manifestos, recibos e rascunhos gravados antes da
+  atualização continuam lidos.
+- **Volta:** o schema global sobe para 20 (o 19 é das tarefas do #180), com uma migração sem DDL que só
+  declara que as provas podem trazer `handle`. Escolhemos a versão porque é
+  barata (nenhuma tabela muda) e dá ao código anterior a mesma recusa limpa que
+  v8/v10 já têm: o `migrate` dele recusa "schema futuro", e o ledger de skills,
+  a versão desconhecida, sem traceback e sem tocar no banco. A mão única ficaria
+  pior: o código anterior quebraria em `TreeEntry(**entry)` no primeiro registro
+  com handle.
+- Abaixo de 20, os repositórios gravam o formato anterior mesmo com o handle em
+  memória (`ledger_accepts_handles`). Isso cobre a sessão de publicação, que
+  migra só até 11: um banco que ainda não está em 20 nunca recebe a chave nova,
+  e o registro fica protegido só por `(dispositivo, inode)`.
+- O `metadata.json` de remoção de plugins tem versão própria: continua na 1,
+  idêntica à anterior, quando a prova não traz handle, e passa à 2 quando
+  traz. O leitor anterior recusa a 2 como `corrupt`.
+- Um backup gerado antes da atualização (schema 18) restaura e é migrado na
+  primeira escrita, como qualquer banco anterior. Os testes usam o cliente real
+  da base (`scripts/prepare-skill-v18-client.sh`, revisão `a453098`).
 
 Inventário de `(st_dev, st_ino)` como identidade fora da prova:
 
 - **Comparação com descritor aberto no mesmo instante** (o fd prende o inode,
   sem risco de reuso): `kairos_filesystem/descriptors.py`, `tree.py`,
-  `mutation_io.py`, `publication_session.py`, `removal_state.py`,
+  `mutation_io.py` (exceto o ponto da lista FD-3 abaixo), `publication_session.py`,
+  `removal_state.py`,
   `kairos_cli/backup.py`, `kairos_state/audit_guard.py`,
   `kairos_tools/protected_chat_create.py`, `kairos_skills/org_policy.py`,
   `kairos_runtime/experimental/snapshot.py`,
@@ -3139,7 +3167,9 @@ Inventário de `(st_dev, st_ino)` como identidade fora da prova:
   instalação e adoção (`SkillAdoptionDraft.device/inode`, evidência de instalação
   em `kairos_state/repositories/skill_mutations.py` e `skill_adoptions.py`,
   `kairos_skills/adoptions.py`, `adoption_recovery.py`, `removal_origin.py:205`,
-  `publication_contract.py:160`); identidade de projeto do runtime
+  `publication_contract.py:160`); identidade de diretório de uma criação
+  (`kairos_skills/mutation_io.py`, que compara o diretório aberto com
+  `identity.directory_dev`/`directory_ino` vindos do ledger); identidade de projeto do runtime
   (`kairos_runtime/policy.py`, `kairos_state/repositories/runtime.py`,
   `kairos_runtime/docker_backend/registry.py`); identidade de exportação
   autorizada (`kairos_tools/authorization.py`, que inclui boot e namespace de
