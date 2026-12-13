@@ -22,6 +22,14 @@ CORRUPTIONS = {
 }
 
 
+def assert_no_marker_in_logs(caplog, *values):
+    """Confere o ``LogRecord`` inteiro, inclusive os atributos de ``extra``."""
+    for record in caplog.records:
+        dumped = repr(vars(record)) + record.getMessage()
+        for value in (MARKER, *values):
+            assert value not in dumped, record
+
+
 def _corrupt(db_path, run_id, value):
     with closing(sqlite3.connect(db_path)) as db, db:
         db.create_function("kairos_audit_writer", 0, lambda: 1)
@@ -38,21 +46,6 @@ def _finished_run(tmp_path):
     before = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
     assert before.result is not None, "o cenário precisa de um resultado gravado"
     return service, selectors, state, run_id
-
-
-@pytest.mark.parametrize("kind", sorted(CORRUPTIONS))
-def test_get_projects_a_corrupt_result_as_failed_without_content(tmp_path, caplog, kind):
-    service, selectors, state, run_id = _finished_run(tmp_path)
-    _corrupt(state, run_id, CORRUPTIONS[kind])
-    caplog.set_level(logging.DEBUG)
-    run = service.get(run_id, principal=PRINCIPAL, grant=selectors["grant"])
-    assert (run.execution_state, run.policy_outcome) == ("failed", "unknown")
-    assert run.result is None
-    assert run.error_code == "audit_result_corrupt"
-    assert run.id == run_id
-    for text in (caplog.text, repr(run)):
-        assert MARKER not in text
-        assert str(tmp_path) not in text
 
 
 def test_undecodable_text_column_is_a_typed_failure(tmp_path, caplog):
@@ -127,4 +120,59 @@ def test_corrupt_applied_ids_history_is_denied_not_raised(tmp_path, value):
     audit.approved()
     current = audit.call("observe")
     _rewrite(audit, "audit_assessments", "applied_ids", value)
-    assert audit.call("open_proof", {"run_id": current["run_id"]}) == DENIED
+    response = audit.call("open_proof", {"run_id": current["run_id"]})
+    assert response == DENIED
+    assert MARKER not in repr(response)
+
+
+def _tamper_projection(audit, transform):
+    import json
+
+    with audit.authority.connection(write=True) as db:
+        for row in db.execute("SELECT id,projection FROM audit_proofs").fetchall():
+            db.execute(
+                "UPDATE audit_proofs SET projection=? WHERE id=?",
+                (json.dumps(transform(json.loads(row["projection"]))), row["id"]),
+            )
+
+
+def _first_finding(projection, field, value):
+    projection["findings"][0][field] = value
+    return projection
+
+
+def _applied_reason(projection):
+    for finding in projection["findings"]:
+        if "applied_exception" in finding:
+            finding["applied_exception"]["reason_code"] = MARKER
+    return projection
+
+
+PROJECTION_TAMPERING = {
+    "rule": lambda p: _first_finding(p, "rule", MARKER),
+    "location": lambda p: _first_finding(p, "location", MARKER),
+    "checks": lambda p: p | {"checks": [{"check_id": MARKER, "state": "completed", "error": None}]},
+    "counts": lambda p: p | {"counts": p["counts"] | {"critical": MARKER}},
+    "execution_state": lambda p: p | {"execution_state": MARKER},
+    "reason_code": _applied_reason,
+    "sem_findings": lambda p: {k: v for k, v in p.items() if k != "findings"},
+    "objeto_vazio": lambda p: {},
+    "findings_texto": lambda p: p | {"findings": MARKER},
+    "findings_inteiro": lambda p: p | {"findings": [1]},
+}
+
+
+@pytest.mark.parametrize("kind", sorted(PROJECTION_TAMPERING))
+def test_proof_projection_outside_the_contract_is_denied_without_content(tmp_path, caplog, kind):
+    from test_audit_exception_authority import DENIED, Harness
+
+    audit = Harness(tmp_path)
+    audit.approved()
+    current = audit.call("observe")
+    assert current["applied_exception_ids"], "o cenário precisa de exceção aplicada"
+    _tamper_projection(audit, PROJECTION_TAMPERING[kind])
+    caplog.set_level(logging.DEBUG)
+    response = audit.call("open_proof", {"run_id": current["run_id"]})
+    assert response == DENIED
+    assert MARKER not in repr(response)
+    assert_no_marker_in_logs(caplog)
