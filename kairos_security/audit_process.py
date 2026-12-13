@@ -147,53 +147,78 @@ def validate_audit_result(result, *, legacy: bool = False, findings_optional: bo
     versões vigentes. Resultado novo do coletor é validado estrito: campo
     presente e versões vigentes.
     """
+    _validate_result_keys(result, missing_allowed=legacy or findings_optional)
+    _validate_header(result, legacy=legacy)
+    _validate_checks(result["checks"], legacy=legacy)
+    counts = result["counts"]
+    _validate_counts(counts)
+    if "findings" in result:
+        _validate_findings(result["findings"], counts)
+    return result
+
+
+def _validate_result_keys(result, *, missing_allowed: bool) -> None:
+    """Conjunto exato de chaves; sem ``findings`` só quando o modo permite."""
     keys = set(result) if type(result) is dict else None
-    missing_allowed = legacy or findings_optional
-    if keys != _RESULT_KEYS and not (missing_allowed and keys == _RESULT_KEYS - {"findings"}):
+    if keys == _RESULT_KEYS:
+        return
+    if not (missing_allowed and keys == _RESULT_KEYS - {"findings"}):
         raise _invalid()
 
-    def version_ok(value, current):
-        if value == current and type(value) is type(current):
-            return True
-        return legacy and type(current) is int and type(value) is int and 0 < value <= current
 
+def _version_ok(value, current, *, legacy: bool) -> bool:
+    """Versão vigente; com ``legacy``, também uma versão inteira anterior."""
+    if value == current and type(value) is type(current):
+        return True
+    return legacy and type(current) is int and type(value) is int and 0 < value <= current
+
+
+def _validate_header(result, *, legacy: bool) -> None:
+    """Versões de perfil e política, limiar e cobertura."""
     if (
-        not version_ok(result["profile_version"], PROFILE_VERSION)
-        or not version_ok(result["policy_version"], AUDIT_POLICY_VERSION)
+        not _version_ok(result["profile_version"], PROFILE_VERSION, legacy=legacy)
+        or not _version_ok(result["policy_version"], AUDIT_POLICY_VERSION, legacy=legacy)
         or type(result["threshold"]) is not str
         or result["threshold"] not in {s.value for s in Severity}
         or type(result["coverage_complete"]) is not bool
     ):
         raise _invalid()
-    checks = result["checks"]
+
+
+def _validate_checks(checks, *, legacy: bool) -> None:
+    """Um registro por check esperado, sem repetição."""
     if type(checks) is not list or len(checks) != len(_CHECK_IDS):
         raise _invalid()
-    seen = set()
+    seen: set[str] = set()
     for check in checks:
-        if type(check) is not dict or set(check) != {"id", "state", "error", "detector_version"}:
-            raise _invalid()
-        cid = check["id"]
-        if type(cid) is not str or cid not in _CHECK_IDS or cid in seen:
-            raise _invalid()
-        seen.add(cid)
-        if type(check["state"]) is not str or check["state"] not in {s.value for s in CheckState}:
-            raise _invalid()
-        if check["error"] is not None and (
-            type(check["error"]) is not str or check["error"] not in {e.value for e in CheckError}
-        ):
-            raise _invalid()
-        if not version_ok(check["detector_version"], scanner.DETECTOR_VERSIONS.get(cid)):
-            raise _invalid()
-    counts = result["counts"]
+        _validate_check(check, seen, legacy=legacy)
+
+
+def _validate_check(check, seen: set[str], *, legacy: bool) -> None:
+    if type(check) is not dict or set(check) != {"id", "state", "error", "detector_version"}:
+        raise _invalid()
+    cid = check["id"]
+    if type(cid) is not str or cid not in _CHECK_IDS or cid in seen:
+        raise _invalid()
+    seen.add(cid)
+    if type(check["state"]) is not str or check["state"] not in {s.value for s in CheckState}:
+        raise _invalid()
+    error = check["error"]
+    if error is not None and (type(error) is not str or error not in {e.value for e in CheckError}):
+        raise _invalid()
+    if not _version_ok(
+        check["detector_version"], scanner.DETECTOR_VERSIONS.get(cid), legacy=legacy
+    ):
+        raise _invalid()
+
+
+def _validate_counts(counts) -> None:
     if (
         type(counts) is not dict
         or set(counts) != {s.value for s in Severity}
         or not all(_is_count(v) for v in counts.values())
     ):
         raise _invalid()
-    if "findings" in result:
-        _validate_findings(result["findings"], counts)
-    return result
 
 
 def _validate_findings(findings, counts) -> None:
