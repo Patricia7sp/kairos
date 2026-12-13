@@ -1,0 +1,107 @@
+"""3ª rodada do PR #183: cadastro preso à montagem, episódio novo na ativação,
+destino de entrega obrigatório e mutações sobreviventes da ponte."""
+
+import asyncio
+import time
+from threading import Event
+
+import test_cron_audit_broker as base
+from test_audit_service import PRINCIPAL
+from test_cron_audit_broker import _serve
+from test_cron_audit_broker_review import _key, _params, _slow
+
+from kairos_cron.audit_bridge import AuditBridge
+from kairos_cron.scheduler import Scheduler
+from kairos_cron.security_monitor import security_status
+from kairos_runtime.client import RuntimeClient
+
+#: Fixture da suíte da ponte (autoridade, `AuditService` e SQLite reais).
+broker = base.broker
+
+
+def _tick(broker, now, llm, *, bridge=None):
+    async def run():
+        served = bridge or AuditBridge.configured(broker.home, grace=30)
+        _host, server = await _serve(broker.home, served)
+        try:
+            await Scheduler(broker.home, llm, audit_process="web").tick(now=now)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(run())
+    return security_status(broker.store.get(broker.job["id"]))
+
+
+def _move_registration(broker):
+    """Simula o broker recriado ou o host reiniciado: o cadastro gravado pertence
+    a outra identidade de montagem (boot, namespace, montagem)."""
+    with broker.authority.connection(write=True) as db:
+        db.execute(
+            "UPDATE projects SET catalog_identity='outro-boot:1:2:3:4' WHERE id=?",
+            (broker.selectors["project"],),
+        )
+
+
+def _new_grant(broker):
+    return broker.authority.grant(
+        PRINCIPAL,
+        broker.selectors["project"],
+        broker.selectors["revision"],
+        expires=int(time.time()) + 120,
+    )
+
+
+# -- 3. mutações sobreviventes da ponte -----------------------------------
+
+
+def test_chave_conhecida_resolve_o_grant_de_novo(broker):
+    entered, release = Event(), Event()
+
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=0.2)
+        bridge.backend.service._run_snapshot = _slow(entered, release)
+        _host, server = await _serve(broker.home, bridge)
+        client = RuntimeClient(broker.home / "run" / "runtime.sock")
+        key = _key(11)
+        try:
+            assert (await client.audit_collect(**_params(broker, key)))["outcome"] == "pending"
+            release.set()
+            await asyncio.wait_for(asyncio.shield(bridge._tasks[key]), 30)
+            broker.authority.revoke(broker.selectors["grant"])  # grant some
+            return await client.audit_collect(**_params(broker, key))
+        finally:
+            release.set()
+            await client.aclose()
+            server.close()
+            await server.wait_closed()
+
+    answer = asyncio.run(run())
+    assert answer == {"outcome": "failure", "code": "authority_denied", "run_id": None}
+
+
+def test_pedido_guardado_e_esquecido_depois_do_desfecho(broker):
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=30)
+        key = _key(12)
+        assert await bridge.admit(_params(broker, key)) is None
+        answer = await bridge.outcome(key)
+        return answer, dict(bridge._admitted), dict(bridge._tasks)
+
+    answer, admitted, tasks = asyncio.run(run())
+    assert answer["outcome"] == "run"
+    assert admitted == {} and tasks == {}
+
+
+def test_reserva_do_teto_volta_quando_a_admissao_e_recusada(broker):
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=30)
+        bridge.max_inflight = 1
+        refused = await bridge.admit(_params(broker, _key(13), activation_digest="f" * 64))
+        admitted = await bridge.admit(_params(broker, _key(14)))
+        await asyncio.gather(*bridge._tasks.values(), return_exceptions=True)
+        return refused, admitted
+
+    refused, admitted = asyncio.run(run())
+    assert refused["outcome"] == "failure"
+    assert admitted is None  # a vaga do teto voltou: a admissão seguinte entra
