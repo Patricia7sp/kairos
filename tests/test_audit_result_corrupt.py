@@ -232,3 +232,41 @@ def test_proof_projection_outside_the_contract_is_denied_without_content(tmp_pat
     assert response == DENIED
     assert MARKER not in repr(response)
     assert_no_marker_in_logs(caplog)
+
+
+@pytest.mark.parametrize("error", [KeyError, TypeError])
+def test_dispatcher_turns_unexpected_shape_errors_into_denial(tmp_path, monkeypatch, error):
+    from test_audit_exception_authority import DENIED, Harness
+
+    from kairos_security import audit_exceptions
+
+    audit = Harness(tmp_path)
+    proof = audit.call("observe")
+
+    def broken(*args, **kwargs):
+        raise error(MARKER)
+
+    monkeypatch.setattr(audit_exceptions, "open_proof", broken)
+    response = audit.call("open_proof", {"run_id": proof["run_id"]})
+    assert response == DENIED and MARKER not in repr(response)
+
+
+def test_security_conclusion_with_corrupt_child_result_is_inconclusive(tmp_path):
+    from test_multiagent_audit_flow import CLEAN, _scenario
+
+    from kairos_state import connect
+
+    scenario = _scenario(tmp_path, CLEAN)
+    child = scenario.delegate()
+    scenario.coordinator_ends()
+    with closing(connect(scenario.state)) as db, db:
+        db.create_function("kairos_audit_writer", 0, lambda: 1)
+        db.execute(
+            "UPDATE audit_runs SET result_json=? WHERE id=?",
+            (CORRUPTIONS["json_truncado"], child.audit_run_id),
+        )
+    conclusion = scenario.conclusion()
+    assert conclusion.verdict == "inconclusive"
+    assert [cause for _task, cause in conclusion.causes] == ["audit_result_corrupt"]
+    assert conclusion.references == ()
+    assert MARKER not in repr(conclusion)
