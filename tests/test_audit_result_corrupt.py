@@ -222,7 +222,11 @@ PROJECTION_TAMPERING = {
     "objeto_vazio": lambda p: {},
     "findings_texto": lambda p: p | {"findings": MARKER},
     "findings_inteiro": lambda p: p | {"findings": [1]},
+    "campo_extra_projecao": lambda p: p | {"extra": MARKER},
+    "campo_extra_achado": lambda p: _first_finding(p, "extra", MARKER),
 }
+#: Identificador bem formado, mas fora do catálogo: só o vocabulário o barra.
+LEAK_ID = "marca_vazada_91c2"
 
 
 @pytest.mark.parametrize("kind", sorted(PROJECTION_TAMPERING))
@@ -238,7 +242,8 @@ def test_proof_projection_outside_the_contract_is_denied_without_content(tmp_pat
     response = audit.call("open_proof", {"run_id": current["run_id"]})
     assert response == DENIED
     assert MARKER not in repr(response)
-    assert_no_marker_in_logs(caplog)
+    assert LEAK_ID not in repr(response)
+    assert_no_marker_in_logs(caplog, LEAK_ID)
 
 
 @pytest.mark.parametrize("error", [KeyError, TypeError])
