@@ -364,3 +364,87 @@ def test_runtime_retains_configured_worker_image_without_exposing_host_resources
     dependencies = services["runtime-broker"]["depends_on"]
     assert dependencies["runtime-worker-image"]["condition"] == "service_started"
     assert dependencies["kairos"]["condition"] == "service_healthy"
+
+
+def _compose_config(*files, env):
+    command = ["docker", "compose"]
+    for name in files:
+        command += ["-f", str(ROOT / name)]
+    result = subprocess.run(
+        [*command, "--profile", "agent-runtime", "config"],
+        cwd=ROOT,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return yaml.safe_load(result.stdout)["services"]
+
+
+def test_ancora_de_auditoria_e_opt_in_so_no_broker_e_gravavel(tmp_path):
+    """E1.7-impl: a âncora vai só ao broker, gravável (trava e selo), por overlay."""
+    env = {
+        **os.environ,
+        "KAIROS_RUNTIME_EXTERNAL": "1",
+        "KAIROS_DOCKER_GID": "983",
+        "KAIROS_AUDIT_ANCHOR_HOST": str(tmp_path),
+    }
+    base = _compose_config("compose.yaml", env=env)
+    assert all(m["target"] != "/opt/audit-anchor" for m in base["runtime-broker"]["volumes"])
+    assert "KAIROS_AUDIT_ANCHOR" not in base["runtime-broker"]["environment"]
+
+    services = _compose_config("compose.yaml", "compose.audit-anchor.yaml", env=env)
+    broker, app = services["runtime-broker"], services["kairos"]
+    mounts = {m["target"]: m for m in broker["volumes"]}
+    anchor = mounts.pop("/opt/audit-anchor")
+    assert anchor["source"] == str(tmp_path)
+    assert anchor["type"] == "bind" and not anchor.get("read_only", False)
+    assert anchor.get("bind", {}).get("create_host_path", False) is False
+    assert broker["environment"]["KAIROS_AUDIT_ANCHOR"] == "/opt/audit-anchor"
+    # Fora do KAIROS_HOME (o guard recusa âncora dentro dos backups).
+    assert not anchor["target"].startswith(broker["environment"]["KAIROS_HOME"])
+    assert mounts == {m["target"]: m for m in base["runtime-broker"]["volumes"]}
+    # A aplicação Web não recebe âncora nem autoridade.
+    assert all(m["target"] != "/opt/audit-anchor" for m in app.get("volumes", []))
+    for name in ("KAIROS_AUDIT_ANCHOR", "KAIROS_PROJECT_AUTHORITY_HOME"):
+        assert name not in app["environment"]
+
+
+def test_ancora_de_auditoria_exige_o_diretorio_do_host():
+    env = {**os.environ, "KAIROS_RUNTIME_EXTERNAL": "1", "KAIROS_DOCKER_GID": "983"}
+    env.pop("KAIROS_AUDIT_ANCHOR_HOST", None)
+    result = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-f",
+            str(ROOT / "compose.yaml"),
+            "-f",
+            str(ROOT / "compose.audit-anchor.yaml"),
+            "--profile",
+            "agent-runtime",
+            "config",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0 and "KAIROS_AUDIT_ANCHOR_HOST" in result.stderr
+
+
+def test_ancora_sobrevive_ao_overlay_do_worker_admin(tmp_path):
+    env = {
+        **os.environ,
+        "KAIROS_RUNTIME_EXTERNAL": "1",
+        "KAIROS_AUDIT_ANCHOR_HOST": str(tmp_path / "ancora"),
+        "KAIROS_WORKER_ADMIN_CHANNEL": str(tmp_path),
+        "KAIROS_WORKER_ADMIN_IMAGE": "sha256:" + "a" * 64,
+        "KAIROS_WORKER_ADMIN_BROKER_IMAGE": "sha256:" + "c" * 64,
+        "KAIROS_WORKER_ADMIN_SCOPE": "b" * 32,
+    }
+    services = _compose_config(
+        "compose.yaml", "compose.worker-admin.yaml", "compose.audit-anchor.yaml", env=env
+    )
+    mounts = {m["target"] for m in services["runtime-broker"]["volumes"]}
+    assert {"/opt/audit-anchor", "/worker-admin"} <= mounts
