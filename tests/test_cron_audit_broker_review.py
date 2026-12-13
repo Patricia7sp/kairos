@@ -17,6 +17,7 @@ from kairos_cron.audit_bridge import AuditBridge, decode_outcome
 from kairos_cron.scheduler import Scheduler
 from kairos_cron.security_monitor import occurrence_key, security_status
 from kairos_runtime.client import RuntimeClient
+from kairos_runtime.errors import RuntimeErrorInfo
 
 #: Fixture da suíte da ponte (autoridade, `AuditService` e SQLite reais).
 broker = base.broker
@@ -255,6 +256,69 @@ def test_ancora_configurada_e_inutilizavel_desliga_a_ponte_com_log(
             os.chmod(anchor, 0o700)
     assert "âncora de auditoria" in caplog.text
     assert str(anchor) not in caplog.text
+
+
+# -- 7. mutações sobreviventes ----------------------------------------------
+
+
+def test_admissao_compartilha_a_cerca_com_operacoes_de_sessao(broker):
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=30)
+        host, server = await _serve(broker.home, bridge)
+        held, release = asyncio.Event(), asyncio.Event()
+
+        async def session_operation():
+            async with host.mutations.shared():
+                held.set()
+                await release.wait()
+
+        owner = asyncio.create_task(session_operation())
+        try:
+            await held.wait()
+            async with asyncio.timeout(20):
+                await Scheduler(broker.home, Service(), audit_process="web").tick(now=_due(broker))
+            return bridge.served
+        finally:
+            release.set()
+            await owner
+            server.close()
+            await server.wait_closed()
+
+    assert asyncio.run(run()) == 1
+
+
+def test_pedido_com_campo_extra_e_recusado(broker):
+    async def run():
+        bridge = AuditBridge.configured(broker.home, grace=5)
+        _host, server = await _serve(broker.home, bridge)
+        client = RuntimeClient(broker.home / "run" / "runtime.sock")
+        try:
+            with pytest.raises(RuntimeErrorInfo):
+                await client._call(
+                    "audit.collect", {**_params(broker, _key(3)), "grant": "gr_" + "0" * 64}
+                )
+            return len(bridge._tasks)
+        finally:
+            await client.aclose()
+            server.close()
+            await server.wait_closed()
+
+    assert asyncio.run(run()) == 0
+
+
+def test_broker_sem_ponte_e_indisponivel_e_nao_espera(broker):
+    async def run():
+        _host, server = await _serve(broker.home, None)
+        try:
+            await Scheduler(broker.home, Service(), audit_process="web").tick(now=_due(broker))
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(run())
+    status = security_status(broker.store.get(broker.job["id"]))
+    assert status["last_outcome"] == "collection_failed"
+    assert status["summary"]["failure"] == "audit_unavailable"
 
 
 # -- 8. broker morto no meio da coleta não prende a vaga --------------------
