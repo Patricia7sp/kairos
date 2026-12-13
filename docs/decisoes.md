@@ -2852,8 +2852,13 @@ quando um chamador fornece a observação ou o snapshot.
 
 ### Integração (E1.3-int)
 
-`SERVICE_PROFILES` (`kairos_security/policy.py`) é a fonte única dos perfis
-que o `AuditService` executa. Hoje ela tem só `snapshot_static`. Dela derivam:
+`kairos_security/profiles.py` é a fonte única dos perfis que o `AuditService`
+executa. Hoje ela tem só `snapshot_static`. O módulo não tem importações, para
+que a partida da CLI não carregue modelos, auditor nem `kairos_tools`; o
+`__init__` do pacote carrega os nomes públicos sob demanda.
+`SERVICE_PROFILES` (`kairos_security/policy.py`) deriva dela. Serviço,
+coletor, ponte e monitor desempacotam o conjunto, então anunciar um perfil sem
+ligá-los falha na importação. Da fonte única derivam:
 
 - a disponibilidade das propostas do monitor;
 - o perfil aceito por `validate_security_monitor`;
@@ -2866,12 +2871,20 @@ A Web já recusava qualquer monitor de auditoria, que só nasce pelo
 Os dois perfis seguem desligados, e isso é deliberado. Ligar qualquer um
 exige decisões ainda abertas:
 
-- **`runtime_config`.** O `AuditService` roda no broker, que não tem acesso ao
-  Docker (desenho da E2). Só o administrador de workers, outro processo com
-  outro UID, inspeciona containers. O protocolo dele (`ready`, `create`,
-  `status`, `remove`) devolve somente o estado e o AppArmor. Uma recusa por
-  política (`refused`) e uma falha de infraestrutura (`unavailable`) não
-  trazem a inspeção. Ligar o perfil exige:
+- **`runtime_config`.** O `AuditService` roda no broker. O acesso do broker ao
+  Docker depende da topologia:
+  - No `compose.yaml` base, o broker é confiável e administra os workers
+    diretamente: tem o grupo do Docker (`group_add`) e monta
+    `/var/run/docker.sock`.
+  - Com o overlay `compose.worker-admin.yaml` (runtime Docker mediado), o
+    `group_add` é zerado e o socket sai do broker. Só o administrador de
+    workers, outro processo com outro UID, inspeciona containers.
+
+  A ligação precisa valer na topologia mediada. Por isso o perfil não pode
+  depender do socket do broker, e o canal do administrador é necessário. O
+  protocolo dele (`ready`, `create`, `status`, `remove`) devolve somente o
+  estado e o AppArmor. Uma recusa por política (`refused`) e uma falha de
+  infraestrutura (`unavailable`) não trazem a inspeção. Ligar o perfil exige:
   1. **Canal privilegiado.** Acrescentar ao administrador uma operação de
      inspeção que devolva a observação sanitizada, com os campos da
      `WorkerPolicy`. A alternativa é aceitar como observação o atestado do
@@ -2898,7 +2911,7 @@ exige decisões ainda abertas:
 
   A ligação fica para quando a fonte de advisories for decidida.
 
-Quando um perfil for ligado, ele entra em `SERVICE_PROFILES`, e os testes de
+Quando um perfil for ligado, ele entra em `kairos_security/profiles.py`, e os testes de
 anúncio passam a exigir a proposta e o monitor correspondentes. A
 compatibilidade com os resultados gravados (modo legado de
 `validate_audit_result`, base do monitor e projeção da exceção) precisa ser
