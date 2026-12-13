@@ -18,7 +18,6 @@ from kairos_filesystem.contract import (
     TreeCapture,
     TreeEntry,
     TreeLimits,
-    same_handle,
     valid_handle,
 )
 from kairos_filesystem.descriptors import (
@@ -94,10 +93,15 @@ def _metadata(fd: int, mount: int) -> os.stat_result:
 
 
 def same_inode(fd: int, value: os.stat_result, entry: TreeEntry) -> bool:
-    """`fd` (com `value = fstat(fd)`) é o mesmo inode físico registrado em `entry`."""
-    return (value.st_dev, value.st_ino) == (entry.device, entry.inode) and same_handle(
-        entry_handle(fd), entry.handle
-    )
+    """`fd` (com `value = fstat(fd)`) é o mesmo inode físico registrado em `entry`.
+
+    Prova sem handle (anterior a ele) recai em (dispositivo, inode). Prova com
+    handle exige o mesmo handle no descritor: se ele não tem, é outro inode, não
+    uma comparação rebaixada.
+    """
+    if (value.st_dev, value.st_ino) != (entry.device, entry.inode):
+        return False
+    return entry.handle is None or entry_handle(fd) == entry.handle
 
 
 def entry_handle(fd: int) -> str | None:

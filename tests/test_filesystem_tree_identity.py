@@ -149,3 +149,29 @@ class RecreatedTreeConsumerTests(unittest.TestCase):
             self.assertTrue(_same_root(current, current))
 
         self.attempts(lambda: capture_source(self.target), check)
+
+
+class SameInodeTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / "arvore").mkdir()
+        (self.root / "arvore" / "SKILL.md").write_bytes(b"x")
+        self.fd = os.open(self.root / "arvore", os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, self.fd)
+        value = os.fstat(self.fd)
+        self.value = value
+        self.base = TreeEntry("", "directory", 0o700, 0, None, value.st_dev, value.st_ino, 1)
+
+    def test_proof_with_handle_against_descriptor_without_one_is_different(self):
+        from unittest.mock import patch
+
+        from kairos_filesystem import tree
+
+        proven = replace(self.base, handle="0800000001000000" + "00" * 8)
+        with patch.object(tree, "entry_handle", return_value=None):
+            self.assertFalse(tree.same_inode(self.fd, self.value, proven))
+
+    def test_legacy_proof_without_handle_still_matches(self):
+        from kairos_filesystem.tree import same_inode
+
+        self.assertTrue(same_inode(self.fd, self.value, self.base))
