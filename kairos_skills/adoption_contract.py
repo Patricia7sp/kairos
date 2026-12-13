@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from kairos_domain.ownership import Actor
+from kairos_filesystem.contract import valid_handle
 from kairos_skills.mutation_contract import (
     SkillMutationState,
     require,
@@ -55,6 +56,9 @@ class SkillAdoptionDraft:
     inode: int
     installation_source: str
     snapshot_id: str
+    # Handle da raiz do snapshot da adoção; não é coluna do ledger: é lido do snapshot
+    # ao carregar o registro e comparado só onde a identidade da raiz importa.
+    root_handle: str | None = field(default=None, compare=False)
 
     def __post_init__(self):
         validate_actor(self.actor)
@@ -72,6 +76,7 @@ class SkillAdoptionDraft:
         )
         require(type(self.device) is int and 0 <= self.device < 2**64)
         require(type(self.inode) is int and 0 < self.inode < 2**64)
+        require(valid_handle(self.root_handle))
         require(
             type(self.installation_source) is str
             and self.installation_source in INSTALLATION_SOURCES

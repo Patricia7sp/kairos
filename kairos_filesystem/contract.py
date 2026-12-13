@@ -105,6 +105,8 @@ def persisted_dict_factory(*, handles: bool = True):
         value = dict(pairs)
         if set(value) == ENTRY_FIELDS and (not handles or value["handle"] is None):
             del value["handle"]
+        # InstallationProof: o handle da raiz vem dos registros, nunca é gravado.
+        value.pop("root_handle", None)
         return value
 
     return factory

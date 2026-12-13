@@ -677,6 +677,52 @@ migrate(db)
                 read()
             self.assertEqual(caught.exception.kind, "corrupt")
 
+    def handled(self, handle, inode=2):
+        """capture() com handle na raiz: a mesma raiz numérica, inodes físicos distintos."""
+        value = capture(inode)
+        root = dataclasses.replace(value.entries[0], handle="0800000001000000" + handle * 8)
+        return TreeCapture((root, *value.entries[1:]), value.contents)
+
+    def adopt_with(self, repository, snapshot, **changes):
+        draft = self.adopt_draft(inode=snapshot.entries[0].inode, **changes)
+        repository.prepare_adopt(draft, snapshot)
+        return self.common.finish(draft.operation_id, SkillMutationState.COMMITTED)
+
+    def test_recorded_link_to_the_installation_survives_a_later_handle_check(self):
+        """Ledger anterior: a readoção ligou à instalação por (dev, ino), com outro handle."""
+        repository = self.modern()
+        migrate(self.db)
+        first = self.adopt_with(repository, self.handled("aa"))
+        repository.commit_unadopt(self.unadopt_draft(first))
+        linked = self.adopt_with(
+            repository, self.handled("bb"), installation_id=first.draft.installation_id
+        )
+        current = self.common.current_installation(linked.name)
+        self.assertEqual(current.operation_id, first.draft.installation_id)
+        self.assertIsNotNone(read_skill_repository(self.db, self.home))
+
+    def test_removal_proof_of_another_physical_root_is_refused_before_writing(self):
+        repository = self.modern()
+        migrate(self.db)
+        adopted = self.adopt_with(repository, self.handled("aa"))
+        current = self.common.current_installation(adopted.name)
+        self.assertEqual(current.root_handle, "0800000001000000" + "aa" * 8)
+
+        def removal(handle):
+            return self.tree_draft(
+                name=adopted.name,
+                provenance=Provenance.USER,
+                proof=TreeCapture(self.handled(handle).entries, None),
+                adoption=current.adoption,
+                installation_source=adopted.draft.installation_source,
+            )
+
+        before = canonical_rows(self.db)
+        with self.assertRaises(SkillMutationError):
+            self.common.prepare_remove(removal("bb"), self.handled("bb"))
+        self.assertEqual(canonical_rows(self.db), before)
+        self.common.prepare_remove(removal("aa"), self.handled("aa"))
+
     def test_preexisting_independent_grant_cannot_be_adopted_or_revoked(self):
         repository = self.modern()
         creation = creation_draft(self.home)

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, replace
 
 from kairos_domain.ownership import Actor, Provenance
+from kairos_filesystem.contract import same_handle
 from kairos_skills.adoption_contract import (
     AdoptionAuthority,
     SkillAdoptionAction,
@@ -34,6 +35,7 @@ from kairos_skills.removal_contract import (
     SkillTreeAction,
     SkillTreeDraft,
     SkillTreeRecord,
+    same_installation_root,
 )
 from kairos_state.contention import Budget
 from kairos_state.skill_adoptions_schema import ADOPTION_TABLES, validate_adoption_schema
@@ -78,9 +80,17 @@ def authority_query(connection, query):
 
 def _adopt_installation(current, record, founders):
     draft = record.draft
-    same_root = current is not None and (current.device, current.inode) == (
-        draft.device,
-        draft.inode,
+    # Com o mesmo (dev, ino), a adoção é raiz nova só com prova: handles divergentes
+    # (árvore recriada no mesmo inode). Sem essa prova, continua sendo a instalação
+    # corrente, como antes; e um registro que já ligou à instalação corrente (ledgers
+    # decididos só por (dev, ino)) continua coerente.
+    same_root = (
+        current is not None
+        and (current.device, current.inode) == (draft.device, draft.inode)
+        and (
+            draft.installation_id == current.operation_id
+            or same_handle(current.root_handle, draft.root_handle)
+        )
     )
     if same_root:
         require(
@@ -99,6 +109,9 @@ def _adopt_installation(current, record, founders):
     adoption = AdoptionAuthority(draft.adoption_id, draft.installation_id, True)
     require(draft.adoption_id not in founders)
     founders[draft.adoption_id] = record
+    root_handle = draft.root_handle
+    if root_handle is None and same_root:
+        root_handle = current.root_handle
     return InstallationProof(
         draft.installation_id,
         Provenance.USER,
@@ -106,6 +119,7 @@ def _adopt_installation(current, record, founders):
         draft.inode,
         adoption,
         current.installation_source if same_root else None,
+        root_handle,
     ), same_root
 
 
@@ -172,6 +186,7 @@ def _publication_installation(current, record):
         installation_source="package_bundle"
         if record.provenance is Provenance.BUNDLED
         else "verified_acquisition",
+        root_handle=root.handle,
     )
 
 
@@ -245,7 +260,12 @@ def _project_committed_records(
             root = record.draft.proof.entries[0]
             adoption = _restore_adoption(removed, record, adoption)
             current = InstallationProof(
-                record.operation_id, record.provenance, root.device, root.inode, adoption
+                record.operation_id,
+                record.provenance,
+                root.device,
+                root.inode,
+                adoption,
+                root_handle=root.handle,
             )
             _clear_linked_adoption_tombstone(removed, adopted_removals)
             removed = None
@@ -788,8 +808,8 @@ class SkillMutationRepository:
                             current is not None
                             and (current.adoption is None or current.adoption.active)
                             and current.adoption == draft.adoption
-                            and (current.provenance, current.device, current.inode)
-                            == (draft.provenance, root.device, root.inode)
+                            and current.provenance == draft.provenance
+                            and same_installation_root(current, root)
                         ),
                         "A instalação não tem a prova corrente exigida.",
                     )
