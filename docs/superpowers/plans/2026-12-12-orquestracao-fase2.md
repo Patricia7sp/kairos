@@ -422,6 +422,8 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 
 - **#187 (`feat/descoberta-gratuitos`, da usuária)** entrou na `main` em `013a0fa` (modelos gratuitos do OpenRouter no Chat).
 
+- **13/12 08:57 UTC (retomada automática):** a `main` está em `013a0fa` (#187), com CI e deploy verdes, gate `OK` e `/api/health` ok. #188 (FD-3) aprovado, com o CI da branch atualizada em execução e merge com backup prévio em seguida. PR #189 (`feat/fixar-chat`) é de outra sessão. Nenhum agente ativo, e nada a despachar: os demais itens dependem de decisões da usuária.
+
 ## Como retomar
 
 1. `git fetch origin` e conferir `origin/main` contra a primeira linha deste arquivo.
