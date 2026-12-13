@@ -427,6 +427,7 @@ def test_ancora_de_auditoria_exige_o_diretorio_do_host():
         ],
         cwd=ROOT,
         env=env,
+        check=False,
         capture_output=True,
         text=True,
     )
