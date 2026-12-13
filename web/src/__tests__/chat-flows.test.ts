@@ -154,6 +154,19 @@ const flush = async () => {
   await Promise.resolve();
 };
 
+beforeEach(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true, value() { this.open = true; },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true, value() {
+      if (!this.open) return;
+      this.open = false;
+      this.dispatchEvent(new Event("close"));
+    },
+  });
+});
+
 describe("fluxos reais do Chat", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
@@ -167,12 +180,6 @@ describe("fluxos reais do Chat", () => {
       return 1;
     });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
-    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-      configurable: true, value() { this.open = true; },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, "close", {
-      configurable: true, value() { this.open = false; },
-    });
   });
 
   afterEach(() => {
@@ -1375,8 +1382,135 @@ describe("menu de ações da conversa", () => {
     expect(menus).toHaveLength(1);
     expect(menus[0]!.getAttribute("data-session-menu")).toBe("existing-session");
     expect([...root.querySelectorAll("[data-menu-action]")].map((b) => b.textContent))
-      .toEqual(expect.arrayContaining(["Fixar", "Renomear", "Compartilhar", "Arquivar", "Excluir"]));
+      .toEqual(expect.arrayContaining(["Fixar", "Renomear", "Compartilhar", "Exportar…", "Arquivar", "Excluir"]));
     cleanup();
+  });
+
+  describe("exportação pelo histórico", () => {
+    const target = { ...oldSession, id: "target", title: "Plano <semanal>" };
+    const confirmed = detail({ ...target, title: "Plano atualizado" });
+    const messages = [
+      { role: "user", content: "Primeira linha\nSegunda linha" },
+      { role: "tool", tool_name: "consulta", content: { resultado: "olá" } },
+    ];
+    const payload = { session_id: target.id, execution_kind: "model", messages };
+
+    async function openExport(overrides?: BackendOptions["overrides"]) {
+      const { root, cleanup, backend } = await mountExisting({
+        sessions: [oldSession, target], details: { [oldSession.id]: detail(oldSession), target: confirmed },
+        messages: { [oldSession.id]: [{ role: "assistant", content: "Conversa ativa" }], target: messages },
+        overrides,
+      });
+      document.body.append(root);
+      const downloads: string[] = [];
+      const createUrl = vi.fn((_blob: Blob) => "blob:export");
+      const revokeUrl = vi.fn();
+      vi.stubGlobal("URL", class extends URL {
+        static createObjectURL = createUrl;
+        static revokeObjectURL = revokeUrl;
+      });
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push(this.download);
+      });
+      const input = root.querySelector("textarea")!;
+      input.value = "Rascunho local";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      const menu = root.querySelector<HTMLDetailsElement>('[data-session-menu="target"]')!;
+      menu.querySelector("summary")!.click();
+      menu.querySelector<HTMLButtonElement>('[data-menu-action="export"]')!.click();
+      const dialog = root.querySelector<HTMLDialogElement>("dialog[open]")!;
+      expect(dialog.textContent).toContain(target.title);
+      const json = dialog.querySelector<HTMLButtonElement>("[data-exportar-sessao]")!;
+      const markdown = dialog.querySelector<HTMLButtonElement>("[data-exportar-markdown]")!;
+      return { root, cleanup, backend, downloads, createUrl, revokeUrl, input, dialog, json, markdown };
+    }
+
+    it.each(["json", "md"])("baixa o %s confirmado da outra conversa sem trocar de sessão", async (extension) => {
+      const { root, cleanup, downloads, createUrl, revokeUrl, input, dialog, json, markdown } = await openExport();
+      (extension === "json" ? json : markdown).click();
+      await vi.waitFor(() => expect(revokeUrl).toHaveBeenCalledWith("blob:export"));
+      expect(downloads).toEqual([`kairos-session-target.${extension}`]);
+      const reader = new FileReader();
+      const content = await new Promise<string>((resolve, reject) => {
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(createUrl.mock.calls[0]![0]);
+      });
+      if (extension === "json") {
+        expect(JSON.parse(content)).toEqual({ session: confirmed, messages });
+      } else {
+        expect(content).toContain("# Plano atualizado");
+        expect(content).toContain("Primeira linha\nSegunda linha");
+        expect(content).toContain("## tool (consulta)");
+        expect(content).toContain(JSON.stringify(messages[1]!.content, null, 2));
+        expect(content).not.toContain("Conversa ativa");
+        expect(content).not.toContain(input.value);
+      }
+      expect(dialog.open).toBe(false);
+      expect(root.querySelector("[data-chat-messages]")!.textContent).toContain("Conversa ativa");
+      expect(location.hash).toBe("#/chat?session=existing-session");
+      expect(input.value).toBe("Rascunho local");
+      cleanup();
+    });
+
+    it.each([
+      ["detalhe de outra sessão", { ...confirmed, id: "outra" }, payload],
+      ["sessão arquivada", { ...confirmed, archived: true }, payload],
+      ["sessão runtime", { ...confirmed, execution_kind: "agent_runtime" }, payload],
+      ["transcrição sem ID", confirmed, { messages, execution_kind: "model" }],
+      ["transcrição de outra sessão", confirmed, { ...payload, session_id: "outra" }],
+      ["transcrição runtime", confirmed, { ...payload, execution_kind: "agent_runtime" }],
+      ["mensagens inválidas", confirmed, { ...payload, messages: {} }],
+    ] as const)("recusa %s e libera nova tentativa", async (_, session, transcript) => {
+      const { cleanup, dialog, json, markdown, createUrl } = await openExport((path) => {
+        if (path === "/api/sessions/target") return jsonResponse(session);
+        if (path === "/api/sessions/target/messages") return jsonResponse(transcript);
+      });
+      json.click();
+      await vi.waitFor(() => expect(dialog.textContent).toContain("Não foi possível exportar"));
+      expect(createUrl).not.toHaveBeenCalled();
+      expect(json.disabled || markdown.disabled).toBe(false);
+      cleanup();
+    });
+
+    it("tenta novamente após erro HTTP sem baixar em duplicidade", async () => {
+      let failed = false;
+      const { cleanup, dialog, markdown, json, downloads } = await openExport((path) => {
+        if (path === "/api/sessions/target/messages" && !failed) {
+          failed = true;
+          return jsonResponse({ error: "indisponível" }, 503);
+        }
+      });
+      markdown.click();
+      await vi.waitFor(() => expect(dialog.textContent).toContain("indisponível"));
+      expect(downloads).toEqual([]);
+      json.click();
+      markdown.click();
+      await vi.waitFor(() => expect(downloads).toEqual(["kairos-session-target.json"]));
+      cleanup();
+    });
+
+    it.each(["cancelar", "sair do Chat"])("descarta a resposta tardia ao %s", async (action) => {
+      const pending = deferred<Response>();
+      let signal: AbortSignal | null | undefined;
+      const { cleanup, dialog, json, markdown, createUrl } = await openExport((path, _, init) => {
+        if (path === "/api/sessions/target/messages") {
+          signal = init?.signal;
+          return pending.promise;
+        }
+      });
+      markdown.click();
+      expect(json.disabled && markdown.disabled).toBe(true);
+      if (action === "cancelar") dialog.querySelector<HTMLButtonElement>("[data-export-cancel]")!.click();
+      else cleanup();
+      expect(signal?.aborted).toBe(true);
+      const response = jsonResponse(payload);
+      pending.resolve(response);
+      await vi.waitFor(() => expect(response.bodyUsed).toBe(true));
+      expect(createUrl).not.toHaveBeenCalled();
+      expect(dialog.open).toBe(false);
+      cleanup();
+    });
   });
 
   it("fixa e desafixa outra conversa na ordem do servidor, preservando conversa, foco e rascunho", async () => {

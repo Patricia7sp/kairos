@@ -154,8 +154,8 @@ export const api = {
     const sufixo = params.toString();
     return request(`/api/sessions${sufixo ? "?" + sufixo : ""}`);
   },
-  sessao:    (id) => request(`/api/sessions/${encodeURIComponent(id)}`),
-  mensagens: (id) => request(`/api/sessions/${encodeURIComponent(id)}/messages`),
+  sessao:    (id, signal) => request(`/api/sessions/${encodeURIComponent(id)}`, { signal }),
+  mensagens: (id, signal) => request(`/api/sessions/${encodeURIComponent(id)}/messages`, { signal }),
   atualizarSessao: (id, campos) => request(`/api/sessions/${encodeURIComponent(id)}`, { method: "PATCH", body: campos }),
   renomearSessao: (id, displayName) => request(`/api/sessions/${encodeURIComponent(id)}`, { method: "PATCH", body: { display_name: displayName } }),
   excluirSessao: (id) => request(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),

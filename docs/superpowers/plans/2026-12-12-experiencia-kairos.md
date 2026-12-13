@@ -51,7 +51,7 @@ A consulta pública não testa inferência. A jornada em `qa/chat.spec.js`
 exercita a geração com transporte HTTP local e dados de teste para verificar
 a continuidade, a chave inválida e o filtro de preços contraditórios.
 
-### Fixação no histórico do chat em validação
+### Fixação no histórico integrada no [PR 189](https://github.com/Patricia7sp/kairos/pull/189)
 
 O menu de cada conversa comum permite [fixar e desafixar](../../providers-e-chat.md#fixar-uma-conversa)
 sem abrir a conversa. Usa a mesma seleção persistida da página **Conversas**.
@@ -61,6 +61,17 @@ A conversa ativa e o rascunho foram preservados nos dois casos.
 As capturas de [390 px](../reports/fixar-chat/390.png),
 [900 px](../reports/fixar-chat/900.png) e [1400 px](../reports/fixar-chat/1400.png)
 usam o provedor de teste local.
+
+### Exportação pelo histórico do chat
+
+A [exportação em Markdown e JSON](../../providers-e-chat.md#exportar-uma-conversa-pelo-chat)
+reutiliza os formatos da página **Conversas**. O teste em `qa/chat.spec.js`
+baixa os dois arquivos da conversa fixada depois de recarregar a página.
+Confere o conteúdo e verifica se a conversa aberta e o rascunho ficaram de fora.
+O Playwright confirmou o retorno do foco ao menu com dados do provedor de teste
+em [390 px](../reports/exportar-chat/390.png), [900 px](../reports/exportar-chat/900.png)
+e [1400 px](../reports/exportar-chat/1400.png).
+A exportação em PDF continua no ciclo de produtividade.
 
 ## Sequência de execução
 

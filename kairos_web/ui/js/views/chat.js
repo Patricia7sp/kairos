@@ -3,7 +3,7 @@
 import { api } from "../api.js";
 import { ChatClient, isProtectedChat } from "../chat-client.js";
 import { createModelPicker, modelPrice } from "./chat-picker.js";
-import { createChatHistory, sessionTitle, sessionsNavMarkup } from "./chat-history.js";
+import { createChatHistory, openChatExport, sessionTitle, sessionsNavMarkup } from "./chat-history.js";
 import {
   clearChatState, forgetSession, loadSearch, loadSelection, loadText, markPending, normalSession, pendingDelivery,
   rememberDraft, rememberSession, restoreRoute, storeSearch, storeText,
@@ -378,6 +378,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   let probeGeneration = 0;
   let refreshProtectedSelection;
   let historyPanel;
+  let exportDialog;
   const pinning = new Set();
   let handleEscape;
   const dispose = () => {
@@ -387,6 +388,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     probeGeneration += 1;
     if (frame != null) cancelAnimationFrame(frame);
     frame = null;
+    exportDialog?.close();
     historyPanel?.dispose();
     if (handleEscape) document.removeEventListener("keydown", handleEscape);
     if (refreshProtectedSelection) removeEventListener("focus", refreshProtectedSelection);
@@ -514,7 +516,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       link.rel = "noopener";
     }
     for (const button of chat.querySelectorAll("[data-session-id], [data-new-chat], [data-menu-action], [data-draft-id]")) {
-      button.disabled = busy || savingModel
+      button.disabled = busy || savingModel || (sessionLoading && button.dataset.menuAction === "export")
         || (pinning.size > 0 && pinning.has(button.closest("[data-session-menu]")?.dataset.sessionMenu));
     }
     chat.querySelectorAll("[data-session-menu] > summary").forEach((summary) => {
@@ -757,6 +759,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
 
   const loadSession = async (id, automatic = false) => {
     if (disposed || busy || savingModel || protectedMode || isProtectedChat(id)) return;
+    exportDialog?.close();
     const currentGeneration = ++generation;
     const canRestoreActiveSelection = hasActiveSelection;
     const unavailable = new Error("Essa conversa não está disponível no chat.");
@@ -845,6 +848,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
 
   const startNewConversation = (id = newConversationId()) => {
     if (protectedMode || busy || disposed || savingModel || isProtectedChat(id)) return;
+    exportDialog?.close();
     generation += 1;
     probeGeneration += 1;
     sessionLoading = false;
@@ -892,6 +896,13 @@ export async function chatView(root, _route, { signal, protectedModels = false }
         case "archive":
           await api.atualizarSessao(id, { archived: true });
           break;
+        case "export": {
+          const session = historyPanel.find(id);
+          if (!sessionLoading && normalSession(session) && !exportDialog?.open) {
+            exportDialog = openChatExport(chat, session);
+          }
+          return;
+        }
         case "share":
           await abrirDialogoCompartilhamento(id);
           break;
@@ -942,7 +953,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     if (itemMenu) {
       const linha = itemMenu.closest("[data-session-menu]");
       event.preventDefault();
-      if (itemMenu.dataset.menuAction === "pin") linha.querySelector("summary").focus();
+      if (["pin", "export"].includes(itemMenu.dataset.menuAction)) linha.querySelector("summary").focus();
       void handleSessionMenu(linha.dataset.sessionMenu, itemMenu.dataset.menuAction);
       return;
     }
