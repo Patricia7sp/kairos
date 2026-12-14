@@ -434,7 +434,7 @@ branches sem PR (`experimento/reversa-forward`, `docs/medicao-ledger-pos-b2`,
 
 
 
-- **Última verificação sem mudança:** 14/12 16:58 UTC — `main` em `5685b35`, verde, gate `OK`; nenhum agente; aguardando decisões da usuária.
+- **Última verificação sem mudança:** 14/12 18:58 UTC — `main` em `5685b35`, verde, gate `OK`; nenhum agente; aguardando decisões da usuária.
 
 ## Como retomar
 
