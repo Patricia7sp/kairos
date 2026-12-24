@@ -74,4 +74,6 @@ async def complete_login(request: Request, body: CompleteRequest):
 async def disconnect_account(request: Request):
     account = _account(request)
     revoked = await _run(account.disconnect)
-    return JSONResponse({**await _run(account.status), "revoked": revoked}, headers=_HEADERS)
+    return JSONResponse(
+        {**await _run(account.status), "revoked": revoked is not False}, headers=_HEADERS
+    )

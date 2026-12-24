@@ -26,7 +26,7 @@ from kairos_providers.adapters import (
 from kairos_providers.adapters.chatgpt_plan import ChatGPTPlanAdapter
 from kairos_providers.adapters.openai_compatible import OpenAICompatibleAdapter
 from kairos_providers.catalog import ModelCatalog
-from kairos_providers.chatgpt_account import ChatGPTAccount
+from kairos_providers.chatgpt_account import CHATGPT_PROVIDER, ChatGPTAccount
 from kairos_providers.contracts import CatalogOrigin, ProviderDescriptor
 from kairos_providers.curated_catalog import curated_models
 from kairos_providers.gateway import ProviderBillingMetadata, ProviderGateway
@@ -46,7 +46,7 @@ from kairos_providers.settings import (
     load_config_document,
     settings_from_document,
 )
-from kairos_security.credentials import build_credential_service
+from kairos_security.credentials import CredentialSecret, build_credential_service
 
 __all__ = [
     "ProviderCompositionConfig",
@@ -94,7 +94,11 @@ class _LazyCredentialService:
         return self._get().list(provider)
 
     def get(self, ref: Any) -> Any:
-        return self._get().get(ref)
+        secret = self._get().get(ref)
+        if ref.provider == CHATGPT_PROVIDER:
+            # O adapter busca o token na hora do uso; o turno só precisa saber de qual conta.
+            return CredentialSecret({"client_id": secret.reveal().get("client_id", "")})
+        return secret
 
     def active_ref(self, provider: str) -> Any:
         selector = getattr(self._get(), "active_ref", None)

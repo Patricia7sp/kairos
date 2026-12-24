@@ -25,7 +25,7 @@ export function chatgptAccountMarkup() {
           required aria-describedby="chatgpt-address-help">
         <button type="submit" class="k-btn k-btn--primary">Concluir</button>
       </div>
-      <small id="chatgpt-address-help">Vale uma única vez, por 15 minutos. Não envie este endereço a ninguém.</small>
+      <small id="chatgpt-address-help">Vale uma única vez e expira em poucos minutos. Não envie este endereço a ninguém.</small>
     </form>
     <p class="k-provider__status k-provider__status--error" data-chatgpt-error role="alert"></p>
   </div>`;
@@ -41,12 +41,15 @@ export function bindChatGPTAccount(card, isActive, onChange) {
 
   function show(account) {
     const connected = account.state === "connected";
+    const damaged = account.state === "damaged";
     const who = account.account ? ` (${account.account})` : "";
     find("summary").textContent = connected ? `Você está usando seu plano do ChatGPT${who}.`
+      : damaged ? "Os dados desta conta estão incompletos. Desconecte e entre de novo."
+      : account.state === "locked" ? "O cofre de credenciais está indisponível."
       : account.registered ? `Conta desconectada${who}.` : "Use os modelos incluídos no seu plano do ChatGPT.";
-    find("login").hidden = connected || account.state === "locked";
-    find("other").hidden = connected || !account.registered;
-    find("logout").hidden = !connected;
+    find("login").hidden = account.state !== "disconnected";
+    find("other").hidden = account.state !== "disconnected" || !account.registered;
+    find("logout").hidden = !connected && !damaged;
     find("usage").hidden = !connected;
     if (connected) steps.hidden = true;
   }

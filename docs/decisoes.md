@@ -2995,8 +2995,10 @@ digest; e acima de 256 skills o catálogo é recusado, o que na CLI exige
   serve com o segredo PKCE, que não sai do servidor.
 - Os tokens ficam no cofre. `chatgpt-account.json` guarda o registro da conta
   (identificador emitido, e-mail e identificador deste servidor), sem segredo.
-- Uma conta por vez; trocar exige desconectar. `kairos logout` apaga os tokens
-  daqui, mas só "Desconectar" encerra também a sessão na OpenAI.
+- Uma conta por vez; trocar exige desconectar. "Desconectar" e `kairos logout`
+  encerram também a sessão na OpenAI e avisam quando ela não confirma.
+- O token de renovação é de uso único. Restaurar um backup antigo do perfil pode,
+  portanto, exigir entrar de novo.
 - O plano recusa temperatura e teto de saída; o Kairos não os envia.
 - Para o "Sobre mim", o plano conta como modelo gratuito: contas pessoais do ChatGPT
   podem usar conversas para treino, então o envio depende da mesma permissão.

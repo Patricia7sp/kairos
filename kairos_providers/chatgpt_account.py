@@ -19,7 +19,8 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,14 @@ import httpx
 import jwt
 
 from kairos_providers.adapter_contract import ProviderError, ProviderErrorKind
-from kairos_security.credentials import CredentialNotFoundError, CredentialRef, VaultError, factory
+from kairos_security.credentials import (
+    CredentialNotFoundError,
+    CredentialRef,
+    PassphraseFileError,
+    VaultError,
+    factory,
+)
+from kairos_security.credentials.encrypted import InvalidMasterPasswordError
 from kairos_security.credentials.io import credential_file_lock, secure_atomic_write_text
 from kairos_security.credentials.profile import ProfileCredentialService
 
@@ -52,6 +60,17 @@ _CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{1,200}")
 _MAX_CALLBACK = 8192
 _ATTEMPT_SECONDS = 15 * 60
 _REFRESH_MARGIN = 5 * 60
+_TOKEN_SECONDS = 3600
+_RETRY_SECONDS = 20
+_SAVE_ATTEMPTS = 3
+_CREDENTIAL_FIELDS = (
+    "account",
+    "client_id",
+    "subject",
+    "access_token",
+    "refresh_token",
+    "expires_at",
+)
 #: Erros que tornam o token de renovação inútil; os demais podem ser passageiros.
 _DEAD_REFRESH = frozenset(
     {
@@ -65,10 +84,27 @@ _DEAD_REFRESH = frozenset(
 )
 
 log = logging.getLogger(__name__)
+#: Pausa após falha passageira, para não enfileirar pedidos numa OpenAI instável.
+_retry_after: dict[Path, float] = {}
 
 
 class ChatGPTAccountError(RuntimeError):
     """Recusa pública, sem código, token ou endereço de retorno no texto."""
+
+
+class _IncompleteCredentialError(VaultError):
+    """Há uma entrada no cofre, mas ela não serve para renovar a sessão."""
+
+
+@contextmanager
+def _vault_errors() -> Iterator[None]:
+    """O cofre falha de várias formas; aqui todas significam "indisponível"."""
+    try:
+        yield
+    except VaultError:
+        raise
+    except (PassphraseFileError, InvalidMasterPasswordError, OSError, ValueError):
+        raise VaultError("cofre de credenciais indisponível") from None
 
 
 class _TokenEndpointError(Exception):
@@ -106,11 +142,14 @@ class ChatGPTAccount:
     def status(self) -> dict[str, Any]:
         registration = self._registration()
         try:
-            connected = self._credential() is not None
+            state = "disconnected" if self._credential() is None else "connected"
+        except _IncompleteCredentialError:
+            # Continua removível pela tela, em vez de parecer um cofre bloqueado.
+            state = "damaged"
         except VaultError:
-            return {"state": "locked", "account": None, "registered": False}
+            state = "locked"
         return {
-            "state": "connected" if connected else "disconnected",
+            "state": state,
             "account": registration.get("email"),
             "registered": "client_id" in registration,
         }
@@ -122,13 +161,12 @@ class ChatGPTAccount:
             if self._credential() is not None:
                 raise ChatGPTAccountError("Desconecte a conta atual antes de entrar de novo.")
             registration = self._registration()
-            if new_account:
-                registration = {"host_id": registration["host_id"]} if registration else {}
-            if "host_id" not in registration:
-                registration["host_id"] = f"urn:uuid:{uuid.uuid4()}"
-            self._save_registration(registration)
+            if not registration:
+                registration = {"host_id": f"urn:uuid:{uuid.uuid4()}"}
+                self._save_registration(registration)
 
-        client_id = registration.get("client_id", _NEW_CLIENT)
+        # Pedir outra conta não toca no registro salvo: ele só muda com a nova validada.
+        client_id = _NEW_CLIENT if new_account else registration.get("client_id", _NEW_CLIENT)
         verifier = secrets.token_urlsafe(64)
         digest = hashlib.sha256(verifier.encode("ascii")).digest()
         state, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -173,7 +211,7 @@ class ChatGPTAccount:
             raise wrong
         try:
             parts = urlsplit(address)
-            query = parse_qs(parts.query, strict_parsing=True, max_num_fields=20)
+            query = parse_qs(parts.query, max_num_fields=20)
         except ValueError:
             raise wrong from None
         if f"{parts.scheme}://{parts.netloc}{parts.path}" != _REDIRECT_URI or any(
@@ -252,8 +290,14 @@ class ChatGPTAccount:
         if not _text(tokens.get("refresh_token")):
             raise ChatGPTAccountError("A OpenAI não concedeu acesso contínuo. Comece de novo.")
         self._save_credential(
-            {"account": email or subject, "client_id": callback.client_id, "subject": subject},
-            tokens,
+            {
+                "account": email or subject,
+                "client_id": callback.client_id,
+                "subject": subject,
+                "access_token": tokens["access_token"],
+                "refresh_token": tokens["refresh_token"],
+                "expires_at": self._expiry(tokens),
+            }
         )
 
     def _identity(self, id_token: object, client_id: str, nonce: str) -> tuple[str, str | None]:
@@ -286,6 +330,7 @@ class ChatGPTAccount:
 
     def access_token(self, client_id: str) -> str:
         """Token válido da mesma conta com que o turno começou."""
+        discarded: list[str] = []
         try:
             values = self._same_account(client_id)
             if self._remaining(values) > _REFRESH_MARGIN:
@@ -294,11 +339,21 @@ class ChatGPTAccount:
                 values = self._same_account(client_id)
                 if self._remaining(values) > _REFRESH_MARGIN:
                     return values["access_token"]
-                return self._refresh(values)
+                return self._refresh(values, discarded)
         except VaultError:
+            log.warning("chatgpt_account_vault_unavailable")
             raise ProviderError(ProviderErrorKind.AUTH, retryable=False) from None
+        finally:
+            # Só depois de soltar os locks: a rede não pode segurar os outros processos.
+            for token in discarded:
+                self._revoke(token, client_id)
 
-    def _refresh(self, values: dict[str, str]) -> str:
+    def _refresh(self, values: dict[str, str], discarded: list[str]) -> str:
+        if self._clock() < _retry_after.get(self._home, 0.0):
+            return self._still_valid(values, temporary=True)
+        # O token de renovação é de uso único: só gasta se o cofre aceita gravação agora.
+        if not self._replace(values, values):
+            raise ProviderError(ProviderErrorKind.AUTH, retryable=False)
         try:
             tokens = self._token_request(
                 {
@@ -311,36 +366,56 @@ class ChatGPTAccount:
         except _TokenEndpointError as exc:
             if exc.code in _DEAD_REFRESH:
                 log.warning("chatgpt_account_session_ended")
-                self._forget(values)
+                self._replace(values, None)
                 raise ProviderError(ProviderErrorKind.AUTH, retryable=False) from None
-            if self._remaining(values) > 0:
-                return values["access_token"]
-            kind = ProviderErrorKind.NETWORK if exc.temporary else ProviderErrorKind.AUTH
-            raise ProviderError(kind, retryable=exc.temporary) from None
-        if "scope" in tokens and _PLAN_SCOPE not in str(tokens["scope"]).split():
-            self._forget(values)
-            raise ProviderError(ProviderErrorKind.AUTH, retryable=False)
+            _retry_after[self._home] = self._clock() + _RETRY_SECONDS
+            return self._still_valid(values, temporary=exc.temporary)
+        renewed = tokens.get("refresh_token")
         replacement = {
-            "refresh_token": values["refresh_token"],
-            **{key: value for key, value in tokens.items() if value is not None},
+            **values,
+            "access_token": tokens["access_token"],
+            "refresh_token": renewed if _text(renewed) else values["refresh_token"],
+            "expires_at": self._expiry(tokens),
         }
-        # Um logout pela CLI pode ter acontecido durante a chamada: não ressuscita a conta.
-        with credential_file_lock(self._home / "auth.json"):
-            current = self._credential()
-            if current is None or current["refresh_token"] != values["refresh_token"]:
-                self._revoke(replacement["refresh_token"], values["client_id"])
-                raise ProviderError(ProviderErrorKind.AUTH, retryable=False)
-            self._save_credential(values, replacement)
+        if "scope" in tokens and _PLAN_SCOPE not in str(tokens["scope"]).split():
+            self._replace(values, None)
+            discarded.append(replacement["refresh_token"])
+            raise ProviderError(ProviderErrorKind.AUTH, retryable=False)
+        # Um logout durante a chamada vence: o par novo é encerrado, não gravado.
+        if not self._save_renewed(values, replacement):
+            discarded.append(replacement["refresh_token"])
+            raise ProviderError(ProviderErrorKind.AUTH, retryable=False)
         return replacement["access_token"]
 
-    def disconnect(self) -> bool:
-        """Apaga os tokens daqui; devolve se a OpenAI confirmou o encerramento."""
+    def _save_renewed(self, values: dict[str, str], replacement: dict[str, str]) -> bool:
+        for attempt in range(_SAVE_ATTEMPTS):
+            try:
+                return self._replace(values, replacement)
+            except VaultError:
+                if attempt + 1 == _SAVE_ATTEMPTS:
+                    raise
+                time.sleep(0.2)
+        return False
+
+    def _still_valid(self, values: dict[str, str], *, temporary: bool) -> str:
+        if self._remaining(values) > 0:
+            return values["access_token"]
+        kind = ProviderErrorKind.NETWORK if temporary else ProviderErrorKind.AUTH
+        raise ProviderError(kind, retryable=temporary)
+
+    def disconnect(self) -> bool | None:
+        """Apaga os tokens daqui; devolve se a OpenAI confirmou, ou None se não havia conta."""
         with self._lock():
-            values = self._credential()
+            try:
+                values = self._credential()
+            except _IncompleteCredentialError:
+                with _vault_errors():
+                    ProfileCredentialService(self._home).remove_primary(CHATGPT_PROVIDER)
+                return False
             if values is None:
-                return True
+                return None
             revoked = self._revoke(values["refresh_token"], values["client_id"])
-            self._forget(values)
+            self._replace(values, None)
             return revoked
 
     # --- armazenamento ----------------------------------------------------
@@ -349,21 +424,14 @@ class ChatGPTAccount:
         return credential_file_lock(self._home / "chatgpt-session")
 
     def _credential(self) -> dict[str, str] | None:
-        vault = factory.build_credential_service(self._home)
-        try:
-            values = vault.get(CredentialRef(CHATGPT_PROVIDER, "primary")).reveal()
-        except CredentialNotFoundError:
-            return None
-        required = (
-            "account",
-            "client_id",
-            "subject",
-            "access_token",
-            "refresh_token",
-            "expires_at",
-        )
-        if any(not values.get(key) for key in required):
-            raise VaultError("credencial da conta ChatGPT incompleta")
+        with _vault_errors():
+            try:
+                vault = factory.build_credential_service(self._home)
+                values = vault.get(CredentialRef(CHATGPT_PROVIDER, "primary")).reveal()
+            except CredentialNotFoundError:
+                return None
+        if any(not values.get(key) for key in _CREDENTIAL_FIELDS):
+            raise _IncompleteCredentialError("credencial da conta ChatGPT incompleta")
         return values
 
     def _same_account(self, client_id: str) -> dict[str, str]:
@@ -378,26 +446,36 @@ class ChatGPTAccount:
         except ValueError:
             return 0.0
 
-    def _save_credential(self, identity: Mapping[str, str], tokens: Mapping[str, Any]) -> None:
-        # `account` vem primeiro: é o identificador que o cofre mostra mascarado.
-        ProfileCredentialService(self._home).save_primary(
-            CHATGPT_PROVIDER,
-            {
-                "account": identity["account"],
-                "client_id": identity["client_id"],
-                "subject": identity["subject"],
-                "access_token": tokens["access_token"],
-                "refresh_token": tokens["refresh_token"],
-                "expires_at": str(int(self._clock() + tokens["expires_in"])),
-            },
-            auth_method=CHATGPT_AUTH_METHOD,
-        )
+    def _expiry(self, tokens: Mapping[str, Any]) -> str:
+        """Prazo ilegível não invalida o token: vale a duração documentada, de uma hora."""
+        try:
+            seconds = float(tokens.get("expires_in", _TOKEN_SECONDS))
+        except (TypeError, ValueError):
+            seconds = _TOKEN_SECONDS
+        if not 0 < seconds <= 86400:
+            seconds = _TOKEN_SECONDS
+        return str(int(self._clock() + seconds))
 
-    def _forget(self, values: Mapping[str, str]) -> None:
-        with credential_file_lock(self._home / "auth.json"):
+    def _save_credential(self, values: Mapping[str, str]) -> None:
+        with _vault_errors():
+            ProfileCredentialService(self._home).save_primary(
+                CHATGPT_PROVIDER,
+                # `account` vem primeiro: é o identificador que o cofre mostra mascarado.
+                {key: values[key] for key in _CREDENTIAL_FIELDS},
+                auth_method=CHATGPT_AUTH_METHOD,
+            )
+
+    def _replace(self, expected: Mapping[str, str], new: Mapping[str, str] | None) -> bool:
+        """Troca ou apaga a credencial, se ela ainda for a esperada."""
+        with _vault_errors(), credential_file_lock(self._home / "auth.json"):
             current = self._credential()
-            if current is not None and current["refresh_token"] == values["refresh_token"]:
+            if current is None or current["refresh_token"] != expected["refresh_token"]:
+                return False
+            if new is None:
                 ProfileCredentialService(self._home).remove_primary(CHATGPT_PROVIDER)
+            else:
+                self._save_credential(new)
+            return True
 
     def _registration(self) -> dict[str, Any]:
         try:
@@ -436,8 +514,6 @@ class ChatGPTAccount:
         if (
             not isinstance(document, dict)
             or not _text(document.get("access_token"))
-            or type(document.get("expires_in")) is not int
-            or document["expires_in"] <= 0
             or str(document.get("token_type", "Bearer")).casefold() != "bearer"
         ):
             raise _TokenEndpointError()
@@ -446,19 +522,20 @@ class ChatGPTAccount:
     def _revoke(self, refresh_token: object, client_id: str) -> bool:
         if not _text(refresh_token):
             return False
-        try:
-            with self._client() as client:
-                response = client.post(
-                    _REVOKE_URL,
-                    data={
-                        "token": refresh_token,
-                        "token_type_hint": "refresh_token",
-                        "client_id": client_id,
-                    },
-                )
-        except httpx.HTTPError:
-            return False
-        return response.status_code == 200
+        form = {
+            "token": refresh_token,
+            "token_type_hint": "refresh_token",
+            "client_id": client_id,
+        }
+        for _ in range(2):
+            try:
+                with self._client() as client:
+                    response = client.post(_REVOKE_URL, data=form)
+            except httpx.HTTPError:
+                continue
+            if response.status_code < 500:
+                return response.status_code == 200
+        return False
 
 
 def _text(value: object) -> bool:

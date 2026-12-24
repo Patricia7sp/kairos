@@ -15,6 +15,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
+from kairos_cli.main import main
 from kairos_providers import (
     AdapterRequest,
     CanonicalMessage,
@@ -22,12 +23,15 @@ from kairos_providers import (
     ProviderError,
     ProviderErrorKind,
     ProviderModelRef,
+    chatgpt_account,
 )
 from kairos_providers.chatgpt_account import ChatGPTAccount, ChatGPTAccountError
 from kairos_providers.composition import build_provider_gateway
 from kairos_security.credentials.profile import ProfileCredentialService
 from kairos_web.server import SESSION_TOKEN, TOKEN_HEADER, app
 
+AUTH = "https://auth.openai.com"
+RESOURCE = "https://api.openai.com/v1"
 PLAN = "chatgpt.tokens.use.direct"
 CLIENT = "oaiapp_teste"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -42,6 +46,8 @@ class FakeOpenAI:
         self.signing_key = KEY
         self.refresh_error = None
         self.on_refresh = lambda: None
+        self.revoke_status = 200
+        self.expires_in = 3600
         self.challenge = self.nonce = None
         self.serial = 0
         self.refreshes = []
@@ -52,6 +58,19 @@ class FakeOpenAI:
     def authorize(self, url, **extra):
         """A pessoa autoriza no navegador; devolve o endereço que ela vai colar."""
         query = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items()}
+        assert urlsplit(url)._replace(query="").geturl() == f"{AUTH}/api/accounts/authorize"
+        assert query["response_type"] == "code"
+        assert query["code_challenge_method"] == "S256"
+        assert query["resource"] == RESOURCE
+        assert query["ext_agent_host_id"].startswith("urn:uuid:")
+        assert set(query["scope"].split()) == {
+            "openid",
+            "profile",
+            "email",
+            "offline_access",
+            "resource.invoke",
+            PLAN,
+        }
         self.query, self.nonce = query, query["nonce"]
         self.challenge = query["code_challenge"]
         values = {"code": "codigo-secreto", "state": query["state"], "client_id": CLIENT, **extra}
@@ -63,7 +82,7 @@ class FakeOpenAI:
             "access_token": f"acesso-{self.serial}",
             "refresh_token": f"renovacao-{self.serial}",
             "token_type": "Bearer",
-            "expires_in": 3600,
+            "expires_in": self.expires_in,
             "scope": self.scope,
         }
 
@@ -86,14 +105,20 @@ class FakeOpenAI:
             self.inference.append((request.headers["authorization"], json.loads(request.content)))
             return self.reply
         form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
-        if path.endswith("/revoke"):
-            self.revoked.append(form["token"])
-            return httpx.Response(200)
         assert form["client_id"] == CLIENT
+        if str(request.url) == f"{AUTH}/api/accounts/oauth/revoke":
+            assert {"token", "token_type_hint", "client_id"} == set(form)
+            self.revoked.append(form["token"])
+            return httpx.Response(self.revoke_status)
+        assert str(request.url) == f"{AUTH}/api/accounts/oauth/token"
+        assert form["resource"] == RESOURCE
         if form["grant_type"] == "refresh_token":
             self.refreshes.append(form["refresh_token"])
             self.on_refresh()
             return self.refresh_error or httpx.Response(200, json=self._tokens())
+        assert form["grant_type"] == "authorization_code"
+        assert form["code"] == "codigo-secreto"
+        assert form["redirect_uri"] == self.query["redirect_uri"]
         digest = hashlib.sha256(form["code_verifier"].encode()).digest()
         assert base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == self.challenge
         now = int(time.time())
@@ -131,6 +156,11 @@ def openai(monkeypatch):
         lambda _self: httpx.Client(transport=httpx.MockTransport(fake.handle)),
     )
     return fake
+
+
+@pytest.fixture(autouse=True)
+def sem_pausa_herdada():
+    chatgpt_account._retry_after.clear()
 
 
 def connect(home, fake, **kwargs):
@@ -299,6 +329,96 @@ def test_logout_durante_a_renovacao_nao_ressuscita_a_conta(home, openai):
     assert openai.revoked == ["renovacao-2"]
 
 
+def test_desistir_de_usar_outra_conta_preserva_o_registro(home, openai):
+    account = connect(home, openai)
+    account.disconnect()
+    account.begin(new_account=True)
+    assert account.status()["account"] == "pessoa@example.com"
+    assert connect(home, openai).status()["state"] == "connected"
+    assert openai.query["client_id"] == CLIENT
+
+
+def test_cofre_sem_gravacao_nao_gasta_o_token_de_uso_unico(home, openai, monkeypatch):
+    connect(home, openai)
+
+    def full(*_args, **_kwargs):
+        raise OSError("disco cheio")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ProfileCredentialService, "save_primary", full)
+        with pytest.raises(ProviderError):
+            later(home, 3500).access_token(CLIENT)
+    assert openai.refreshes == []
+    assert later(home, 3500).access_token(CLIENT) == "acesso-2"
+
+
+def test_falha_momentanea_ao_gravar_nao_perde_o_token_novo(home, openai, monkeypatch):
+    connect(home, openai)
+    save = ProfileCredentialService.save_primary
+    calls = []
+
+    def flaky(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("momentânea")
+        return save(self, *args, **kwargs)
+
+    monkeypatch.setattr(ProfileCredentialService, "save_primary", flaky)
+    assert later(home, 3500).access_token(CLIENT) == "acesso-2"
+    assert later(home, 3500).access_token(CLIENT) == "acesso-2"
+    assert openai.refreshes == ["renovacao-1"]
+
+
+@pytest.mark.parametrize("value", ["3600", None, "logo", -1])
+def test_prazo_fora_do_formato_nao_descarta_o_token_novo(home, openai, value):
+    connect(home, openai)
+    openai.expires_in = value
+    assert later(home, 3500).access_token(CLIENT) == "acesso-2"
+    assert later(home, 3600).access_token(CLIENT) == "acesso-2"
+
+
+def test_openai_instavel_nao_recebe_um_pedido_por_mensagem(home, openai):
+    connect(home, openai)
+    openai.refresh_error = httpx.Response(503)
+    for _ in range(3):
+        assert later(home, 3500).access_token(CLIENT) == "acesso-1"
+    assert len(openai.refreshes) == 1
+    openai.refresh_error = None
+    assert later(home, 3530).access_token(CLIENT) == "acesso-2"
+
+
+def test_plano_retirado_na_renovacao_encerra_a_sessao(home, openai):
+    connect(home, openai)
+    openai.scope = "openid"
+    with pytest.raises(ProviderError):
+        later(home, 3500).access_token(CLIENT)
+    assert ChatGPTAccount(home).status()["state"] == "disconnected"
+    assert openai.revoked == ["renovacao-2"]
+
+
+def test_cofre_ilegivel_e_credencial_incompleta_tem_estado_proprio(home, openai):
+    account = connect(home, openai)
+    ProfileCredentialService(home).save_primary("chatgpt", {"client_id": CLIENT})
+    assert account.status()["state"] == "damaged"
+    assert account.disconnect() is False
+    assert account.status()["state"] == "disconnected"
+    connect(home, openai)
+    (home / "passphrase").chmod(0o644)
+    assert account.status()["state"] == "locked"
+    with pytest.raises(ProviderError):
+        account.access_token(CLIENT)
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_logout_da_cli_encerra_na_openai_ou_avisa(home, openai, capsys, status):
+    connect(home, openai)
+    openai.revoke_status = status
+    assert main(["logout", "--provider", "chatgpt"]) == 0
+    assert set(openai.revoked) == {"renovacao-1"}
+    assert ("não confirmou" in capsys.readouterr().err) is (status == 503)
+    assert ChatGPTAccount(home).status()["state"] == "disconnected"
+
+
 def test_turno_iniciado_com_uma_conta_nao_continua_com_outra(home, openai):
     account = connect(home, openai)
     with pytest.raises(ProviderError) as failure:
@@ -340,7 +460,7 @@ def test_turno_usa_o_plano_com_o_formato_aceito_pela_rota(home, openai):
     models, prepared, events = run_turn(home, openai)
     assert [model.ref.model for model in models] == ["gpt-6.1-sol"]
     assert prepared.billing.mode == "subscription"
-    assert "acesso-1" not in repr(prepared)
+    assert "acesso-1" not in str(dict(prepared._adapter_kwargs))
     assert events[-1].kind == "finish"
     authorization, body = openai.inference[0]
     assert authorization == "Bearer acesso-1"
@@ -372,12 +492,16 @@ def test_turno_usa_o_plano_com_o_formato_aceito_pela_rota(home, openai):
         (503, "subscription_sharing_usage_unavailable", ProviderErrorKind.NETWORK),
         (403, None, ProviderErrorKind.PLAN_UNAVAILABLE),
         (401, None, ProviderErrorKind.AUTH),
+        (200, "subscription_sharing_usage_limit_exceeded", ProviderErrorKind.PLAN_LIMIT),
     ],
 )
 def test_limite_do_plano_e_conta_nao_elegivel_tem_causa_propria(home, openai, status, body, kind):
     connect(home, openai)
     payload = {"error": {"code": body}} if body else {"detail": "texto livre"}
     openai.reply = httpx.Response(status, json=payload)
+    if status == 200:
+        failed = {"type": "response.failed", "response": payload}
+        openai.reply = httpx.Response(200, content=f"data: {json.dumps(failed)}\n\n".encode())
     with pytest.raises(ProviderError) as failure:
         run_turn(home, openai)
     assert failure.value.kind is kind
