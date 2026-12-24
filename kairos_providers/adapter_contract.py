@@ -31,6 +31,8 @@ class ProviderErrorKind(StrEnum):
     AUTH = "auth"
     MODEL = "model"
     LIMIT = "limit"
+    PLAN_LIMIT = "plan_limit"
+    PLAN_UNAVAILABLE = "plan_unavailable"
     RATE_LIMIT = "rate_limit"
     NETWORK = "network"
     INCOMPATIBLE = "incompatible"
@@ -43,6 +45,8 @@ _DEFAULT_ERROR_MESSAGES: Mapping[ProviderErrorKind, str] = {
     ProviderErrorKind.AUTH: "credencial inválida ou ausente",
     ProviderErrorKind.MODEL: "modelo indisponível",
     ProviderErrorKind.LIMIT: "a conta no provedor está sem crédito ou atingiu o limite de gastos",
+    ProviderErrorKind.PLAN_LIMIT: "o limite de uso do plano ChatGPT foi atingido; veja em chatgpt.com/settings/usage",
+    ProviderErrorKind.PLAN_UNAVAILABLE: "o plano ChatGPT não está disponível para esta conta, região ou aplicativo",
     ProviderErrorKind.RATE_LIMIT: "limite de requisições atingido",
     ProviderErrorKind.NETWORK: "falha de rede ao acessar o provedor",
     ProviderErrorKind.INCOMPATIBLE: "requisição incompatível com o provedor",

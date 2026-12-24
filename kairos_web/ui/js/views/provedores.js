@@ -1,14 +1,18 @@
 /* Configuração segura de providers; nenhum identificador de segredo é renderizado. */
 
 import { api } from "../api.js";
+import { bindChatGPTAccount, chatgptAccountMarkup } from "./conta-chatgpt.js";
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+
+const usesAccount = (provider) => provider.auth_methods?.includes("chatgpt_account") === true;
 
 const stateLabel = (provider) => {
   if (!provider.requires_credential) return "Sem credencial necessária";
   if (provider.credential_source === "external") return "Credencial externa · somente leitura";
   if (provider.credential_state === "locked") return "Cofre bloqueado";
+  if (usesAccount(provider)) return provider.configured ? "Conta conectada" : "Conta não conectada";
   return provider.configured ? "Credencial configurada" : "Não configurado";
 };
 
@@ -48,7 +52,8 @@ function settingsMarkup(provider) {
 function accessHint(provider) {
   switch (provider.id || provider.provider) {
     case "openrouter": return "Sincronize o catálogo público sem chave. Para conversar, use uma chave mesmo nos modelos gratuitos.";
-    case "openai": return "A API tem cobrança própria. O login do ChatGPT não está disponível nesta tela.";
+    case "openai": return "A API tem cobrança própria. Para usar seu plano do ChatGPT, conecte a conta no cartão ChatGPT.";
+    case "chatgpt": return "Usa o seu plano do ChatGPT, sem chave de API. O limite do plano é o mesmo de outros aplicativos conectados.";
     case "anthropic": return "Use uma chave da API da Anthropic. Assinaturas do Claude não fornecem créditos aqui.";
     case "gemini": return "Use uma chave da API Gemini. Cotas e cobrança dependem do projeto do Google.";
     case "ollama": return "Servidor Ollama local. A disponibilidade depende dos modelos instalados no servidor.";
@@ -70,7 +75,7 @@ export function providerCardMarkup(provider) {
       </span>
     </header>
     <div class="k-provider__status" aria-live="polite" data-provider-status></div>
-    ${provider.requires_credential ? `<form class="k-provider__credential" data-credential-form>
+    ${usesAccount(provider) ? chatgptAccountMarkup() : provider.requires_credential ? `<form class="k-provider__credential" data-credential-form>
       <label for="credential-${id}">Chave de API</label>
       <div class="k-provider__actions">
         <input class="k-input" id="credential-${id}" name="secret" type="password" autocomplete="off"
@@ -213,6 +218,20 @@ function bindProviderCard(card, provider, isActive) {
       if (!isActive() || revision !== refreshRevision) return;
       status(card, error.message || "Falha ao atualizar catálogo.", "error");
     }
+  });
+
+  if (usesAccount(provider)) bindChatGPTAccount(card, isActive, async (message) => {
+    // A conta mudou: testes e catálogos pedidos antes não valem mais.
+    probeRevision += 1;
+    refreshRevision += 1;
+    connectionStatus(card, "Conexão não testada");
+    const { providers } = await api.provedores();
+    if (!isActive()) return;
+    Object.assign(provider, providers.find((item) => item.id === provider.id));
+    card.querySelector("[data-provider-credential-state]").textContent = stateLabel(provider);
+    connectionStatus(card, initialConnectionLabel(provider));
+    status(card, message, "ok");
+    if (provider.configured) refreshButton.click();
   });
 
   const settingsForm = card.querySelector("[data-provider-settings-form]");

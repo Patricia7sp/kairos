@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 from kairos_domain.credentials import contains_secret_fields
@@ -56,9 +57,10 @@ class ProfileCredentialService:
         self.path = self.home / "auth.json"
 
     def save_primary(
-        self, provider: str, secret: str, *, auth_method: str = "api_key"
+        self, provider: str, secret: str | Mapping[str, str], *, auth_method: str = "api_key"
     ) -> CredentialMetadata:
         ref = CredentialRef(provider, "primary")
+        values = CredentialSecret({"api_key": secret} if isinstance(secret, str) else secret)
         with io.credential_file_lock(self.path):
             document, pool, original = self._document()
             entries = pool.get(provider, [])
@@ -76,9 +78,7 @@ class ProfileCredentialService:
             except CredentialNotFoundError:
                 previous = None
             try:
-                saved = vault.put(
-                    ref, CredentialSecret({"api_key": secret}), auth_method=auth_method
-                )
+                saved = vault.put(ref, values, auth_method=auth_method)
                 pool[provider] = [
                     {"credential_id": ref.credential_id, "auth_method": saved.auth_method},
                     *(

@@ -267,6 +267,7 @@
 .k-provider__head h2 { margin: 0; }
 .k-provider__head p, .k-provider__local { margin: var(--k-space-1) 0 0; color: var(--k-text-2); }
 .k-provider__credential { display: grid; gap: var(--k-space-2); }
+.k-provider__credential code { overflow-wrap: anywhere; }
 .k-provider__credential input { min-width: 0; flex: 1; }
 .k-provider__credential small { color: var(--k-text-2); }
 .k-provider__status { min-height: 1.5em; color: var(--k-text-2); }

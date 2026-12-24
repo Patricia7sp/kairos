@@ -23,8 +23,10 @@ from kairos_providers.adapters import (
     OpenAIResponsesAdapter,
     OpenRouterAdapter,
 )
+from kairos_providers.adapters.chatgpt_plan import ChatGPTPlanAdapter
 from kairos_providers.adapters.openai_compatible import OpenAICompatibleAdapter
 from kairos_providers.catalog import ModelCatalog
+from kairos_providers.chatgpt_account import ChatGPTAccount
 from kairos_providers.contracts import CatalogOrigin, ProviderDescriptor
 from kairos_providers.curated_catalog import curated_models
 from kairos_providers.gateway import ProviderBillingMetadata, ProviderGateway
@@ -190,7 +192,7 @@ def build_provider_gateway(
         configuration = config
     registry = ProviderAdapterRegistry()
     clients = _ProviderHttpClients(client_factory)
-    _register_adapters(registry, clients, configuration)
+    _register_adapters(registry, clients, configuration, ChatGPTAccount(home))
 
     catalog = ModelCatalog()
     catalog.merge(curated_models(), origin=CatalogOrigin.CURATED)
@@ -222,6 +224,7 @@ def _billing_routes(
 ) -> dict[str, ProviderBillingMetadata]:
     return {
         "openai": ProviderBillingMetadata("openai", "https://api.openai.com/v1", "credential"),
+        "chatgpt": ProviderBillingMetadata("chatgpt", "https://api.openai.com/v1", "subscription"),
         "anthropic": ProviderBillingMetadata(
             "anthropic", "https://api.anthropic.com/v1", "credential"
         ),
@@ -248,11 +251,19 @@ def _register_adapters(
     registry: ProviderAdapterRegistry,
     clients: _ProviderHttpClients,
     config: ProviderCompositionConfig,
+    chatgpt: ChatGPTAccount,
 ) -> None:
     registry.register(
         ProviderDescriptor("openai", "OpenAI", ("api_key",)),
         lambda api_key=None, **_kwargs: OpenAIResponsesAdapter(
             clients.for_provider("openai"), api_key or ""
+        ),
+    )
+    # Separado de `openai`: trocar entre chave paga e plano é sempre escolha visível.
+    registry.register(
+        ChatGPTPlanAdapter.descriptor,
+        lambda client_id="", **_kwargs: ChatGPTPlanAdapter(
+            clients.for_provider("chatgpt"), chatgpt, client_id
         ),
     )
     registry.register(
