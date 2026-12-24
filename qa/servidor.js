@@ -14,7 +14,8 @@ const cli = ['-m', 'kairos_cli.main'];
 const test = base.extend({
   chatLocal: [false, { option: true }],
   modeloPadrao: ['openrouter/free', { option: true }],
-  painel: async ({ page, chatLocal, modeloPadrao }, use, info) => {
+  skills: [{}, { option: true }],
+  painel: async ({ page, chatLocal, modeloPadrao, skills }, use, info) => {
     const erros = [];
     const registrar = mensagem => erros.push([page.url(), mensagem]);
     page.on('pageerror', e => registrar(e.message));
@@ -57,6 +58,10 @@ const test = base.extend({
         await new Promise(r => setTimeout(r, 100));
       }
       const token = (await readFile(join(home, 'web-token'), 'utf8')).trim();
+      for (const [caminho, texto] of Object.entries(skills)) {
+        await mkdir(join(home, 'skills', caminho), { recursive: true });
+        await writeFile(join(home, 'skills', caminho, 'SKILL.md'), texto);
+      }
       if (chatLocal) {
         env.KAIROS_DISABLE_KEYRING = '1';
         env.KAIROS_VAULT_PASSPHRASE_FILE = join(home, 'vault-test');

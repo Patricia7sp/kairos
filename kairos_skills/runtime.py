@@ -12,6 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from kairos_skills.frontmatter import FrontmatterError, parse_frontmatter, validate_frontmatter
+from kairos_skills.layout import (
+    choose_skill_path,
+    open_nested,
+    scan_skill_paths,
+    skill_paths_by_name,
+)
 
 MAX_SELECTED_SKILLS = 8
 MAX_SKILL_BYTES = 64 * 1024
@@ -88,9 +94,19 @@ def _open(stack: ExitStack, name, flags: int, *, directory: int | None = None) -
     return fd
 
 
+def _skill_path(root: int, name: str) -> tuple[str, ...]:
+    candidates = skill_paths_by_name(scan_skill_paths(root)[0]).get(name)
+    if not candidates:
+        return (name,)
+    path = choose_skill_path(candidates)
+    if path is None:
+        raise SkillSelectionError(f"Skill {name}: o nome existe em mais de uma categoria.")
+    return path
+
+
 def _read_skill(root: int, name: str) -> str:
     with ExitStack() as stack:
-        directory = _open(stack, name, os.O_RDONLY | os.O_DIRECTORY, directory=root)
+        directory = open_nested(stack, root, _skill_path(root, name))
         fd = _open(stack, "SKILL.md", os.O_RDONLY | os.O_NONBLOCK, directory=directory)
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:

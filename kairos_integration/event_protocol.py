@@ -40,6 +40,13 @@ def _event_fields(event: InteractionEvent) -> dict[str, Any]:  # noqa: PLR0912
             selection_reason=event.snapshot.reason.value,
             parameters=_json_value(event.snapshot.parameters),
         )
+    elif event.kind is InteractionEventKind.SKILL_CATALOG_READY:
+        if event.catalog_notice is None:
+            raise ValueError("skill_catalog_ready exige aviso")
+        payload.update(
+            available=event.catalog_notice.entries,
+            omitted=event.catalog_notice.omitted_skills,
+        )
     elif event.kind is InteractionEventKind.SKILL_CATALOG_SKIPPED:
         payload["reason"] = event.catalog_skip_reason
     elif event.kind is InteractionEventKind.DELTA:

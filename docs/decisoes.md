@@ -2462,8 +2462,8 @@ após reinício ou alternância de modos. Desligar não apaga conteúdo já lido
 histórico. Capacidade e orçamento fecham em cada turno; os avisos são únicos e
 vão a stderr, inclusive em JSON. Schema, limites, autorização e proveniência
 permanecem iguais. O booleano antigo do envelope conserva default desligado;
-a intenção automática é exclusiva da CLI. Runtime, Web e gateways preservam
-seus contratos. O PR #119 concentra a implementação e seu aceite, sem merge
+a intenção automática é exclusiva da CLI (ampliada para a Web em
+D-CHAT.SKILLS). Runtime e gateways preservam seus contratos. O PR #119 concentra a implementação e seu aceite, sem merge
 ou deploy implícitos.
 
 ---
@@ -2937,6 +2937,50 @@ O aviso aparece em Automações e em Registros; não há envio ativo por canal.
 
 Um modelo retirado do catálogo vira `turn_error` com `model_unavailable` em todas
 as superfícies. O Kairos não escolhe substituto: a troca pode gerar cobrança.
+
+## D-CHAT.IDENTIDADE — quem é o assistente, que dia é hoje e "Sobre mim"
+
+Todo turno comum abre com uma mensagem de sistema: identidade, data no fuso de
+quem conversa e, quando permitido, o texto de "Sobre mim". O texto é remontado a
+cada turno, não congelado na sessão: a data não envelhece e desligar vale já na
+próxima mensagem. Muda no máximo uma vez por dia ou quando a pessoa edita, então
+o prefixo continua aproveitável pelo cache do provedor.
+
+- Só a pessoa escreve o "Sobre mim". As ferramentas de arquivo recusam
+  `about-me.json` e os segredos do home (`auth.json`, `credential-index.json`,
+  `web-token`, `.env`) por caminho, link simbólico ou hard link, em leitura,
+  escrita, busca e listagem. `bash` e servidores MCP não passam por essa barreira:
+  neles o limite é a aprovação da chamada.
+- Vai apenas às superfícies pessoais (Web, voz e CLI). Canais de mensagem e
+  agendamentos recebem identidade e data, nunca o texto pessoal.
+- Modelo gratuito exige uma escolha à parte, desligada por padrão. Preço
+  desconhecido conta como gratuito, porque pode ser a camada gratuita da conta;
+  OpenAI e Anthropic são exceção, por não terem uma na API. Modelo fora do catálogo
+  não recebe o texto.
+- A tela mostra as duas versões enviadas (modelos pagos e gratuitos), montadas pela
+  mesma função do envio, sem supor qual modelo cada conversa usa.
+- As respostas ficam no histórico: trocar de modelo ou compartilhar a conversa leva
+  o que o modelo já tiver citado. A tela avisa.
+- O Chat protegido mantém o contrato fechado e não recebe nada disto.
+
+## D-CHAT.SKILLS — índice automático na Web e skills por categoria
+
+Substitui o limite "a intenção automática é exclusiva da CLI". A Web pede o índice
+quando o modelo aceita ferramentas e o botão "Usar skills" está ligado, que é o
+padrão. Na Web o catálogo é complemento: indisponível, o turno segue sem ele e a
+tela diz isso. A CLI continua recusando, porque lá existe `--no-skills-catalog`.
+
+O leitor aceita `NOME`, `CATEGORIA/NOME` e `CATEGORIA/GRUPO/NOME`, os formatos que a
+imagem e o editor da Web gravam. A instalação plana vence (só na leitura: o sync de
+D-09.SYNC continua sem precedência silenciosa); o mesmo nome em duas
+categorias é ambíguo e fica de fora, contado como omitido. `skills-disabled.json`
+passa a valer para o catálogo, com o mesmo identificador da tela; ilegível, recusa
+o catálogo em vez de religar o que foi desligado. O snapshot segue imutável por
+conversa: ligar ou desligar vale para conversas novas.
+
+Pendências conhecidas: o manifesto se repete por conversa, sem deduplicação por
+digest; e acima de 256 skills o catálogo é recusado, o que na CLI exige
+`--no-skills-catalog`.
 
 ## Ainda em aberto
 

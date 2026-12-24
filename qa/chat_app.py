@@ -33,6 +33,12 @@ def _upstream(request: httpx.Request) -> httpx.Response:
                         "pricing": {"request": "0.01"},
                     },
                     {
+                        "id": "qa/ferramentas:free",
+                        "name": "Modelo com ferramentas",
+                        "architecture": text,
+                        "supported_parameters": ["tools"],
+                    },
+                    {
                         "id": "qa/indefinido",
                         "name": "Modelo sem tarifa informada",
                         "architecture": text,
@@ -47,9 +53,40 @@ def _upstream(request: httpx.Request) -> httpx.Response:
     if request.url.path != "/api/v1/chat/completions":
         raise AssertionError("rota de geração inesperada")
     payload = json.loads(request.content)
+    if payload["model"] == "qa/ferramentas:free":
+        return _stream(_with_tools(payload))
     count = sum(item["role"] == "user" for item in payload["messages"])
     message = f"Resposta {count} de {payload['model']}"
-    reply = {"choices": [{"delta": {"content": message}, "finish_reason": "stop"}]}
+    return _stream({"delta": {"content": message}, "finish_reason": "stop"})
+
+
+def _with_tools(payload: dict) -> dict:
+    """Relata o contexto recebido e lê a skill quando ela é oferecida."""
+    last = payload["messages"][-1]
+    if last["role"] == "tool":
+        page = json.loads(last["content"])
+        return {
+            "delta": {"content": f"Skill lida: {page['text'].splitlines()[-1]}"},
+            "finish_reason": "stop",
+        }
+    offered = {tool["function"]["name"] for tool in payload.get("tools", [])}
+    if "skill_view" in offered:
+        call = {
+            "index": 0,
+            "id": "ler-skill",
+            "type": "function",
+            "function": {"name": "skill_view", "arguments": '{"name": "revisar-docs"}'},
+        }
+        return {"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}
+    system = "\n".join(m["content"] for m in payload["messages"] if m["role"] == "system")
+    return {
+        "delta": {"content": f"Contexto recebido: {system}"},
+        "finish_reason": "stop",
+    }
+
+
+def _stream(choice: dict) -> httpx.Response:
+    reply = {"choices": [choice]}
     usage = {"usage": {"prompt_tokens": 9, "completion_tokens": 4}}
     return httpx.Response(
         200,

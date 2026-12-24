@@ -10,6 +10,7 @@ from kairos_integration import (
     InteractionEnvelope,
     interaction_event_to_json,
 )
+from kairos_integration.identity import valid_time_zone
 from kairos_providers import ProviderModelRef
 
 __all__ = ["PROTOCOL_VERSION", "interaction_envelope_from_json", "interaction_event_to_json"]
@@ -38,6 +39,8 @@ def interaction_envelope_from_json(message: Mapping[str, Any]) -> InteractionEnv
         idempotency_key=_optional_text(message.get("idempotency_key"), "idempotency_key"),
         web_search=message.get("web_search", False),
         tools=message.get("tools", False),
+        skills_catalog_auto=message.get("skills") is True,
+        time_zone=valid_time_zone(message.get("time_zone")),
     )
 
 

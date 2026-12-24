@@ -135,6 +135,10 @@ export const api = {
   },
   status:      () => request("/api/status"),
   ajustes:     () => request("/api/settings"),
+  sobreMim: (timeZone) => request(`/api/about-me?${new URLSearchParams({ time_zone: timeZone })}`),
+  salvarSobreMim: (about, timeZone) => request(`/api/about-me?${new URLSearchParams({ time_zone: timeZone })}`, {
+    method: "PUT", body: about,
+  }),
   salvarAjustes: (generation) => request("/api/settings", { method: "PUT", body: { generation } }),
   config:      () => request("/api/config"),
   salvarConfig: (config) => request("/api/config", { method: "PUT", body: { config } }),

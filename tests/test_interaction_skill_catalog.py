@@ -168,8 +168,8 @@ def test_modelo_sem_tools_recusa_antes_de_user_e_provider(tmp_path, tools):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("source", ["web", "gateway"])
-def test_envelope_catalogo_recusa_source_nao_cli(source):
+@pytest.mark.parametrize("source", ["gateway"])
+def test_envelope_catalogo_recusa_canais_de_terceiros(source):
     with pytest.raises(ValueError):
         InteractionEnvelope("s1", source, "pedido", skills_catalog=True)
 

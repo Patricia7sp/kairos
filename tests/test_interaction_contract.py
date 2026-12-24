@@ -52,15 +52,16 @@ def test_envelope_exige_conversa_e_conteudo():
         InteractionEnvelope(conversation_id="", source="web", content="")
 
 
-def test_auto_intent_is_strict_exclusive_and_cli_only():
+def test_auto_intent_is_strict_exclusive_and_limited_to_cli_and_web():
     envelope = InteractionEnvelope("s", "cli", "pedido", skills_catalog_auto=True)
     assert envelope.skills_catalog_auto is True
     assert envelope.skills_catalog is False
     assert InteractionEnvelope("s", "web", "pedido").skills_catalog_auto is False
+    assert InteractionEnvelope("s", "web", "pedido", skills_catalog_auto=True).skills_catalog_auto
     for value in (1, "auto", None):
         with pytest.raises(TypeError):
             InteractionEnvelope("s", "cli", "pedido", skills_catalog_auto=value)
-    for source in ("web", "telegram", "gateway"):
+    for source in ("telegram", "cron", "gateway"):
         with pytest.raises(ValueError):
             InteractionEnvelope("s", source, "pedido", skills_catalog_auto=True)
     with pytest.raises(ValueError):

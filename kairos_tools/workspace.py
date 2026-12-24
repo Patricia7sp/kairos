@@ -94,6 +94,34 @@ _WORKSPACE_TOOLS = _WORKSPACE_WRITERS | frozenset(
 )
 
 
+#: Arquivos do home que nenhuma ferramenta de arquivo lê, lista ou altera: o texto
+#: pessoal e os segredos. O turno pode vir de um canal ou seguir texto de terceiros.
+_PRIVATE_HOME_FILES = frozenset(
+    {"about-me.json", "auth.json", "credential-index.json", "web-token", ".env"}
+)
+
+
+def _is_private(path: Path) -> bool:
+    """O arquivo privado por qualquer nome: caminho, link simbólico ou hard link."""
+    home = Path(os.environ.get("KAIROS_HOME") or Path.home() / ".kairos").expanduser()
+    private = [home / name for name in _PRIVATE_HOME_FILES]
+    if os.path.realpath(path) in {os.path.realpath(item) for item in private}:
+        return True
+    try:
+        observed = os.stat(path)
+    except OSError:
+        return False
+    if not stat_module.S_ISREG(observed.st_mode) or observed.st_nlink == 1:
+        return False
+    for item in private:
+        try:
+            if os.path.samestat(observed, os.stat(item)):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 class Workspace:
     def __init__(
         self, root: str | Path, *, inventory: ProtectedWorkspaceInventory | None = None
@@ -266,6 +294,8 @@ def file_path(value: str | Path) -> Path:
 @contextmanager
 def _path_workspace(value: str | Path):
     workspace = _active.get()
+    if _is_private(workspace.path(value) if workspace else Path(value).expanduser()):
+        raise _denied("protected_location")
     if workspace is not None:
         yield workspace, value
         return

@@ -57,7 +57,7 @@ export async function skillsView(raiz) {
   raiz.innerHTML = `
     <div class="k-page-head">
       <h1>Skills</h1>
-      <p>Capacidades que o agente carrega. As embarcadas vêm com a imagem; as suas vivem em <code>KAIROS_HOME/skills</code>.</p>
+      <p>Capacidades que o agente carrega. As embarcadas vêm com a imagem; as suas vivem em <code>KAIROS_HOME/skills</code>. Ligar ou desligar vale para as próximas conversas novas.</p>
     </div>
     <div class="k-sk" data-raiz>
       <div class="k-skeleton" style="height:420px"></div>

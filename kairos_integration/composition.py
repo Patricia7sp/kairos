@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,12 @@ from kairos_integration.persistence import SQLiteAsyncInteractionPersistence
 from kairos_integration.router import InteractionRouter
 from kairos_integration.selection_context import SelectionContextLoader
 from kairos_integration.turn_ownership import SQLiteAsyncTurnLeaseBackend
-from kairos_providers import ModelSelectionContext, ModelSelectionResolver, ProviderModelRef
+from kairos_providers import (
+    CatalogModel,
+    ModelSelectionContext,
+    ModelSelectionResolver,
+    ProviderModelRef,
+)
 from kairos_providers._async_cleanup import AsyncCleanupCoordinator, run_persistent_cleanup
 from kairos_providers.composition import build_provider_gateway
 from kairos_providers.gateway import CredentialSelectionRequiredError
@@ -268,6 +274,34 @@ def _unavailable_selection_message(exc: ModelSelectionUnavailableError) -> str:
     )
 
 
+def _identity_builder(
+    home: Path,
+) -> Callable[[InteractionEnvelope, CatalogModel | None], str]:
+    from kairos_integration.identity import (
+        AboutMe,
+        AboutMeError,
+        build_identity_text,
+        load_about_me,
+        personal_text,
+    )
+
+    def build(envelope: InteractionEnvelope, model: CatalogModel | None) -> str:
+        try:
+            about = load_about_me(home)
+        except AboutMeError as error:
+            # O texto pessoal é complemento: sem ele o turno segue, e a tela
+            # Sobre mim mostra que o arquivo precisa de conserto.
+            logger.warning("about_me_unavailable", extra={"reason": str(error)})
+            about = AboutMe()
+        return build_identity_text(
+            now=datetime.now(UTC),
+            personal=personal_text(about, source=envelope.source, model=model),
+            time_zone=envelope.time_zone,
+        )
+
+    return build
+
+
 def _first_selection_candidate(context: ModelSelectionContext) -> ProviderModelRef | None:
     for field in ("message", "conversation", "activity", "profile", "global_default"):
         candidate = getattr(context, field)
@@ -312,6 +346,7 @@ def build_interaction_service(home: Path) -> ComposedInteractionService:
             chat_sandbox=chat_sandbox,
             hooks=plugin_hooks,
             stream_hooks=plugin_streams,
+            identity=_identity_builder(home),
         )
     except BaseException as build_error:
         cleanup_errors: list[BaseException] = []

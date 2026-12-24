@@ -23,6 +23,14 @@ from kairos_skills.catalog import (
     validate_asset_text,
     validate_reference,
 )
+from kairos_skills.layout import (
+    SkillPreferencesError,
+    choose_skill_path,
+    disabled_skill_ids,
+    open_nested,
+    scan_skill_paths,
+    skill_paths_by_name,
+)
 from kairos_skills.runtime import (
     MAX_SKILL_BYTES,
     SkillSelectionError,
@@ -146,12 +154,13 @@ def capture_optional_skill_catalog(home: Path) -> SkillCatalogSnapshot | None:
 
 
 def _capture_entry(
-    root: int, name: str, consume: Callable[[SkillAssetRecord], None]
+    root: int, path: tuple[str, ...], consume: Callable[[SkillAssetRecord], None]
 ) -> tuple[SkillCatalogEntry | None, int]:
+    name = path[-1]
     try:
         validate_skill_name(name)
         with ExitStack() as stack:
-            directory = _open(stack, name, os.O_RDONLY | os.O_DIRECTORY, directory=root)
+            directory = open_nested(stack, root, path)
             text = _read(directory, "SKILL.md", MAX_SKILL_BYTES)
             skill = SkillSnapshot(name, text)
             record = _record(skill.name, None, text)
@@ -183,18 +192,25 @@ def _capture_skill_catalog(home: Path, *, allow_empty: bool) -> SkillCatalogSnap
             root = _root(stack, home, allow_missing=allow_empty)
             if root is None:
                 return None
-            with os.scandir(root) as items:
-                for item in items:
-                    if not item.is_dir(follow_symlinks=False) and not item.is_symlink():
-                        continue
-                    entry, count = _capture_entry(root, item.name, consume)
-                    if entry is None:
-                        omitted_skills += 1
-                        continue
-                    entries.append(entry)
-                    omitted_refs += count
-                    if len(entries) > MAX_SKILLS:
-                        raise SkillCatalogError("Catálogo acima do limite de skills.")
+            disabled = disabled_skill_ids(home)
+            paths, omitted_skills = scan_skill_paths(root)
+            enabled = [path for path in paths if "/".join(path) not in disabled]
+            for candidates in skill_paths_by_name(enabled).values():
+                path = choose_skill_path(candidates)
+                if path is None:
+                    omitted_skills += len(candidates)
+                    continue
+                omitted_skills += len(candidates) - 1
+                entry, count = _capture_entry(root, path, consume)
+                if entry is None:
+                    omitted_skills += 1
+                    continue
+                entries.append(entry)
+                omitted_refs += count
+                if len(entries) > MAX_SKILLS:
+                    raise SkillCatalogError("Catálogo acima do limite de skills.")
+    except SkillPreferencesError as error:
+        raise SkillCatalogError(str(error)) from None
     except OSError:
         raise SkillCatalogError(
             "Não foi possível capturar o catálogo instalado sem links."
@@ -209,22 +225,37 @@ def _capture_skill_catalog(home: Path, *, allow_empty: bool) -> SkillCatalogSnap
     )
 
 
+def _read_asset_at(root: int, path: tuple[str, ...], asset: SkillAssetRecord) -> str:
+    parts = ["SKILL.md"] if asset.reference is None else asset.reference.split("/")
+    with ExitStack() as stack:
+        directory = open_nested(stack, root, (*path, *parts[:-1]))
+        text = _read(
+            directory,
+            parts[-1],
+            MAX_SKILL_BYTES if asset.reference is None else MAX_REFERENCE_BYTES,
+        )
+    validate_asset_text(asset, text)
+    return text
+
+
 def read_catalog_asset(home: Path, asset: SkillAssetRecord) -> str:
+    """Relê um item anunciado, recusando conteúdo que não seja o do catálogo.
+
+    O catálogo guarda nome e hash, não o caminho. Com o mesmo nome em mais de um
+    lugar, o hash diz qual deles foi anunciado.
+    """
     if type(asset) is not SkillAssetRecord:
         raise SkillCatalogError("Asset não pertence ao catálogo.")
     try:
         with ExitStack() as stack:
-            directory = _root(stack, home)
-            directory = _open(stack, asset.name, os.O_RDONLY | os.O_DIRECTORY, directory=directory)
-            parts = ["SKILL.md"] if asset.reference is None else asset.reference.split("/")
-            for part in parts[:-1]:
-                directory = _open(stack, part, os.O_RDONLY | os.O_DIRECTORY, directory=directory)
-            text = _read(
-                directory,
-                parts[-1],
-                MAX_SKILL_BYTES if asset.reference is None else MAX_REFERENCE_BYTES,
-            )
-            validate_asset_text(asset, text)
-            return text
+            root = _root(stack, home)
+            paths = skill_paths_by_name(scan_skill_paths(root)[0]).get(asset.name, [])
+            failure: Exception = FileNotFoundError(asset.name)
+            for path in paths:
+                try:
+                    return _read_asset_at(root, path, asset)
+                except (OSError, SkillCatalogError) as error:
+                    failure = error
+            raise failure
     except OSError:
         raise SkillCatalogError("Asset indisponível; inicie uma nova sessão.") from None
