@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
+from kairos_providers.chatgpt_account import CHATGPT_PROVIDER
 from kairos_providers.composition import build_provider_gateway
 from kairos_providers.provider_registry import UnknownProviderError
 from kairos_security.credentials import CredentialNotFoundError
@@ -17,6 +18,9 @@ router = APIRouter()
 
 @router.delete("/api/providers/{provider}/credentials")
 async def delete_provider_credential(provider: str, request: Request):
+    if provider == CHATGPT_PROVIDER:
+        # A remoção genérica deixaria a sessão aberta na OpenAI.
+        raise HTTPException(409, "Use Desconectar para encerrar a conta ChatGPT.")
     supplied = getattr(request.app.state, "kairos_home", None)
     home = Path(
         supplied if supplied is not None else os.environ.get("KAIROS_HOME", Path.home() / ".kairos")

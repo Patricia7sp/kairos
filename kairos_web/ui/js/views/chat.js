@@ -175,6 +175,8 @@ export function chatShellMarkup({
         ${protectedMode ? "" : `<button class="k-btn" type="button" hidden data-chat-stop>Interromper <kbd>Esc</kbd></button>
           <small class="k-chat__hint"><span>Teclado físico: Enter envia · Shift + Enter quebra a linha · ↑ recupera a última mensagem</span>
             <button class="k-btn k-btn--ghost" type="button" data-newline>Inserir quebra de linha</button></small>
+          <small class="k-chat__delivery" data-chatgpt-plan hidden>Usando seu plano do ChatGPT ·
+            <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Gerenciar uso</a></small>
           <small class="k-chat__delivery" role="status" data-delivery-warning hidden>Entrega incerta. Confira o histórico antes de reenviar a mensagem.</small>`}
         ${protectedMode ? `<button class="k-btn k-btn--ghost" ${disabled ? "disabled" : ""}
           type="submit" data-protected-create>Solicitar criação de arquivo</button>` : ""}
@@ -742,6 +744,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   const syncSelection = () => {
     if (protectedMode) return;
     chat.querySelector("[data-context-provider]").textContent = selection.provider || "—";
+    chat.querySelector("[data-chatgpt-plan]").hidden = selection.provider !== "chatgpt";
     const selected = (modelPayload.models || []).find((model) =>
       model.provider === selection.provider && model.id === selection.model);
     chat.querySelector("[data-context-model]").textContent = selected?.name || selection.model || "—";

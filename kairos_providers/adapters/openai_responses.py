@@ -32,6 +32,18 @@ __all__ = ["OpenAIResponsesAdapter"]
 
 _OPENAI_API_BASE = "https://api.openai.com/v1"
 _QUOTA_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached"})
+#: Recusas próprias do uso pelo plano ChatGPT, com causa e saída diferentes das da API.
+_PLAN_ERRORS: Mapping[str, tuple[ProviderErrorKind, bool]] = {
+    "subscription_sharing_usage_limit_exceeded": (ProviderErrorKind.PLAN_LIMIT, False),
+    "subscription_sharing_user_not_eligible": (ProviderErrorKind.PLAN_UNAVAILABLE, False),
+    "subscription_sharing_route_not_supported": (ProviderErrorKind.PLAN_UNAVAILABLE, False),
+    "chatpass_v2_scope_not_authorized": (ProviderErrorKind.PLAN_UNAVAILABLE, False),
+    "chatpass_v2_invalid_authorization_context": (ProviderErrorKind.PLAN_UNAVAILABLE, False),
+    "subscription_sharing_unsupported_capability": (ProviderErrorKind.INCOMPATIBLE, False),
+    "subscription_sharing_invalid_user": (ProviderErrorKind.AUTH, False),
+    "subscription_sharing_usage_unavailable": (ProviderErrorKind.NETWORK, True),
+    "subscription_sharing_user_unavailable": (ProviderErrorKind.NETWORK, True),
+}
 _NON_TEXTUAL_MODEL_MARKERS = (
     "embedding",
     "moderation",
@@ -56,7 +68,7 @@ _RESPONSE_TEXT_MODEL_PATTERNS = (
     re.compile(r"o(?:1|3|4)(?:-[a-z0-9][a-z0-9.-]*)?"),
 )
 #: Famílias sem function calling confirmado: ficam sem ferramentas.
-_NO_TOOLS_PATTERN = re.compile(r"gpt-3\.5.*|gpt-4-0613|o1(?:-mini|-preview).*|.*chat-latest.*")
+_NO_TOOLS_PATTERN = re.compile(r"gpt-3\.5.*|gpt-4-0613|o1-(?:mini|preview).*")
 
 
 class OpenAIResponsesAdapter:
@@ -121,7 +133,7 @@ class OpenAIResponsesAdapter:
                     capabilities=ModelCapabilities(
                         chat=True,
                         streaming=True,
-                        tools=None if _NO_TOOLS_PATTERN.fullmatch(model_id.casefold()) else True,
+                        tools=_tools_capability(model_id.casefold()),
                     ),
                     origins=frozenset({CatalogOrigin.DYNAMIC}),
                 )
@@ -149,7 +161,7 @@ class OpenAIResponsesAdapter:
             async with self._http.stream(
                 "POST",
                 f"{_OPENAI_API_BASE}/responses",
-                headers=self._headers(),
+                headers=await self._headers(),
                 json=wire_json(payload),
             ) as response:
                 if response.status_code >= 400:
@@ -173,7 +185,7 @@ class OpenAIResponsesAdapter:
     async def _request(self, method: str, path: str) -> httpx.Response:
         try:
             response = await self._http.request(
-                method, f"{_OPENAI_API_BASE}{path}", headers=self._headers()
+                method, f"{_OPENAI_API_BASE}{path}", headers=await self._headers()
             )
         except httpx.TimeoutException as exc:
             raise ProviderError(ProviderErrorKind.NETWORK, retryable=True) from exc
@@ -182,14 +194,17 @@ class OpenAIResponsesAdapter:
         self._raise_for_status(response)
         return response
 
-    def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._api_key}", "Accept": "text/event-stream"}
+    async def _headers(self) -> dict[str, str]:
+        return _bearer(self._api_key)
 
     @staticmethod
     def _raise_for_status(response: httpx.Response) -> None:
         if response.status_code < 400:
             return
         status = response.status_code
+        plan_error = _PLAN_ERRORS.get(_error_code(response) or "")
+        if plan_error is not None:
+            raise ProviderError(plan_error[0], retryable=plan_error[1])
         if status in {401, 403}:
             raise ProviderError(ProviderErrorKind.AUTH, retryable=False)
         if status == 404:
@@ -224,6 +239,10 @@ class OpenAIResponsesAdapter:
         return payload
 
 
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "Accept": "text/event-stream"}
+
+
 def _is_chat_text_model(model_id: str) -> bool:
     """Aceita apenas famílias Responses textuais conhecidas pela aplicação.
 
@@ -237,6 +256,12 @@ def _is_chat_text_model(model_id: str) -> bool:
     return any(
         pattern.fullmatch(normalized) for pattern in _RESPONSE_TEXT_MODEL_PATTERNS
     ) and not any(marker in normalized for marker in _NON_TEXTUAL_MODEL_MARKERS)
+
+
+def _tools_capability(model_id: str) -> bool | None:
+    if "chat-latest" in model_id or _NO_TOOLS_PATTERN.fullmatch(model_id):
+        return None
+    return True
 
 
 def _input_for(request: AdapterRequest) -> list[dict[str, Any]]:
@@ -400,6 +425,9 @@ def _stream_failure(event: Mapping[str, Any]) -> ProviderError:
     code = error.get("code") if isinstance(error, dict) else None
     if code in _QUOTA_CODES:
         return ProviderError(ProviderErrorKind.LIMIT, retryable=False)
+    if code in _PLAN_ERRORS:
+        kind, retryable = _PLAN_ERRORS[code]
+        return ProviderError(kind, retryable=retryable)
     if code == "rate_limit_exceeded":
         return ProviderError(ProviderErrorKind.RATE_LIMIT, retryable=True)
     return ProviderError(ProviderErrorKind.INTERNAL, retryable=False)

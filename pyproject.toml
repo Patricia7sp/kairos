@@ -17,6 +17,7 @@ dependencies = [
     "python-dateutil>=2.9.0.post0",
     "uvicorn>=0.52.4",
     "websockets>=17.0.1",
+    "pyjwt>=2.10",
 ]
 
 [project.scripts]

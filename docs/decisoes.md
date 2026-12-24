@@ -2988,8 +2988,20 @@ digest; e acima de 256 skills o catálogo é recusado, o que na CLI exige
   terceiros ofereçam o login do Claude.ai nem intermedeiem suas credenciais. O
   Kairos usa a API com chave própria.
 - **ChatGPT** tem programa oficial para aplicativos de código aberto e locais
-  (Sign in with ChatGPT). Será um provedor separado do `openai` por chave, para que
+  (Sign in with ChatGPT). É um provedor separado do `openai` por chave, para que
   a troca de forma de cobrança seja sempre uma escolha visível.
+- A OpenAI só devolve a autorização para `127.0.0.1`, e o Kairos costuma rodar em
+  outra máquina: a pessoa cola o endereço de retorno. O código vale uma vez e só
+  serve com o segredo PKCE, que não sai do servidor.
+- Os tokens ficam no cofre. `chatgpt-account.json` guarda o registro da conta
+  (identificador emitido, e-mail e identificador deste servidor), sem segredo.
+- Uma conta por vez; trocar exige desconectar. "Desconectar" e `kairos logout`
+  encerram também a sessão na OpenAI e avisam quando ela não confirma.
+- O token de renovação é de uso único. Restaurar um backup antigo do perfil pode,
+  portanto, exigir entrar de novo.
+- O plano recusa temperatura e teto de saída; o Kairos não os envia.
+- Para o "Sobre mim", o plano conta como modelo gratuito: contas pessoais do ChatGPT
+  podem usar conversas para treino, então o envio depende da mesma permissão.
 - A OpenAI recebe `store: false`: o histórico já é do Kairos.
 - Na Anthropic, sistema e fim da conversa são marcados para cache. A escrita custa
   um pouco mais e a releitura, bem menos; as rodadas de ferramenta relêem ambos.

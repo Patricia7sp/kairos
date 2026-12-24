@@ -203,6 +203,14 @@ export const api = {
     }),
   removerCredencial: (provider) =>
     request(`/api/providers/${encodeURIComponent(provider)}/credentials`, { method: "DELETE" }),
+  contaChatGPT: () => request("/api/providers/chatgpt/account"),
+  entrarChatGPT: (newAccount = false) => request("/api/providers/chatgpt/account/login", {
+    method: "POST", body: { new_account: newAccount },
+  }),
+  concluirChatGPT: (address) => request("/api/providers/chatgpt/account/complete", {
+    method: "POST", body: { address },
+  }),
+  sairChatGPT: () => request("/api/providers/chatgpt/account", { method: "DELETE" }),
   testarProvedor: (provider) =>
     request(`/api/providers/${encodeURIComponent(provider)}/test`, { method: "POST" }),
   wsTicket: () => request("/api/auth/ws-ticket", { method: "POST" }),

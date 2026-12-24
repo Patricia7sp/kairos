@@ -97,7 +97,14 @@ _WORKSPACE_TOOLS = _WORKSPACE_WRITERS | frozenset(
 #: Arquivos do home que nenhuma ferramenta de arquivo lê, lista ou altera: o texto
 #: pessoal e os segredos. O turno pode vir de um canal ou seguir texto de terceiros.
 _PRIVATE_HOME_FILES = frozenset(
-    {"about-me.json", "auth.json", "credential-index.json", "web-token", ".env"}
+    {
+        "about-me.json",
+        "auth.json",
+        "chatgpt-account.json",
+        "credential-index.json",
+        "web-token",
+        ".env",
+    }
 )
 
 
