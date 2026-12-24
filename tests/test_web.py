@@ -61,11 +61,9 @@ class WebServerApiTests(unittest.TestCase):
         self.assertIn("default_model", data)
         self.assertIn("models", data)
         self.assertTrue(len(data["models"]) > 0)
-        # Verifica se gpt-4o, claude e gemini estao listados
-        ids = [m["id"] for m in data["models"]]
-        self.assertIn("gpt-4o", ids)
-        self.assertIn("claude-3-7-sonnet-20250219", ids)
-        self.assertIn("gemini-2.0-flash", ids)
+        # O catálogo local cobre os provedores principais sem consultar a rede.
+        providers = {m["provider"] for m in data["models"]}
+        self.assertLessEqual({"openai", "anthropic", "gemini"}, providers)
 
     def test_providers_status_endpoint(self):
         res = self.client.get("/api/providers")

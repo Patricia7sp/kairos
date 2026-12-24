@@ -108,7 +108,14 @@ class AnthropicMessagesAdapterTests(unittest.IsolatedAsyncioTestCase):
                 json.loads(request.content),
                 {
                     "model": "claude-sonnet-5",
-                    "system": "Você é conciso.",
+                    "system": [
+                        {
+                            "type": "text",
+                            "text": "Você é conciso.",
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                    "cache_control": {"type": "ephemeral"},
                     "messages": [
                         {
                             "role": "user",
@@ -324,8 +331,49 @@ class AnthropicMessagesAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([model.ref.model for model in models], ["claude-sonnet-5", "claude-next"])
         self.assertEqual(models[0].display_name, "Claude Sonnet 5")
         self.assertTrue(models[0].capabilities.tools)
-        self.assertFalse(models[1].capabilities.tools)
+        self.assertTrue(models[1].capabilities.tools)
         self.assertTrue(models[1].capabilities.streaming)
+
+    async def test_recusa_do_modelo_vira_erro_claro_e_nao_executa_ferramenta(self):
+        body = sse(
+            {"type": "message_start", "message": {"usage": {"input_tokens": 7}}},
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "tool_use", "id": "t1", "name": "x", "input": {}},
+            },
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "refusal"},
+                "usage": {"output_tokens": 1},
+            },
+            {"type": "message_stop"},
+        )
+        events = []
+        transport = httpx.MockTransport(lambda _request: httpx.Response(200, content=body))
+        async with client_for(transport) as client:
+            with self.assertRaises(ProviderError) as context:
+                async for event in AnthropicMessagesAdapter(client, "k").stream(simple_request()):
+                    events.append(event.kind)
+        self.assertEqual(events, ["usage"])
+        self.assertIs(context.exception.kind, ProviderErrorKind.REFUSAL)
+        self.assertFalse(context.exception.retryable)
+
+    async def test_conta_sem_credito_nao_parece_pedido_incompativel(self):
+        def failure(message):
+            return httpx.MockTransport(
+                lambda _request: httpx.Response(400, json={"error": {"message": message}})
+            )
+
+        for message, kind in (
+            ("Your credit balance is too low to access the API", ProviderErrorKind.LIMIT),
+            ("messages: field required", ProviderErrorKind.INCOMPATIBLE),
+        ):
+            async with client_for(failure(message)) as client:
+                with self.assertRaises(ProviderError) as context:
+                    await collect(AnthropicMessagesAdapter(client, "k").stream(simple_request()))
+            self.assertIs(context.exception.kind, kind)
+            self.assertNotIn(message, str(context.exception))
 
     async def test_agrupar_tool_results_adjacentes_em_uma_mensagem_user(self):
         """Duas mensagens user seguidas após tools violam a alternância exigida por Messages."""

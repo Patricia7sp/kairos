@@ -397,16 +397,6 @@ def serve_request(connection: socket.socket, *, broker_uid: int, manager: Worker
         log.warning("worker_admin_transport_closed type=%s", type(exc).__name__)
 
 
-def listener_ready(path: Path) -> bool:
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as probe:
-            probe.settimeout(1)
-            probe.connect(str(path))
-            return _peer_uid(probe) == os.getuid() and _receive(probe) == {"error": "refused"}
-    except (OSError, ValueError, RecursionError):
-        return False
-
-
 def _remove_stale_socket(path: Path) -> None:
     try:
         observed = path.lstat()

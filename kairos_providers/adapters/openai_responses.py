@@ -31,6 +31,7 @@ __all__ = ["OpenAIResponsesAdapter"]
 
 
 _OPENAI_API_BASE = "https://api.openai.com/v1"
+_QUOTA_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached"})
 _NON_TEXTUAL_MODEL_MARKERS = (
     "embedding",
     "moderation",
@@ -46,7 +47,7 @@ _NON_TEXTUAL_MODEL_MARKERS = (
     "deep-research",
 )
 _RESPONSE_TEXT_MODEL_PATTERNS = (
-    re.compile(r"gpt-5(?:[.-][a-z0-9][a-z0-9.-]*)?"),
+    re.compile(r"gpt-(?:[5-9]|\d{2,})(?:[.-][a-z0-9][a-z0-9.-]*)?"),
     re.compile(r"gpt-4\.1(?:-[a-z0-9][a-z0-9.-]*)?"),
     re.compile(r"gpt-4o(?:-[a-z0-9][a-z0-9.-]*)?"),
     re.compile(r"gpt-4-turbo(?:-[a-z0-9][a-z0-9.-]*)?"),
@@ -54,6 +55,8 @@ _RESPONSE_TEXT_MODEL_PATTERNS = (
     re.compile(r"gpt-3\.5-turbo(?:-0125)?"),
     re.compile(r"o(?:1|3|4)(?:-[a-z0-9][a-z0-9.-]*)?"),
 )
+#: Famílias sem function calling confirmado: ficam sem ferramentas.
+_NO_TOOLS_PATTERN = re.compile(r"gpt-3\.5.*|gpt-4-0613|o1(?:-mini|-preview).*|.*chat-latest.*")
 
 
 class OpenAIResponsesAdapter:
@@ -115,7 +118,11 @@ class OpenAIResponsesAdapter:
                 CatalogModel(
                     ref=ProviderModelRef(self.descriptor.id, model_id),
                     display_name=model_id,
-                    capabilities=ModelCapabilities(chat=True, streaming=True),
+                    capabilities=ModelCapabilities(
+                        chat=True,
+                        streaming=True,
+                        tools=None if _NO_TOOLS_PATTERN.fullmatch(model_id.casefold()) else True,
+                    ),
                     origins=frozenset({CatalogOrigin.DYNAMIC}),
                 )
             )
@@ -145,6 +152,8 @@ class OpenAIResponsesAdapter:
                 headers=self._headers(),
                 json=wire_json(payload),
             ) as response:
+                if response.status_code >= 400:
+                    await response.aread()
                 self._raise_for_status(response)
                 async for event in _sse_events(response):
                     normalized, completed = _normalize_event(event, pending_calls)
@@ -159,9 +168,7 @@ class OpenAIResponsesAdapter:
             raise ProviderError(ProviderErrorKind.NETWORK, retryable=True) from exc
 
         if not finished:
-            for call in _take_pending_calls(pending_calls):
-                yield ProviderEvent(kind="tool_call", tool_call=call)
-            yield ProviderEvent(kind="finish", finish_reason="stop")
+            raise ProviderError(ProviderErrorKind.NETWORK, retryable=True)
 
     async def _request(self, method: str, path: str) -> httpx.Response:
         try:
@@ -187,7 +194,7 @@ class OpenAIResponsesAdapter:
             raise ProviderError(ProviderErrorKind.AUTH, retryable=False)
         if status == 404:
             raise ProviderError(ProviderErrorKind.MODEL, retryable=False)
-        if status == 402:
+        if status == 402 or (status == 429 and _error_code(response) in _QUOTA_CODES):
             raise ProviderError(ProviderErrorKind.LIMIT, retryable=False)
         if status == 429:
             raise ProviderError(ProviderErrorKind.RATE_LIMIT, retryable=True)
@@ -209,6 +216,7 @@ class OpenAIResponsesAdapter:
                 "input": _input_for(request),
                 "tools": [_tool_for(tool) for tool in request.tools],
                 "stream": True,
+                "store": False,
             }
         )
         if not request.tools:
@@ -220,7 +228,7 @@ def _is_chat_text_model(model_id: str) -> bool:
     """Aceita apenas famílias Responses textuais conhecidas pela aplicação.
 
     A Models API não anuncia capacidades; assim, IDs só entram no catálogo
-    quando pertencem às famílias documentadas de GPT-5, GPT-4.1, GPT-4o,
+    quando pertencem às famílias documentadas de GPT-5 em diante, GPT-4.1, GPT-4o,
     GPT-4 Turbo, GPT-3.5 Turbo 0125 ou `o1`/`o3`/`o4`. A allowlist impede que
     IDs legados, instruct, fine-tunes e modelos especializados sejam promovidos
     a chat apenas por não constarem de uma denylist.
@@ -306,8 +314,10 @@ def _normalize_event(
         return _finished_function_call(event, pending_calls), False
     if event_type == "response.completed":
         return _completed_events(event, pending_calls), True
-    if event_type in {"error", "response.failed", "response.incomplete"}:
-        raise ProviderError(ProviderErrorKind.INTERNAL, retryable=False)
+    if event_type == "response.incomplete":
+        return _incomplete_events(event, pending_calls), True
+    if event_type in {"error", "response.failed"}:
+        raise _stream_failure(event)
     return (), False
 
 
@@ -374,6 +384,42 @@ def _finished_function_call(
             ),
         ),
     )
+
+
+def _error_code(response: httpx.Response) -> str | None:
+    try:
+        code = response.json()["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return code if isinstance(code, str) else None
+
+
+def _stream_failure(event: Mapping[str, Any]) -> ProviderError:
+    response = event.get("response")
+    error = response.get("error") if isinstance(response, dict) else event
+    code = error.get("code") if isinstance(error, dict) else None
+    if code in _QUOTA_CODES:
+        return ProviderError(ProviderErrorKind.LIMIT, retryable=False)
+    if code == "rate_limit_exceeded":
+        return ProviderError(ProviderErrorKind.RATE_LIMIT, retryable=True)
+    return ProviderError(ProviderErrorKind.INTERNAL, retryable=False)
+
+
+def _incomplete_events(
+    event: Mapping[str, Any], pending_calls: dict[str, dict[str, str]]
+) -> tuple[ProviderEvent, ...]:
+    """Resposta cortada no teto vale como texto; chamada pela metade é descartada."""
+    response = event.get("response")
+    details = response.get("incomplete_details") if isinstance(response, dict) else None
+    reason = details.get("reason") if isinstance(details, dict) else None
+    if reason == "content_filter":
+        raise ProviderError(ProviderErrorKind.REFUSAL, retryable=False)
+    if reason != "max_output_tokens":
+        raise ProviderError(ProviderErrorKind.INTERNAL, retryable=False)
+    pending_calls.clear()
+    usage = _usage_from(event)
+    events = (ProviderEvent(kind="usage", usage=usage),) if usage is not None else ()
+    return (*events, ProviderEvent(kind="finish", finish_reason="length"))
 
 
 def _completed_events(

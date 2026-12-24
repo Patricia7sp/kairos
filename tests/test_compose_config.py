@@ -1,5 +1,8 @@
 import os
+import socket
 import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -471,3 +474,45 @@ def test_ordem_invertida_dos_overlays_perde_o_bind_e_mantem_a_variavel(tmp_path)
     broker = services["runtime-broker"]
     assert "/opt/audit-anchor" not in {m["target"] for m in broker["volumes"]}
     assert broker["environment"]["KAIROS_AUDIT_ANCHOR"] == "/opt/audit-anchor"
+
+
+@pytest.mark.parametrize("scenario", ["pronto", "sem_escuta", "resposta_estranha"])
+def test_sonda_do_worker_admin_so_aprova_o_servico_respondendo(tmp_path, scenario):
+    """Roda o comando do Compose contra o protocolo real do administrador."""
+    from kairos_runtime.docker_backend.worker_admin import serve_request
+
+    env = {
+        **os.environ,
+        "KAIROS_WORKER_ADMIN_CHANNEL": str(tmp_path),
+        "KAIROS_WORKER_ADMIN_IMAGE": "sha256:" + "a" * 64,
+        "KAIROS_WORKER_ADMIN_BROKER_IMAGE": "sha256:" + "c" * 64,
+        "KAIROS_WORKER_ADMIN_SCOPE": "b" * 32,
+    }
+    services = _compose_config("compose.yaml", "compose.worker-admin.yaml", env=env)
+    command = services["runtime-worker-admin"]["healthcheck"]["test"]
+    assert command[0] == "CMD"
+    path = tmp_path / "w.sock"
+    probe = [
+        sys.executable,
+        *(part.replace("/worker-admin/worker.sock", str(path)) for part in command[2:]),
+    ]
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
+        server.bind(str(path))
+
+        def answer():
+            connection, _ = server.accept()
+            with connection:
+                if scenario == "pronto":
+                    serve_request(connection, broker_uid=os.getuid() + 1, manager=None)
+                else:
+                    connection.sendall(b'{"error":"outro"}\n')
+
+        worker = threading.Thread(target=answer, daemon=True)
+        if scenario != "sem_escuta":
+            server.listen(1)
+            worker.start()
+        result = subprocess.run(probe, capture_output=True, timeout=20, check=False)
+        if scenario != "sem_escuta":
+            worker.join(5)
+    assert (result.returncode == 0) is (scenario == "pronto")

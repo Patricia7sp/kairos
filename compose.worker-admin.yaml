@@ -81,9 +81,19 @@ services:
         - CMD
         - /opt/kairos/.venv/bin/python
         - "-I"
+        - "-S"
         - "-B"
         - "-c"
-        - "from pathlib import Path; from kairos_runtime.docker_backend.worker_admin import listener_ready; raise SystemExit(not listener_ready(Path('/worker-admin/worker.sock')))"
+        # Só biblioteca padrão: importar o pacote levava até 14 s com a máquina
+        # ocupada, o serviço virava unhealthy e o Compose não subia o broker.
+        - |
+          import json, os, socket, struct
+          with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as probe:
+              probe.settimeout(5)
+              probe.connect("/worker-admin/worker.sock")
+              peer = probe.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+              own = struct.unpack("3i", peer)[1] == os.getuid()
+              raise SystemExit(not (own and json.loads(probe.recv(4096)) == {"error": "refused"}))
       interval: 15s
       start_period: 30s
       start_interval: 1s

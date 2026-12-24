@@ -2982,6 +2982,20 @@ Pendências conhecidas: o manifesto se repete por conversa, sem deduplicação p
 digest; e acima de 256 skills o catálogo é recusado, o que na CLI exige
 `--no-skills-catalog`.
 
+## D-PROV.CONTAS — chave de API e contas de assinatura
+
+- **Claude Pro/Max não é oferecido.** A Anthropic não permite que aplicativos de
+  terceiros ofereçam o login do Claude.ai nem intermedeiem suas credenciais. O
+  Kairos usa a API com chave própria.
+- **ChatGPT** tem programa oficial para aplicativos de código aberto e locais
+  (Sign in with ChatGPT). Será um provedor separado do `openai` por chave, para que
+  a troca de forma de cobrança seja sempre uma escolha visível.
+- A OpenAI recebe `store: false`: o histórico já é do Kairos.
+- Na Anthropic, sistema e fim da conversa são marcados para cache. A escrita custa
+  um pouco mais e a releitura, bem menos; as rodadas de ferramenta relêem ambos.
+- Modelos descobertos pela API entram com ferramentas; famílias sem function
+  calling confirmado ficam sem. Stream sem evento final é falha, não resposta.
+
 ## Ainda em aberto
 
 ### Fonte de advisories de dependências

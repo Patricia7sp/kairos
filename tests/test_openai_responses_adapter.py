@@ -123,6 +123,7 @@ class OpenAIResponsesAdapterTests(unittest.IsolatedAsyncioTestCase):
                     ],
                     "temperature": 0.2,
                     "stream": True,
+                    "store": False,
                 },
             )
             return httpx.Response(
@@ -240,6 +241,7 @@ class OpenAIResponsesAdapterTests(unittest.IsolatedAsyncioTestCase):
                 json={
                     "data": [
                         {"id": "gpt-5.6-terra"},
+                        {"id": "gpt-6.2-sol"},
                         {"id": "gpt-4.1-mini"},
                         {"id": "gpt-4o-mini"},
                         {"id": "gpt-3.5-turbo-0125"},
@@ -263,12 +265,21 @@ class OpenAIResponsesAdapterTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [model.ref.model for model in models],
-            ["gpt-5.6-terra", "gpt-4.1-mini", "gpt-4o-mini", "gpt-3.5-turbo-0125", "o4-mini"],
+            [
+                "gpt-5.6-terra",
+                "gpt-6.2-sol",
+                "gpt-4.1-mini",
+                "gpt-4o-mini",
+                "gpt-3.5-turbo-0125",
+                "o4-mini",
+            ],
         )
         self.assertTrue(models[0].capabilities.chat)
         self.assertTrue(models[0].capabilities.tools)
         self.assertTrue(models[1].capabilities.chat)
         self.assertTrue(models[1].capabilities.streaming)
+        self.assertTrue(models[1].capabilities.tools)
+        self.assertIsNone(models[4].capabilities.tools)
 
     async def test_response_completed_interrompe_consumo_de_eventos_tardios(self):
         """Ler SSE depois do terminal poderia persistir texto posterior inválido no turno."""
@@ -296,6 +307,52 @@ class OpenAIResponsesAdapterTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([event.kind for event in events], ["text_delta", "usage", "finish"])
         self.assertEqual(events[0].text, "antes")
+
+    async def _failure(self, response: httpx.Response) -> ProviderError:
+        async with client_for(httpx.MockTransport(lambda _request: response)) as client:
+            with self.assertRaises(ProviderError) as context:
+                await collect(OpenAIResponsesAdapter(client, "k").stream(simple_request()))
+        return context.exception
+
+    async def test_falta_de_credito_e_excesso_de_ritmo_sao_erros_diferentes(self):
+        """Repetir sem crédito não resolve; esperar resolve o excesso de ritmo."""
+        for code, kind, retryable in (
+            ("insufficient_quota", ProviderErrorKind.LIMIT, False),
+            ("rate_limit_exceeded", ProviderErrorKind.RATE_LIMIT, True),
+        ):
+            failed = {"type": "response.failed", "response": {"error": {"code": code}}}
+            for response in (
+                httpx.Response(429, json={"error": {"code": code}}),
+                httpx.Response(200, content=sse(failed)),
+            ):
+                error = await self._failure(response)
+                self.assertIs(error.kind, kind)
+                self.assertIs(error.retryable, retryable)
+
+    async def test_stream_interrompido_nao_vale_como_resposta_completa(self):
+        error = await self._failure(
+            httpx.Response(200, content=sse({"type": "response.output_text.delta", "delta": "me"}))
+        )
+        self.assertIs(error.kind, ProviderErrorKind.NETWORK)
+
+    async def test_resposta_cortada_no_teto_preserva_o_texto_e_filtrada_e_recusa(self):
+        def incomplete(reason):
+            return {
+                "type": "response.incomplete",
+                "response": {"incomplete_details": {"reason": reason}},
+            }
+
+        body = sse(
+            {"type": "response.output_text.delta", "delta": "parte"},
+            incomplete("max_output_tokens"),
+        )
+        transport = httpx.MockTransport(lambda _request: httpx.Response(200, content=body))
+        async with client_for(transport) as client:
+            events = await collect(OpenAIResponsesAdapter(client, "k").stream(simple_request()))
+        self.assertEqual([e.kind for e in events], ["text_delta", "finish"])
+        self.assertEqual(events[-1].finish_reason, "length")
+        error = await self._failure(httpx.Response(200, content=sse(incomplete("content_filter"))))
+        self.assertIs(error.kind, ProviderErrorKind.REFUSAL)
 
     async def test_openai_auth_error_e_estavel_sem_segredo(self):
         """Propagar corpo/header de 401 exporia credenciais e impediria ação de autenticação."""
