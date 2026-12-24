@@ -56,14 +56,25 @@
 /* --- superfícies -------------------------------------------------------- */
 
 .k-card {
-  background: var(--k-surface); border-radius: var(--k-radius-lg);
+  background: var(--k-surface); border-radius: var(--k-radius-xl);
   box-shadow: var(--k-shadow-1); padding: var(--k-space-5);
 }
-.k-grid { display: grid; gap: var(--k-space-4); }
+/* Peça com assunto: `--cor` tinge o canto e o número, sem baixar o contraste do texto. */
+[data-cor] {
+  --cor: var(--k-accent);
+  background:
+    radial-gradient(110% 95% at 100% 0, color-mix(in srgb, var(--cor) 20%, transparent), transparent 68%),
+    var(--k-surface);
+}
+[data-cor="violeta"] { --cor: var(--k-violet); }
+[data-cor="ciano"] { --cor: var(--k-cyan); }
+[data-cor="verde"] { --cor: var(--k-ok); }
+[data-cor="alerta"] { --cor: var(--k-warn); }
+.k-grid { display: grid; gap: var(--k-tile-gap); }
 .k-grid--stats { grid-template-columns: repeat(auto-fit, minmax(196px, 1fr)); }
 .k-grid--cards { grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); }
 
-.k-blueprint-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--k-space-4); margin-top: var(--k-space-4); }
+.k-blueprint-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--k-tile-gap); margin-top: var(--k-space-4); }
 .k-blueprint-grid .k-card { display: flex; flex-direction: column; gap: var(--k-space-2); }
 .k-blueprint-grid .k-actions { margin-top: auto; }
 .k-blueprint-form { border-top: 1px solid var(--k-border); margin-top: var(--k-space-5); padding-top: var(--k-space-5); }

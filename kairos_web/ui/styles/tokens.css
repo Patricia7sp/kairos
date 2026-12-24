@@ -8,6 +8,19 @@
  * de 14px — que fazem uma interface parecer montada por acidente.
  */
 
+/* Servida daqui: abrir o painel não avisa nenhum serviço de fontes. */
+@font-face {
+  font-family: "Space Grotesk"; font-weight: 300 700; font-display: swap;
+  src: url("/ui/fonts/space-grotesk-latin-wght-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Space Grotesk"; font-weight: 300 700; font-display: swap;
+  src: url("/ui/fonts/space-grotesk-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308,
+    U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113,
+    U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
   color-scheme: light;
   --k-violet:        #6046AF;
@@ -103,6 +116,10 @@
   --k-voice-button:   linear-gradient(135deg,#7955CE,#6347BB);
   --k-voice-pulse:    #BE91FF;
 
+  /* Mosaico: peças próximas, que se leem como um conjunto só. */
+  --k-tile-gap: 0.625rem;
+  --k-cyan: #0E7490;
+
   --k-sidebar-w: 248px;
   --k-header-h: 64px;
 
@@ -119,6 +136,7 @@
     color-scheme: dark;
     --k-violet:        #C5B4FF;
     --k-violet-soft:   #332957;
+    --k-cyan:          #67E8F9;
     --k-nav-bg:        #13152E;
     --k-nav-text:      #D2CAEE;
     --k-nav-muted:     #A59AC6;
@@ -153,6 +171,7 @@
   color-scheme: dark;
   --k-violet:        #C5B4FF;
   --k-violet-soft:   #332957;
+  --k-cyan:          #67E8F9;
   --k-nav-bg:        #13152E;
   --k-nav-text:      #D2CAEE;
   --k-nav-muted:     #A59AC6;

@@ -146,7 +146,7 @@
 .k-home__grade {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: var(--k-space-4);
+  gap: var(--k-tile-gap);
 }
 .k-home__grade > * { grid-column: span 3; min-width: 0; overflow-wrap: anywhere; }
 .k-home__central { grid-column: span 8; }
@@ -160,7 +160,7 @@
 }
 .k-home a { text-decoration: none; }
 .k-home a.k-card, .k-home__retomar a { color: var(--k-text); }
-.k-home a.k-card:hover, .k-home__retomar a:hover { background: var(--k-surface-2); }
+.k-home a.k-card:hover { background-color: var(--k-surface-2); }
 .k-home .k-home__seta { width: 1rem; height: 1rem; flex: none; }
 
 .k-home__central {
@@ -245,6 +245,11 @@
   gap: var(--k-space-4);
   padding: clamp(var(--k-space-5), 2.8cqi, var(--k-space-6));
 }
+.k-home__agenda h2, .k-home__stat .k-stat__label {
+  color: var(--k-text-2);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
 .k-home__agenda h2, .k-home__agenda span, .k-home__stat .k-stat__label {
   display: flex;
   align-items: center;
@@ -252,8 +257,7 @@
   font-size: var(--k-size-sm);
   font-weight: var(--k-weight-medium);
 }
-.k-home__agenda h2 { color: var(--k-text-2); font-size: var(--k-size-md); }
-.k-home__agenda h2 svg { width: 1.25rem; height: 1.25rem; flex: none; color: var(--k-violet); }
+.k-home__agenda h2 svg { width: 1.25rem; height: 1.25rem; flex: none; color: var(--cor); }
 .k-home__agenda strong {
   display: block;
   font-size: var(--k-size-xl);
@@ -265,29 +269,29 @@
 .k-home__agenda span { color: var(--k-accent); }
 
 .k-home__stat, .k-home__grade .k-skeleton { min-height: 10.5rem; }
-.k-home__stat .k-stat__label { text-transform: none; letter-spacing: 0; color: var(--k-text-2); }
-.k-home__stat .k-stat__label svg:first-child { width: 1.25rem; height: 1.25rem; flex: none; color: var(--k-accent); }
-.k-home__stat[href="#/skills"] .k-stat__label svg:first-child { color: var(--k-violet); }
+.k-home__stat .k-stat__label { font-size: var(--k-size-xs); }
+.k-home__agenda h2 { font-size: var(--k-size-xs); }
+.k-home__stat .k-stat__label svg:first-child { width: 1.25rem; height: 1.25rem; flex: none; color: var(--cor); }
 .k-home__stat .k-home__seta { margin-left: auto; color: var(--k-text-3); }
 .k-home__stat .k-stat__value {
-  margin-top: var(--k-space-5);
-  line-height: 1.15;
+  margin-top: var(--k-space-4);
+  line-height: 1;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
-  font-size: clamp(var(--k-size-2xl), 3.5cqi, 2.5rem);
-  letter-spacing: -.045em;
+  font-size: clamp(var(--k-size-2xl), 4.4cqi, 3rem);
+  letter-spacing: -.02em;
+  color: var(--cor);
 }
-.k-home__stat[data-estado="ok"] .k-stat__value { color: var(--k-ok); }
-.k-home__stat[data-estado="alerta"] .k-stat__value { font-size: var(--k-size-lg); color: var(--k-warn); }
+.k-home__stat[data-estado="alerta"] .k-stat__value { font-size: var(--k-size-lg); }
 
-.k-home__retomar:not(:empty) { margin-top: var(--k-space-6); }
+.k-home__retomar:not(:empty) { margin-top: var(--k-space-5); }
 .k-home__retomar h2 { margin-bottom: var(--k-space-4); font-size: var(--k-size-lg); }
-.k-home__retomar .k-card { padding: var(--k-space-2); }
+.k-home__retomar div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: var(--k-tile-gap); }
 .k-home__retomar a {
   display: flex;
   gap: var(--k-space-3);
   align-items: center;
-  padding: var(--k-space-3) var(--k-space-4);
-  border-radius: var(--k-radius);
+  padding: var(--k-space-4);
   font-size: var(--k-size-sm);
   overflow-wrap: anywhere;
 }
@@ -318,15 +322,13 @@
   .k-home__cab p { font-size: var(--k-size-xs); }
   .k-home__cab h1 { font-size: var(--k-size-xl); }
   .k-home__cab button { font-size: var(--k-size-xs); padding-inline: var(--k-space-3); }
-  .k-home__grade { gap: var(--k-space-3); }
   .k-home__destaque h2 { font-size: clamp(var(--k-size-xl), 8cqi, var(--k-size-2xl)); }
   .k-home__central .k-btn { padding-inline: var(--k-space-3); }
   .k-home__central, .k-home__grade .k-home__agenda { padding: var(--k-space-4); }
   .k-home__stat .k-home__seta { display: none; }
   .k-home__stat .k-stat__label { line-height: 1.2; }
-  .k-home__stat .k-stat__value { font-size: var(--k-size-xl); }
+  .k-home__stat .k-stat__value { font-size: var(--k-size-2xl); }
   .k-home__stat .k-stat__hint { font-size: var(--k-size-xs); }
-  .k-home__retomar a { padding-inline: var(--k-space-2); }
 }
 @container inicio (width < 22rem) {
   .k-home__talaria { top: 26%; width: 24%; }

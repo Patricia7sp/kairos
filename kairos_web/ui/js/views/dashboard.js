@@ -37,7 +37,7 @@ function agenda(dados, erro) {
     resumo = "<strong>Nenhuma tarefa programada</strong>";
     acao = "Criar agendamento";
   }
-  return `<a class="k-card k-home__agenda" href="#/agendamentos">
+  return `<a class="k-card k-home__agenda" data-cor="violeta" href="#/agendamentos">
     <h2>${icons.clock} Próxima execução</h2>
     <div>${resumo}</div>
     <span>${acao} ${seta}</span>
@@ -50,18 +50,18 @@ function continuar(sessoes) {
     && typeof s.id === "string" && s.id && !isProtectedChat(s.id)).slice(0, 3);
   if (!abertas.length) return "";
   return `<h2>Continuar de onde parou</h2>
-    <div class="k-card">${abertas.map(s => {
+    <div>${abertas.map(s => {
       const runtime = s.execution_kind === "agent_runtime";
       const rota = runtime ? "runtime" : "chat";
       const titulo = s.title || (runtime ? "Sessão do runtime" : "Conversa sem título");
-      return `<a href="#/${rota}?session=${encodeURIComponent(s.id)}">
+      return `<a class="k-card" href="#/${rota}?session=${encodeURIComponent(s.id)}">
         ${runtime ? icons.tools : icons.chat}<span>${esc(titulo)}</span>
         <small>${runtime ? "Agent Runtime" : "Chat"}</small>${seta}</a>`;
     }).join("")}</div>`;
 }
 
-function indicador(rota, icone, titulo, valor, detalhe, estado = "") {
-  return `<a class="k-card k-home__stat" href="#/${rota}" data-estado="${estado}">
+function indicador(rota, icone, titulo, valor, detalhe, cor, estado = "") {
+  return `<a class="k-card k-home__stat" href="#/${rota}" data-cor="${cor}" data-estado="${estado}">
     <span class="k-stat__label">${icone}${titulo}${seta}</span>
     <span class="k-stat__value">${esc(valor)}</span>
     <span class="k-stat__hint">${esc(detalhe)}</span>
@@ -71,27 +71,27 @@ function indicador(rota, icone, titulo, valor, detalhe, estado = "") {
 function servico(d, erro) {
   const ok = d?.status === "ok";
   return indicador("registros", icons.providers, "Serviço", ok ? "no ar" : d?.status || "indisponível",
-    d?.status ? `versão ${d.version || "—"}` : erro, ok ? "ok" : "alerta");
+    d?.status ? `versão ${d.version || "—"}` : erro, ok ? "verde" : "alerta", ok ? "ok" : "alerta");
 }
 
 function skills(d, erro) {
   const lista = d?.skills;
-  if (!Array.isArray(lista)) return indicador("skills", icons.skills, "Skills ativas", "—", erro);
+  if (!Array.isArray(lista)) return indicador("skills", icons.skills, "Skills ativas", "—", erro, "violeta");
   const ativas = lista.filter(s => s.enabled).length;
   const suas = lista.filter(s => s.source === "user").length;
   return indicador("skills", icons.skills, "Skills ativas", `${ativas}/${lista.length}`,
-    suas ? `${suas} ${suas === 1 ? "pessoal" : "pessoais"}` : "Nenhuma pessoal");
+    suas ? `${suas} ${suas === 1 ? "pessoal" : "pessoais"}` : "Nenhuma pessoal", "violeta");
 }
 
 function sessoes(d, erro) {
   return indicador("sessoes", icons.sessions, "Conversas", d?.total ?? "—",
-    d?.total == null ? erro : "Ver histórico");
+    d?.total == null ? erro : "Ver histórico", "azul");
 }
 
 function modelos(d, erro) {
   const total = Array.isArray(d?.models) ? d.models.length : null;
   return indicador("modelos", icons.models, "Modelos", total ?? "—",
-    total === null ? erro : `padrão: ${d.default_model || "—"}`);
+    total === null ? erro : d.default_model ? `padrão: ${d.default_model}` : "Escolha um modelo padrão", "ciano");
 }
 
 export async function dashboardView(raiz, _rota, { signal } = {}) {

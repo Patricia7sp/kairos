@@ -31,6 +31,15 @@ export function chatgptAccountMarkup() {
   </div>`;
 }
 
+function summary(account) {
+  const who = account.account ? ` (${account.account})` : "";
+  if (account.state === "connected") return `Você está usando seu plano do ChatGPT${who}.`;
+  if (account.state === "damaged") return "Os dados desta conta estão incompletos. Desconecte e entre de novo.";
+  if (account.state === "locked") return "O cofre de credenciais está indisponível.";
+  if (account.registered) return `Conta desconectada${who}.`;
+  return "Use os modelos incluídos no seu plano do ChatGPT.";
+}
+
 export function bindChatGPTAccount(card, isActive, onChange) {
   const find = (name) => card.querySelector(`[data-chatgpt-${name}]`);
   const steps = find("steps");
@@ -42,11 +51,7 @@ export function bindChatGPTAccount(card, isActive, onChange) {
   function show(account) {
     const connected = account.state === "connected";
     const damaged = account.state === "damaged";
-    const who = account.account ? ` (${account.account})` : "";
-    find("summary").textContent = connected ? `Você está usando seu plano do ChatGPT${who}.`
-      : damaged ? "Os dados desta conta estão incompletos. Desconecte e entre de novo."
-      : account.state === "locked" ? "O cofre de credenciais está indisponível."
-      : account.registered ? `Conta desconectada${who}.` : "Use os modelos incluídos no seu plano do ChatGPT.";
+    find("summary").textContent = summary(account);
     find("login").hidden = account.state !== "disconnected";
     find("other").hidden = account.state !== "disconnected" || !account.registered;
     find("logout").hidden = !connected && !damaged;

@@ -41,7 +41,7 @@ it("isola falhas de serviço e de permissão sem perder totais iguais a zero", a
   expect(card("Serviço")).toContain("indisponível");
   expect(card("Skills ativas")).toContain("—");
   expect(card("Conversas")).toContain("0");
-  expect(card("Modelos")).toMatch(/0\s*padrão: —/);
+  expect(card("Modelos")).toMatch(/0\s*Escolha um modelo padrão/);
 });
 
 it("identifica a rota pendente e oferece navegação para Skills", () => {
