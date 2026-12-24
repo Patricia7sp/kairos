@@ -123,6 +123,8 @@ class InteractionEnvelope:
     skills_catalog: bool = False
     skills_catalog_auto: bool = False
     learn_request: str | None = None
+    #: Fuso IANA de quem conversa; o servidor costuma rodar em UTC.
+    time_zone: str | None = None
 
     def _validate_learn_intent(self) -> None:
         if self.learn_request is not None:
@@ -157,6 +159,8 @@ class InteractionEnvelope:
             raise TypeError("activity deve ser uma string ou None")
         if self.idempotency_key is not None and not isinstance(self.idempotency_key, str):
             raise TypeError("idempotency_key deve ser uma string ou None")
+        if self.time_zone is not None and not isinstance(self.time_zone, str):
+            raise TypeError("time_zone deve ser uma string ou None")
         object.__setattr__(self, "parameters", _immutable_parameters(self.parameters))
         object.__setattr__(self, "skills", validate_skill_snapshots(self.skills))
 
@@ -167,8 +171,8 @@ class InteractionEnvelope:
             raise TypeError("skills_catalog_auto deve ser booleano")
         if self.skills_catalog and self.skills_catalog_auto:
             raise ValueError("Exigência explícita e catálogo automático são mutuamente exclusivos.")
-        if (self.skills_catalog or self.skills_catalog_auto) and self.source != "cli":
-            raise ValueError("Catálogo de skills só está disponível no Chat da CLI.")
+        if (self.skills_catalog or self.skills_catalog_auto) and self.source not in {"cli", "web"}:
+            raise ValueError("Catálogo de skills só está disponível no Chat da CLI e da Web.")
 
 
 @dataclass(frozen=True)
@@ -264,6 +268,7 @@ class InteractionEvent:
             if type(self.catalog_skip_reason) is not str or self.catalog_skip_reason not in {
                 "empty",
                 "model_tools_unavailable",
+                "unavailable",
             }:
                 raise ValueError("Motivo de catálogo indisponível inválido.")
         elif self.catalog_skip_reason is not None:

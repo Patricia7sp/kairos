@@ -5,6 +5,7 @@ import { isProtectedChat } from "../chat-client.js";
 const lastSession = "kairos.chat.last-session";
 const currentDraft = "kairos.chat.current-draft";
 const favoritesKey = "kairos.chat.favorites";
+const skillsOffKey = "kairos.chat.skills-off";
 const selectionKey = (id) => `kairos.chat.draft.${id}`;
 const pendingKey = (id) => `kairos.chat.pending.${id}`;
 const textKey = (id) => `kairos.chat.text.${id}`;
@@ -40,6 +41,9 @@ export const loadText = (id) => read(textKey(id)) || "";
 export const storeText = (id, value) => write(textKey(id), value);
 export const loadSearch = (id) => read(searchKey(id)) === "true";
 export const storeSearch = (id, enabled) => write(searchKey(id), enabled && "true");
+// Vale para todas as conversas deste navegador; ligadas até a pessoa desligar.
+export const loadSkills = () => read(skillsOffKey, true) !== "true";
+export const storeSkills = (enabled) => write(skillsOffKey, !enabled && "true", true);
 export const loadSelection = (id) => id ? parse(read(selectionKey(id))) : null;
 
 export function rememberDraft(id, selection) {

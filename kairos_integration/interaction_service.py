@@ -56,6 +56,7 @@ from kairos_providers import (
     AdapterRequest,
     CanonicalMessage,
     CanonicalToolCall,
+    CatalogModel,
     ContentPart,
     ModelPrice,
     ModelSelectionResolver,
@@ -65,6 +66,7 @@ from kairos_providers import (
     ProviderModelRef,
     ResolvedModelSelection,
     TokenUsage,
+    UnknownModelError,
 )
 from kairos_providers._async_cleanup import complete_cleanup, run_persistent_cleanup
 from kairos_providers.contracts import SelectionReason
@@ -209,6 +211,7 @@ class InteractionService:
         chat_sandbox: Any | None = None,
         hooks: Any | None = None,
         stream_hooks: Any | None = None,
+        identity: Callable[[InteractionEnvelope, CatalogModel | None], str] | None = None,
     ) -> None:
         self._gateway = gateway
         self._resolver = resolver
@@ -234,6 +237,10 @@ class InteractionService:
         self._creation_approvals: dict[str, LearnTurn] = {}
         self._turn_learn: ContextVar[LearnTurn | None] = ContextVar(
             f"kairos-turn-learn-{id(self)}", default=None
+        )
+        self._identity = identity
+        self._turn_identity: ContextVar[str | None] = ContextVar(
+            f"kairos-turn-identity-{id(self)}", default=None
         )
         self._chat_sandbox = chat_sandbox
         self._hooks = hooks
@@ -642,6 +649,21 @@ class InteractionService:
             finally:
                 self._turn_stream_hooks.reset(token)
 
+    async def _prepare_turn_catalog(
+        self, envelope: InteractionEnvelope
+    ) -> tuple[InteractionSelectionSnapshot | None, SkillCatalogTurn | None, str | None]:
+        """Na Web as skills são um complemento: a conversa segue sem elas.
+
+        A CLI mantém a recusa, porque lá existe `--no-skills-catalog` à mão.
+        """
+        try:
+            return await self._prepare_catalog(envelope)
+        except InteractionServiceError as error:
+            if envelope.source != "web" or error.error_kind != "skills_catalog":
+                raise
+            logger.warning("chat_skill_catalog_unavailable", extra={"reason": error.message})
+            return None, None, "unavailable"
+
     async def _prepare_catalog(
         self, envelope: InteractionEnvelope
     ) -> tuple[InteractionSelectionSnapshot | None, SkillCatalogTurn | None, str | None]:
@@ -713,7 +735,7 @@ class InteractionService:
             envelope = replace(envelope, skills_catalog=False, skills_catalog_auto=False)
             initial_snapshot, catalog, skip_reason = None, None, None
         else:
-            initial_snapshot, catalog, skip_reason = await self._prepare_catalog(envelope)
+            initial_snapshot, catalog, skip_reason = await self._prepare_turn_catalog(envelope)
         if envelope.skills_catalog_auto:
             envelope = replace(
                 envelope, skills_catalog=catalog is not None, skills_catalog_auto=False
@@ -1620,6 +1642,9 @@ class InteractionService:
                 initial_parameters,
                 profile=envelope.profile,
             )
+        if self._identity is not None:
+            model = self._catalog_model(snapshot.ref)
+            self._turn_identity.set(await asyncio.to_thread(self._identity, envelope, model))
         await self._persist_user(envelope, selection)
         return (
             snapshot,
@@ -1661,6 +1686,12 @@ class InteractionService:
         if envelope.web_search:
             return WEB_SEARCH_TOOLS + catalog_tools
         return catalog_tools
+
+    def _catalog_model(self, ref: ProviderModelRef) -> CatalogModel | None:
+        try:
+            return self._resolver._catalog.find(ref)
+        except UnknownModelError:
+            return None
 
     def _catalog_model_supports_tools(self, ref: ProviderModelRef) -> bool:
         model = self._resolver._catalog.find(ref)
@@ -1741,12 +1772,21 @@ class InteractionService:
                     return (*history[:index], current, *history[index + 1 :])
             raise InteractionServiceError("learn", "Mensagem atual indisponível.", retryable=False)
         catalog = self._turn_catalog.get()
-        if catalog is None:
+        # Uma única mensagem de sistema: nem todo provedor aceita duas.
+        system = [
+            text
+            for text in (
+                self._turn_identity.get(),
+                catalog.snapshot.system_text if catalog is not None else None,
+            )
+            if text
+        ]
+        if not system:
             return history
         return (
             CanonicalMessage(
                 role="system",
-                content=(ContentPart(kind="text", value=catalog.snapshot.system_text),),
+                content=(ContentPart(kind="text", value="\n\n".join(system)),),
             ),
             *history,
         )

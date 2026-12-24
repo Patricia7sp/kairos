@@ -48,6 +48,7 @@ from kairos_security.credentials.profile import ProfileCredentialService, ReadOn
 from kairos_state.repositories import shares as shares_repo
 from kairos_state.repositories.sessions import SessionRepository
 from kairos_state.usage_summary import read_conversation_usage
+from kairos_web.about_me_api import router as about_me_router
 from kairos_web.assistant_api import project_session_access, visible_session_projects
 from kairos_web.assistant_api import router as assistant_router
 from kairos_web.chat_transport import (
@@ -154,6 +155,7 @@ app.include_router(logs_router)
 app.include_router(provider_credentials_router)
 app.include_router(tools_router)
 app.include_router(settings_router)
+app.include_router(about_me_router)
 app.include_router(cron_router)
 app.include_router(messaging_router)
 app.include_router(experiences_router)
@@ -1708,12 +1710,12 @@ def _disabled_skills_file() -> Path:
 
 
 def _disabled_skills() -> set[str]:
-    f = _disabled_skills_file()
-    if not f.exists():
-        return set()
+    from kairos_skills.layout import SkillPreferencesError, disabled_skill_ids
+
     try:
-        return set(json.loads(f.read_text(encoding="utf-8")))
-    except (ValueError, OSError):
+        return set(disabled_skill_ids(_disabled_skills_file().parent))
+    except SkillPreferencesError as error:
+        logger.warning("skills: %s", error)
         return set()
 
 
@@ -1870,9 +1872,10 @@ async def toggle_skill(req: SkillToggleRequest):
         desabilitadas.discard(req.name)
     else:
         desabilitadas.add(req.name)
-    f = _disabled_skills_file()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(sorted(desabilitadas)), encoding="utf-8")
+    from kairos_security.credentials.io import secure_atomic_write_text
+
+    # O chat lê este arquivo a cada conversa nova: nunca pode vê-lo pela metade.
+    secure_atomic_write_text(_disabled_skills_file(), json.dumps(sorted(desabilitadas)))
     return {"name": req.name, "enabled": req.enabled}
 
 

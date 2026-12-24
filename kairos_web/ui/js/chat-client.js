@@ -3,8 +3,11 @@
 const PROTOCOL = 1;
 const PROTECTED = "kairos.chat.v1.protected";
 export const isProtectedChat = (sessionId) => typeof sessionId === "string" && sessionId.startsWith("protected_");
+export const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 const KNOWN_EVENTS = new Set([
   "turn_start",
+  "skill_catalog_ready",
+  "skill_catalog_skipped",
   "delta",
   "reasoning_delta",
   "tool_call",
@@ -69,7 +72,7 @@ export class ChatClient {
     return true;
   }
 
-  sendMessage({ sessionId, content, provider, model, profile, activity, parameters, webSearch = false, tools = false } = {}) {
+  sendMessage({ sessionId, content, provider, model, profile, activity, parameters, webSearch = false, tools = false, skills = false } = {}) {
     if (!this.socket || this.socket.readyState !== 1) throw new Error("Chat desconectado");
     const message = {
       type: "message",
@@ -78,6 +81,8 @@ export class ChatClient {
       content,
       ...(!isProtectedChat(sessionId) ? { web_search: webSearch === true } : {}),
       tools: tools === true,
+      // A conversa protegida tem contrato fechado: nada além do que ela já define.
+      ...(!isProtectedChat(sessionId) ? { skills: skills === true, time_zone: localTimeZone() } : {}),
       ...(provider && model ? { provider, model } : {}),
       ...(profile ? { profile } : {}),
       ...(activity ? { activity } : {}),

@@ -23,6 +23,7 @@ import { protectedModelsView } from "./views/modelos-protegidos.js";
 import { provedoresView } from "./views/provedores.js";
 import { cronView } from "./views/cron.js";
 import { ajustesView } from "./views/ajustes.js";
+import { sobreMimView } from "./views/sobre-mim.js";
 import { loginView } from "./views/login.js";
 import { runtimeView } from "./views/runtime.js";
 import { logsView } from "./views/logs.js";
@@ -34,6 +35,7 @@ const ROTAS = [
   { id: "chat", titulo: "Chat", icone: "chat", grupo: "Meu espaço", view: chatView },
   { id: "voz", titulo: "Assistente Central", icone: "mic", grupo: "Meu espaço", view: vozView },
   { id: "sessoes", titulo: "Conversas", icone: "sessions", grupo: "Meu espaço", view: sessoesView },
+  { id: "sobre-mim", titulo: "Sobre mim", icone: "user", grupo: "Meu espaço", view: sobreMimView },
   { id: "assistente", titulo: "Projetos e tarefas", icone: "projects", grupo: "Trabalho", view: assistantView },
   { id: "agendamentos", titulo: "Automações", icone: "clock", grupo: "Trabalho", view: cronView },
   { id: "runtime", titulo: "Agent Runtime", icone: "terminal", grupo: "Trabalho", view: runtimeView },

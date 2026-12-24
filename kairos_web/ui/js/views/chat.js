@@ -5,8 +5,8 @@ import { ChatClient, isProtectedChat } from "../chat-client.js";
 import { createModelPicker, modelPrice } from "./chat-picker.js";
 import { createChatHistory, openChatExport, sessionTitle, sessionsNavMarkup } from "./chat-history.js";
 import {
-  clearChatState, forgetSession, loadSearch, loadSelection, loadText, markPending, normalSession, pendingDelivery,
-  rememberDraft, rememberSession, restoreRoute, storeSearch, storeText,
+  clearChatState, forgetSession, loadSearch, loadSelection, loadSkills, loadText, markPending, normalSession, pendingDelivery,
+  rememberDraft, rememberSession, restoreRoute, storeSearch, storeSkills, storeText,
 } from "./chat-state.js";
 import { icons } from "../icons.js";
 import { protectedModelsApi } from "../protected-models-api.js";
@@ -183,6 +183,9 @@ export function chatShellMarkup({
             aria-describedby="chat-search-notice"> Buscar na web</label>
           <small id="chat-search-notice">A consulta será enviada a um buscador externo.
             Escolha lembrada por conversa neste navegador, nesta aba.</small>
+          <label><input type="checkbox" name="skills" ${disabled ? "disabled" : ""}
+            aria-describedby="chat-skills-notice"> Usar skills</label>
+          <small id="chat-skills-notice">Consome mais tokens por mensagem. Vale para todas as conversas.</small>
         </div>
       </form>
       <p class="k-chat__live" aria-live="polite" data-chat-status></p>
@@ -197,6 +200,7 @@ export function chatShellMarkup({
         <dt>Modelo</dt><dd data-context-model>${esc(selected?.name || selection.model || "—")}</dd>
         <dt>Preço de catálogo</dt><dd data-context-price>${modelPrice(selected, provider)}</dd>
         <dt>Capacidades</dt><dd data-context-capabilities>${selected?.capabilities?.tools ? "Ferramentas" : "Chat"}</dd>
+        <dt>Skills no último turno</dt><dd data-context-skills>—</dd>
         <dt>Último turno</dt><dd data-context-cost>Nenhum turno nesta conversa.</dd>
         <dt>Perfil do próximo turno</dt><dd data-context-profile>${esc(selection.profile || "Sem perfil")}</dd>
         <dt>Roteamento do próximo turno</dt><dd data-context-routing>${esc(routingLabel(selection))}</dd></dl>
@@ -235,7 +239,14 @@ const genericResultMarkup = (content) => {
   return `<pre>${esc(content)}</pre>`;
 };
 
-const toolLabel = (name) => name === "web_search" ? "Busca web" : name || "Ferramenta";
+const toolLabel = (name) => ({ web_search: "Busca web", skill_view: "Consulta de skill" })[name] || name || "Ferramenta";
+
+const skillResultMarkup = (content) => {
+  let page;
+  try { page = JSON.parse(content); } catch { /* Saída antiga ou malformada segue como texto. */ }
+  if (typeof page?.name !== "string" || typeof page.text !== "string") return genericResultMarkup(content);
+  return `<p><strong>${esc(page.name)}</strong>${page.reference ? ` · ${esc(page.reference)}` : ""}</p><pre>${esc(page.text)}</pre>`;
+};
 
 const approvalMarkup = (tool) => {
   const args = tool.arguments
@@ -262,7 +273,7 @@ const approvalMarkup = (tool) => {
 
 const toolResultMarkup = (tool) => tool.name === "web_search"
   ? searchResultMarkup(tool.content)
-  : genericResultMarkup(tool.content);
+  : tool.name === "skill_view" ? skillResultMarkup(tool.content) : genericResultMarkup(tool.content);
 
 const toolStateLabel = (tool) => tool.status === "running"
   ? tool.approvalId ? "Aguardando execução…" : tool.name === "web_search" ? "Buscando…" : "Executando…"
@@ -272,7 +283,7 @@ const toolStateLabel = (tool) => tool.status === "running"
 
 const toolMarkup = (tool) => tool.status === "awaiting" || tool.status === "running" && tool.approvalId
   ? `<section class="k-chat-tool k-chat-tool--approval"><header>${esc(toolLabel(tool.name))} · ${toolStateLabel(tool)}</header>${approvalMarkup(tool)}</section>`
-  : `<details class="k-chat-tool" ${tool.content == null ? "" : "open"}>
+  : `<details class="k-chat-tool" ${tool.content == null || tool.name === "skill_view" && tool.status === "done" ? "" : "open"}>
   <summary>${esc(toolLabel(tool.name))} · ${toolStateLabel(tool)}</summary>
   ${toolResultMarkup(tool)}</details>`;
 
@@ -476,6 +487,8 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   };
   let webSearch = !protectedMode && loadSearch(sessionId);
   const searchControl = form.elements.web_search;
+  const skillsControl = form.elements.skills;
+  let useSkills = !protectedMode && loadSkills();
   let turn = initialTurnState();
   let socketConnected = false;
   let ready = false;
@@ -529,6 +542,8 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     if (newline) newline.disabled = disabled;
     searchControl.disabled = protectedMode || disabled;
     searchControl.checked = webSearch;
+    skillsControl.disabled = protectedMode || disabled;
+    skillsControl.checked = useSkills;
     for (const button of form.querySelectorAll('button[type="submit"]')) button.disabled = disabled;
     updateNavigation();
     readiness.dataset.ready = String(ready);
@@ -618,6 +633,19 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       }
     }
   };
+  const showSkills = (event) => {
+    const target = chat.querySelector("[data-context-skills]");
+    if (event?.type === "skill_catalog_ready" && count(event.available)) {
+      target.textContent = `${number(event.available)} disponíveis`
+        + (event.omitted ? ` · ${number(event.omitted)} não puderam ser lidas` : "");
+    } else {
+      target.textContent = {
+        empty: "Nenhuma skill ligada.",
+        model_tools_unavailable: "Este modelo não usa ferramentas.",
+        unavailable: "Não foi possível carregar; a resposta seguiu sem elas.",
+      }[event?.reason] || "Não usadas.";
+    }
+  };
   client = new ChatClient({
     onOpen: () => {
       if (disposed) return;
@@ -665,6 +693,11 @@ export async function chatView(root, _route, { signal, protectedModels = false }
           updateNavigation();
           void historyPanel.reload();
         }
+      }
+      if (event.type === "turn_start") showSkills(null);
+      if (event.type === "skill_catalog_ready" || event.type === "skill_catalog_skipped") {
+        showSkills(event);
+        return;
       }
       turn = reduceTurn(turn, event);
       status.textContent = turn.status === "streaming" ? "Kairos está respondendo…"
@@ -1139,6 +1172,14 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     webSearch = searchControl.checked;
     storeSearch(sessionId, webSearch);
   });
+  skillsControl.addEventListener("change", () => {
+    if (skillsControl.disabled) {
+      skillsControl.checked = useSkills;
+      return;
+    }
+    useSkills = skillsControl.checked;
+    if (!storeSkills(useSkills)) status.textContent = "O navegador não pôde guardar essa escolha.";
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (disposed || input.disabled || busy || !socketConnected || !ready) return;
@@ -1167,7 +1208,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
         sessionId, content, tools: Boolean(createButton && event.submitter === createButton),
       } : {
         sessionId, content, provider: selection.provider, model: selection.model,
-        webSearch, tools: toolsEnabled,
+        webSearch, tools: toolsEnabled, skills: useSkills && toolsEnabled,
         profile: selection.profile,
         parameters: Object.keys(selection.parameters || {}).length ? selection.parameters : undefined,
       });
