@@ -3448,3 +3448,14 @@ confere a versão antes de escolher o caminho e registra `stage=database`,
   O reuso exige o mesmo boot e namespace de montagem (exportação) ou recriar
   lock e banco com o vínculo copiado (coletor), pelo próprio usuário.
 
+## D-UI.MOSAICO — linguagem visual do painel
+
+- A referência é o apple-bento-grid (MIT): peças próximas, uma cor por assunto e
+  número em destaque. Só a linguagem foi adaptada; nenhum código foi copiado.
+- Ficaram de fora as fontes do Google, os textos de 10 a 12 px, os cinzas de
+  baixo contraste e as larguras fixas: o painel precisa ser legível, responsivo
+  e não avisar terceiros quando é aberto.
+- A Space Grotesk (SIL OFL 1.1) é servida pelo próprio Kairos, com a licença ao
+  lado dos arquivos em `kairos_web/ui/fonts/`.
+- Sem escolha gravada, `/api/models` devolve o modelo padrão vazio. Antes a tela
+  anunciava um modelo que ninguém escolheu.

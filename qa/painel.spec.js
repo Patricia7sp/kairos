@@ -37,6 +37,9 @@ function geometria() {
 }
 
 test('auditoria do menu', async ({ painel: { page, erros } }, info) => {
+  // A fonte da marca vem do próprio Kairos; sem ela a tela cai na fonte do sistema.
+  await expect.poll(() => page.evaluate(() =>
+    [...document.fonts].some(f => f.family.includes('Space Grotesk') && f.status === 'loaded'))).toBe(true);
   const rotas = await page.locator('nav [data-rota]').evaluateAll(links => links.map(a => a.dataset.rota));
   expect(rotas).toEqual(expect.arrayContaining(['voz', 'chat', 'visao-geral', 'assistente', 'modelos', 'provedores',
     'agendamentos', 'sessoes', 'ferramentas', 'registros', 'integracoes', 'experiencias', 'skills', 'ajustes', 'runtime']));

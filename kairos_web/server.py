@@ -424,8 +424,9 @@ async def list_models(
 ):
     gateway = build_provider_gateway(_application_home(app))
     config = load_config_document(_application_home(app))
-    default_model = config.get("model", "claude-3-7-sonnet-20250219")
-    default_provider = config.get("provider", "anthropic")
+    # Sem escolha gravada não há padrão: vazio leva a interface a pedir um modelo.
+    default_model = config.get("model") or ""
+    default_provider = config.get("provider") or ""
     try:
         payload = list_models_payload(
             gateway,

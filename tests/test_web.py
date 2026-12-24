@@ -65,6 +65,10 @@ class WebServerApiTests(unittest.TestCase):
         providers = {m["provider"] for m in data["models"]}
         self.assertLessEqual({"openai", "anthropic", "gemini"}, providers)
 
+    def test_sem_escolha_gravada_nao_anuncia_modelo_padrao(self):
+        data = self.client.get("/api/models").json()
+        self.assertEqual((data["default_provider"], data["default_model"]), ("", ""))
+
     def test_providers_status_endpoint(self):
         res = self.client.get("/api/providers")
         self.assertEqual(res.status_code, 200)

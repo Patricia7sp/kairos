@@ -253,7 +253,7 @@
 .k-provider-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
-  gap: var(--k-space-4);
+  gap: var(--k-tile-gap);
 }
 
 .k-provider { display: grid; gap: var(--k-space-4); align-content: start; min-width: 0; }
@@ -263,8 +263,13 @@
   justify-content: space-between;
   gap: var(--k-space-3);
 }
-.k-provider__actions { flex-wrap: wrap; }
-.k-provider__head h2 { margin: 0; }
+.k-provider__actions { flex-wrap: wrap; justify-content: flex-start; gap: var(--k-space-2); }
+.k-provider__actions .k-btn--ghost { border-color: var(--k-border-strong); }
+.k-provider__head .k-badge { flex: none; }
+.k-provider__head > div { min-width: 0; overflow-wrap: anywhere; }
+/* Vazia não ocupa lugar, mas continua na árvore: o leitor de tela anuncia o que chegar. */
+.k-provider__status:empty { position: absolute; }
+.k-provider__head h2 { margin: 0; font-size: var(--k-size-lg); }
 .k-provider__head p, .k-provider__local { margin: var(--k-space-1) 0 0; color: var(--k-text-2); }
 .k-provider__credential { display: grid; gap: var(--k-space-2); }
 .k-provider__credential code { overflow-wrap: anywhere; }

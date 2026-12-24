@@ -124,7 +124,8 @@ export async function modelosView(root, _route, { signal } = {}) {
   const configurados = providers.filter((provider) => provider.configured).length;
   const providerOptions = [...new Set(models.map((model) => model.provider))].sort();
   content.innerHTML = `<section class="k-card k-modelo-padrao"><div><span class="k-stat__label">Padrão</span>
-      <strong data-default-selection>${esc(payload.default_provider)}/${esc(payload.default_model)}</strong></div>
+      <strong data-default-selection>${payload.default_model
+        ? `${esc(payload.default_provider)}/${esc(payload.default_model)}` : "Nenhum escolhido"}</strong></div>
       <span class="k-badge">${configurados === 1 ? "1 configurado" : `${configurados} configurados`}</span></section>
     <form class="k-model-filters" data-model-filters>
       <label>Buscar <input class="k-input" type="search" name="query" placeholder="Nome ou ID"></label>
