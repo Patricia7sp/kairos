@@ -13,7 +13,8 @@ const cli = ['-m', 'kairos_cli.main'];
 
 const test = base.extend({
   chatLocal: [false, { option: true }],
-  painel: async ({ page, chatLocal }, use, info) => {
+  modeloPadrao: ['openrouter/free', { option: true }],
+  painel: async ({ page, chatLocal, modeloPadrao }, use, info) => {
     const erros = [];
     const registrar = mensagem => erros.push([page.url(), mensagem]);
     page.on('pageerror', e => registrar(e.message));
@@ -60,7 +61,7 @@ const test = base.extend({
         env.KAIROS_DISABLE_KEYRING = '1';
         env.KAIROS_VAULT_PASSPHRASE_FILE = join(home, 'vault-test');
         await writeFile(env.KAIROS_VAULT_PASSPHRASE_FILE, require('node:crypto').randomUUID(), { mode: 0o600 });
-        await writeFile(join(home, 'config.yaml'), 'provider: openrouter\nmodel: openrouter/free\n');
+        await writeFile(join(home, 'config.yaml'), `provider: openrouter\nmodel: ${modeloPadrao}\n`);
       }
       servidor = spawn(python, [
         '-m', 'uvicorn', chatLocal ? 'qa.chat_app:app' : 'kairos_web.server:app', '--host', '127.0.0.1', '--port', '0',

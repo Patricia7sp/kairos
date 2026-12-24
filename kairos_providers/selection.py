@@ -15,7 +15,14 @@ from kairos_providers.contracts import (
 
 
 class ModelSelectionUnavailableError(LookupError):
-    """Indica que nenhuma seleção utilizável pôde ser resolvida."""
+    """Indica que nenhuma seleção utilizável pôde ser resolvida.
+
+    ``ref`` é a escolha que falhou; ``None`` quando nada foi configurado.
+    """
+
+    def __init__(self, message: str, *, ref: ProviderModelRef | None = None) -> None:
+        super().__init__(message)
+        self.ref = ref
 
 
 @dataclass(frozen=True)
@@ -54,11 +61,11 @@ class ModelSelectionResolver:
                 model = self._catalog.find(ref)
             except UnknownModelError as exc:
                 raise ModelSelectionUnavailableError(
-                    f"seleção indisponível: {ref.provider}/{ref.model}"
+                    f"seleção indisponível: {ref.provider}/{ref.model}", ref=ref
                 ) from exc
             if not model.is_selectable(include_preview=self._include_preview):
                 raise ModelSelectionUnavailableError(
-                    f"seleção indisponível: {ref.provider}/{ref.model}"
+                    f"seleção indisponível: {ref.provider}/{ref.model}", ref=ref
                 )
             return ResolvedModelSelection(ref=ref, reason=reason)
         raise ModelSelectionUnavailableError("nenhuma seleção configurada")

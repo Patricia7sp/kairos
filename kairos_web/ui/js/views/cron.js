@@ -135,6 +135,16 @@ export async function cronView(root, _route, { signal } = {}) {
       field.disabled = label.hidden; field.required = !label.hidden && !recurring;
     });
   };
+  const failureInfo = (job) => {
+    if (!job.failure_streak) return "";
+    const count = Number(job.failure_streak).toLocaleString("pt-BR");
+    const lead = job.auto_paused_at
+      ? `Pausado automaticamente em ${date(job.auto_paused_at)}, após ${count} falhas seguidas.`
+      : `${count} ${job.failure_streak === 1 ? "falha" : "falhas seguidas"} desde a última conclusão.`;
+    return `<div class="k-error" data-job-failure><p><strong>${esc(lead)}</strong></p>
+      <p>Motivo: ${esc(job.last_failure || "não informado")}</p>
+      ${job.auto_paused_at ? "<p>Corrija a causa e use Retomar.</p>" : ""}</div>`;
+  };
   const monitorInfo = (job) => {
     if (!job.monitor) return "";
     const state = job.monitor_state || {};
@@ -198,6 +208,7 @@ export async function cronView(root, _route, { signal } = {}) {
         <h3>${esc(job.name)}</h3><p>${esc(scheduleText(job.schedule))}</p>
         <p>${esc(occurrenceText(job))}</p>
         <p>${exhausted(job) ? "Limite de ocorrências atingido." : job.paused || !job.enabled ? "Pausado" : job.next_run_at ? `Próxima execução: ${esc(date(job.next_run_at))}` : "Agenda encerrada"}</p>
+        ${failureInfo(job)}
         <details><summary>Instrução</summary><p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(job.prompt)}</p></details>
         ${monitorInfo(job)}${monitorEditor(job)}${notepadInfo(job)}
         <div class="k-actions">

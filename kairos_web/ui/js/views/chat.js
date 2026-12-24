@@ -668,7 +668,8 @@ export async function chatView(root, _route, { signal, protectedModels = false }
       }
       turn = reduceTurn(turn, event);
       status.textContent = turn.status === "streaming" ? "Kairos está respondendo…"
-        : turn.status === "error" ? "A resposta parcial foi preservada." : "";
+        : turn.status !== "error" ? ""
+          : turn.text || turn.tools.length ? "A resposta parcial foi preservada." : "Nada foi respondido.";
       if (turn.status === "done" || turn.status === "error") {
         flushTurn();
         void refreshUsage();

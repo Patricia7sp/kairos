@@ -142,22 +142,18 @@ class ComposedInteractionService(InteractionService):
                         yield event
             finally:
                 self._turn_composition.reset(token)
-        except CredentialSelectionRequiredError as exc:
+        except (
+            CredentialSelectionRequiredError,
+            ModelSelectionUnavailableError,
+            VaultError,
+        ) as exc:
             primary = exc
+            message, error_kind = _setup_failure(exc)
             yield InteractionEvent(
                 kind="turn_error",
                 conversation_id=envelope.conversation_id,
-                error=str(exc),
-                error_kind="auth",
-                retryable=False,
-            )
-        except VaultError as exc:
-            primary = exc
-            yield InteractionEvent(
-                kind="turn_error",
-                conversation_id=envelope.conversation_id,
-                error="Credencial ativa indisponível; verifique o cofre ou faça novo login.",
-                error_kind="auth",
+                error=message,
+                error_kind=error_kind,
                 retryable=False,
             )
         except BaseException as exc:
@@ -201,7 +197,8 @@ class ComposedInteractionService(InteractionService):
             resolved = composition.resolver.resolve(context)
             if resolved.ref != candidate:
                 raise ModelSelectionUnavailableError(
-                    f"seleção indisponível: {candidate.provider}/{candidate.model}"
+                    f"seleção indisponível: {candidate.provider}/{candidate.model}",
+                    ref=candidate,
                 ) from None
 
     async def aclose(self) -> None:
@@ -248,6 +245,27 @@ class ComposedInteractionService(InteractionService):
 
     async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
         await self.aclose()
+
+
+def _setup_failure(exc: Exception) -> tuple[str, str]:
+    """Texto público e categoria de um turno que não chegou ao modelo."""
+    if isinstance(exc, ModelSelectionUnavailableError):
+        # Nunca cai para outro modelo: a troca pode gerar cobrança e é decisão
+        # de quem usa. O turno termina dizendo o que falta.
+        return _unavailable_selection_message(exc), "model_unavailable"
+    if isinstance(exc, CredentialSelectionRequiredError):
+        return str(exc), "auth"
+    return "Credencial ativa indisponível; verifique o cofre ou faça novo login.", "auth"
+
+
+def _unavailable_selection_message(exc: ModelSelectionUnavailableError) -> str:
+    if exc.ref is None:
+        return "Nenhum modelo foi escolhido. Defina um modelo padrão antes de enviar."
+    return (
+        f"O modelo {exc.ref.provider}/{exc.ref.model} não está disponível no catálogo: "
+        "o provedor pode tê-lo retirado ou o catálogo não pôde ser atualizado. "
+        "Escolha outro modelo para continuar; nenhuma troca é feita automaticamente."
+    )
 
 
 def _first_selection_candidate(context: ModelSelectionContext) -> ProviderModelRef | None:

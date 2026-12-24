@@ -2917,6 +2917,27 @@ compatibilidade com os resultados gravados (modo legado de
 `validate_audit_result`, base do monitor e projeção da exceção) precisa ser
 tratada nessa mesma mudança.
 
+## D-CRON.STREAK — job que só falha para e diz por quê
+
+O legado previa `SCHEDULED → ERROR` por `failure_streak` alto
+(`kairos_domain/machines.py`), mas a transição nunca tinha sido ligada: um job
+podia falhar indefinidamente sem aviso. O motivo público do turno passa a ser
+gravado no histórico e no job. A pausa automática reaproveita `paused`, em vez de
+criar um estado novo, e Retomar zera a contagem.
+
+- Falha definitiva (`retryable=False`): pausa após 5 seguidas.
+- Falha transitória: 20 seguidas **e** 24 horas, para que um limite diário do
+  provedor não desligue um job frequente.
+- Monitor de auditoria nunca é pausado assim: desligar vigilância é decisão de
+  quem opera.
+
+O aviso aparece em Automações e em Registros; não há envio ativo por canal.
+
+## D-CHAT.MODELO — modelo indisponível é erro de turno, não exceção
+
+Um modelo retirado do catálogo vira `turn_error` com `model_unavailable` em todas
+as superfícies. O Kairos não escolhe substituto: a troca pode gerar cobrança.
+
 ## Ainda em aberto
 
 ### Fonte de advisories de dependências

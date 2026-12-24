@@ -6,7 +6,7 @@ import json
 import logging
 import os
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -23,6 +23,16 @@ from kairos_security.credentials.io import credential_file_lock, secure_atomic_w
 from kairos_state import connect, migrate
 
 logger = logging.getLogger(__name__)
+
+
+#: Falhas seguidas que pausam um job recorrente. Falha definitiva (credencial,
+#: modelo retirado) não se resolve repetindo; a transitória (rede, limite do
+#: provedor) precisa também durar um dia, para que um limite diário do provedor
+#: não desligue um job frequente.
+PERMANENT_FAILURE_LIMIT = 5
+TRANSIENT_FAILURE_LIMIT = 20
+TRANSIENT_FAILURE_WINDOW = timedelta(hours=24)
+_FAILURE_REASON_LIMIT = 500
 
 
 def timestamp(value: str) -> datetime:
@@ -312,6 +322,8 @@ class JobStore:
                 self._reconcile_repeat(job, db)
             was_active = not job["paused"]
             job.update(paused=paused, enabled=not paused)
+            if not paused:
+                self._clear_failures(job)
             if monitor_type(job) == "security_audit":
                 if not paused and activation is None:
                     raise ValueError("ativação do monitor de auditoria sem registro")
@@ -419,6 +431,63 @@ class JobStore:
         if repeat["times"] is not None and repeat["completed"] >= repeat["times"]:
             job["next_run_at"] = None
         return before != (repeat["completed"], job["next_run_at"])
+
+    @staticmethod
+    def _clear_failures(job: dict) -> bool:
+        cleared = [
+            job.pop(key, None)
+            for key in ("failure_streak", "failing_since", "last_failure", "auto_paused_at")
+        ]
+        return any(value is not None for value in cleared)
+
+    def record_success(self, job_id: str) -> None:
+        """Execução concluída encerra a sequência de falhas do job."""
+        with credential_file_lock(self.path):
+            document = self._read()
+            try:
+                job = self._find(document, job_id)
+            except KeyError:
+                return
+            if self._clear_failures(job):
+                self._write(document)
+
+    def record_failure(self, job_id: str, reason: str, *, retryable: bool, now: datetime) -> bool:
+        """Conta a falha; ``True`` quando ela acabou de pausar o job.
+
+        Um job recorrente que só falha gasta execuções e cria conversas vazias
+        sem ninguém perceber. O monitor de auditoria nunca é pausado aqui:
+        desligar vigilância é decisão de quem opera.
+        """
+        with credential_file_lock(self.path):
+            document = self._read()
+            try:
+                job = self._find(document, job_id)
+            except KeyError:
+                return False
+            previous = job.get("failure_streak")
+            streak = (previous if type(previous) is int and previous > 0 else 0) + 1
+            job["failure_streak"] = streak
+            job["last_failure"] = reason[:_FAILURE_REASON_LIMIT]
+            try:
+                since = timestamp(job.get("failing_since"))
+            except ValueError:
+                since = now
+            job["failing_since"] = since.isoformat()
+            exhausted = (
+                streak >= TRANSIENT_FAILURE_LIMIT and now - since >= TRANSIENT_FAILURE_WINDOW
+                if retryable
+                else streak >= PERMANENT_FAILURE_LIMIT
+            )
+            pause = (
+                exhausted
+                and job["next_run_at"] is not None
+                and not job["paused"]
+                and monitor_type(job) != "security_audit"
+            )
+            if pause:
+                job.update(paused=True, enabled=False, auto_paused_at=now.isoformat())
+            self._write(document)
+            return pause
 
     def advance_schedule(self, job_id: str, *, now: datetime) -> dict:
         """Avança a agenda sem tocar no estado do monitor (estado ilegível)."""
