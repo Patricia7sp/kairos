@@ -127,6 +127,8 @@ class Scheduler:
                 try:
                     success = False
                     failed = False
+                    reason = "O turno não terminou com sucesso; consulte a conversa."
+                    retryable = True
                     output: list[str] = []
                     async with (
                         asyncio.timeout(self.timeout),
@@ -135,30 +137,14 @@ class Scheduler:
                         async for event in stream:
                             if event.kind == "turn_error":
                                 failed = True
+                                # Texto público: é o mesmo que o chat mostra.
+                                reason = getattr(event, "error", None) or reason
+                                retryable = getattr(event, "retryable", None) is not False
                             elif event.kind == "turn_end":
                                 success = True
                             elif event.kind == InteractionEventKind.DELTA and event.text:
                                 output.append(event.text)
-                    if success and not failed:
-                        self.store.finish(execution_id, "completed")
-                        event_code = "cron.completed"
-                        delivery = job.get("delivery")
-                        if delivery:
-                            # Entrega é ônus à parte do turno: falha de
-                            # persistência não pode virar falha do job.
-                            self._record_delivery(
-                                execution_id,
-                                delivery["target"],
-                                "".join(output),
-                            )
-                    else:
-                        self.store.finish(
-                            execution_id,
-                            "failed",
-                            "O turno não terminou com sucesso; consulte a conversa.",
-                        )
-                        report["failed"] += 1
-                        event_code = "cron.failed"
+                    failed = failed or not success
                 except asyncio.CancelledError:
                     try:
                         self.store.finish(
@@ -179,14 +165,25 @@ class Scheduler:
                     except Exception:  # noqa: BLE001 - preserve cancellation; next tick recovers the durable row
                         logger.error("could not persist interrupted scheduler execution")
                     raise
-                except Exception:  # noqa: BLE001 - one failed job must not stop other jobs; never expose secrets
-                    self.store.finish(
-                        execution_id,
-                        "failed",
-                        "Não foi possível concluir o turno; consulte a conversa.",
-                    )
+                except Exception as exc:  # noqa: BLE001 - one failed job must not stop other jobs; never expose secrets
+                    # O texto da exceção pode carregar segredo; só o tipo vai ao log.
+                    logger.error("scheduled turn raised %s", type(exc).__name__)
+                    failed, retryable = True, True
+                    reason = "Não foi possível concluir o turno; consulte a conversa."
+                # Contabilidade fora do `try` do turno: um erro ao gravá-la não
+                # pode transformar execução concluída em falha, nem contar duas.
+                if failed:
+                    self.store.finish(execution_id, "failed", reason)
                     report["failed"] += 1
                     event_code = "cron.failed"
+                else:
+                    self.store.finish(execution_id, "completed")
+                    event_code = "cron.completed"
+                    if delivery := job.get("delivery"):
+                        self._record_delivery(execution_id, delivery["target"], "".join(output))
+                await self._track_streak(
+                    job, execution_id, reason if failed else None, retryable=retryable, now=now
+                )
                 await record_service_event_async(
                     self.home,
                     event_code,
@@ -201,6 +198,34 @@ class Scheduler:
             self.last_tick = now.isoformat()
             self.last_error = None
         return report
+
+    async def _track_streak(
+        self, job: dict, execution_id: str, reason: str | None, *, retryable: bool, now: datetime
+    ) -> None:
+        """Atualiza a sequência de falhas; ``reason=None`` é execução concluída.
+
+        Best effort: a execução já tem desfecho durável, e um `jobs.json`
+        ilegível não pode impedir os demais jobs deste tick.
+        """
+        try:
+            if reason is None:
+                self.store.record_success(job["id"])
+                return
+            paused = self.store.record_failure(job["id"], reason, retryable=retryable, now=now)
+        except Exception as exc:  # noqa: BLE001 - o desfecho já foi gravado; o conteúdo do erro não vai ao log
+            logger.error("could not update failure streak: %s", type(exc).__name__)
+            return
+        if paused:
+            await record_service_event_async(
+                self.home,
+                "cron.auto_paused",
+                meta={
+                    "origin": "cron",
+                    "call_type": "cron",
+                    "status": "paused",
+                    "conversation_id": "cron-" + execution_id,
+                },
+            )
 
     def _record_delivery(self, execution_id: str, target: str, output: str) -> None:
         """Registra a obrigação durável de entrega da saída completada.

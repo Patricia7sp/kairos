@@ -15,7 +15,6 @@ from kairos_providers.contracts import (
     ModelCapabilities,
     ProviderModelRef,
 )
-from kairos_providers.selection import ModelSelectionUnavailableError
 from kairos_providers.settings import EndpointCatalogSnapshotStore, settings_from_document
 from kairos_security.credentials import (
     CredentialRef,
@@ -342,9 +341,12 @@ async def test_failed_refresh_does_not_generate_with_lower_precedence_model(
     )
     service = build_interaction_service(composed_home)
     try:
-        with pytest.raises(ModelSelectionUnavailableError, match="missing-custom"):
-            await anext(service.stream(_envelope("failed", profile="research")))
+        events = [event async for event in service.stream(_envelope("failed", profile="research"))]
 
+        assert [event.kind for event in events] == ["turn_error"]
+        assert events[0].error_kind == "model_unavailable"
+        assert events[0].retryable is False
+        assert "custom/missing-custom" in events[0].error
         assert discoveries == ["https://failed.example/models"]
         assert requests == []
         assert all(client.is_closed for client in clients)
@@ -371,9 +373,11 @@ async def test_missing_selection_fails_without_discovery(composed_home, monkeypa
     )
     service = build_interaction_service(composed_home)
     try:
-        with pytest.raises(ModelSelectionUnavailableError, match="nenhuma seleção"):
-            await anext(service.stream(_envelope("unconfigured")))
+        events = [event async for event in service.stream(_envelope("unconfigured"))]
 
+        assert [event.kind for event in events] == ["turn_error"]
+        assert events[0].error_kind == "model_unavailable"
+        assert "Nenhum modelo" in events[0].error
         assert discoveries == []
         assert requests == []
         assert clients == []

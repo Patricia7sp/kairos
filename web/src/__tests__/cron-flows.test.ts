@@ -179,3 +179,14 @@ it('monitor de auditoria: mostra o último estado sem botão de teste avulso',as
  expect(text).toContain('3 ocorrência(s) pulada(s)');
  expect(root.querySelector('[data-monitor-test]')).toBeNull();
 });
+
+it('shows why a schedule keeps failing and that it was paused',async()=>{
+ const job={id:'j',name:'Rotina',prompt:'Aja',schedule:{kind:'interval',minutes:60},enabled:false,paused:true,next_run_at:'2026-09-12T12:00:00Z',failure_streak:5,last_failure:'Modelo <b>retirado</b>',auto_paused_at:'2026-09-12T11:00:00Z'};
+ vi.stubGlobal('fetch',vi.fn(async(url:string)=>url.endsWith('/status')?json({running:true}):json({jobs:[job]})));
+ const root=document.createElement('main');
+ await cronView(root,{});
+ const notice=root.querySelector('[data-job-failure]')!;
+ expect(notice.textContent).toContain('Pausado automaticamente');
+ expect(notice.textContent).toContain('Modelo <b>retirado</b>');
+ expect(root.querySelector('[data-pause]')!.textContent).toBe('Retomar');
+});

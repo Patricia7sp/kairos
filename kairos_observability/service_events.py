@@ -85,6 +85,11 @@ _CATALOG = {
     "search.failed": ("search", "error", "Falha na busca web."),
     "cron.completed": ("cron", "info", "Execução agendada concluída."),
     "cron.failed": ("cron", "error", "Falha na execução agendada."),
+    "cron.auto_paused": (
+        "cron",
+        "error",
+        "Agendamento pausado após falhas seguidas; revise o motivo e retome.",
+    ),
     "cron.unknown": ("cron", "warning", "Resultado da execução agendada desconhecido."),
     "cron.no_change": ("cron", "info", "Fonte do monitor não mudou; o agente não rodou."),
     "cron.monitor_error": ("cron", "error", "Fonte do monitor falhou; o agente não rodou."),
