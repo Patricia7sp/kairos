@@ -36,8 +36,11 @@ _CURATED_MODELS = (
     _model("openai", "gpt-5.6-sol", "GPT 5.6 Sol"),
     _model("openai", "gpt-5.6-terra", "GPT 5.6 Terra"),
     _model("openai", "gpt-5.6-luna", "GPT 5.6 Luna"),
+    _model("anthropic", "claude-opus-5-5", "Claude Opus 5.5"),
+    _model("anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    _model("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5"),
+    _model("anthropic", "claude-fable-5-2", "Claude Fable 5.2"),
     _model("anthropic", "claude-fable-5", "Claude Fable 5"),
-    _model("anthropic", "claude-3-7-sonnet-20250219", "Claude 3.7 Sonnet"),
     _model("anthropic", "claude-opus-5", "Claude Opus 5"),
     _model("anthropic", "claude-sonnet-5", "Claude Sonnet 5"),
     _model(

@@ -35,17 +35,19 @@ class ProviderErrorKind(StrEnum):
     NETWORK = "network"
     INCOMPATIBLE = "incompatible"
     POLICY = "policy"
+    REFUSAL = "refusal"
     INTERNAL = "internal"
 
 
 _DEFAULT_ERROR_MESSAGES: Mapping[ProviderErrorKind, str] = {
     ProviderErrorKind.AUTH: "credencial inválida ou ausente",
     ProviderErrorKind.MODEL: "modelo indisponível",
-    ProviderErrorKind.LIMIT: "limite do provedor atingido",
+    ProviderErrorKind.LIMIT: "a conta no provedor está sem crédito ou atingiu o limite de gastos",
     ProviderErrorKind.RATE_LIMIT: "limite de requisições atingido",
     ProviderErrorKind.NETWORK: "falha de rede ao acessar o provedor",
     ProviderErrorKind.INCOMPATIBLE: "requisição incompatível com o provedor",
     ProviderErrorKind.POLICY: "não há endpoints deste modelo compatíveis com a política de privacidade ou roteamento da requisição ou da conta",
+    ProviderErrorKind.REFUSAL: "o modelo recusou responder a este pedido; reformule ou escolha outro modelo",
     ProviderErrorKind.INTERNAL: "falha interna do provedor",
 }
 

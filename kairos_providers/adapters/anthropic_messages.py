@@ -31,7 +31,9 @@ __all__ = ["AnthropicMessagesAdapter"]
 
 _ANTHROPIC_API_BASE = "https://api.anthropic.com/v1"
 _ANTHROPIC_VERSION = "2023-06-01"
-_DEFAULT_MAX_TOKENS = 8_192
+#: Teto da resposta, raciocínio incluído; só se paga o que for gerado.
+_DEFAULT_MAX_TOKENS = 32_000
+_CACHE = {"type": "ephemeral"}
 
 
 class AnthropicMessagesAdapter:
@@ -50,7 +52,7 @@ class AnthropicMessagesAdapter:
 
     async def discover_models(self) -> tuple[CatalogModel, ...]:
         """Lista modelos Claude disponíveis e preserva metadados da curadoria."""
-        response = await self._request("GET", "/models")
+        response = await self._request("GET", "/models?limit=1000")
         try:
             document = response.json()
         except json.JSONDecodeError as exc:
@@ -90,7 +92,7 @@ class AnthropicMessagesAdapter:
                 CatalogModel(
                     ref=ProviderModelRef(self.descriptor.id, model_id),
                     display_name=display_name if isinstance(display_name, str) else model_id,
-                    capabilities=ModelCapabilities(chat=True, tools=False, streaming=True),
+                    capabilities=ModelCapabilities(chat=True, tools=True, streaming=True),
                     origins=frozenset({CatalogOrigin.DYNAMIC}),
                 )
             )
@@ -125,6 +127,8 @@ class AnthropicMessagesAdapter:
                 headers=self._headers(streaming=True),
                 json=wire_json(payload),
             ) as response:
+                if response.status_code >= 400:
+                    await response.aread()
                 self._raise_for_status(response)
                 async for event in _sse_events(response):
                     event_type = event.get("type")
@@ -148,10 +152,14 @@ class AnthropicMessagesAdapter:
                         if usage is not None:
                             usage_events.append(usage)
                     elif event_type == "message_stop":
-                        for call in _take_pending_calls(pending_calls):
-                            yield ProviderEvent(kind="tool_call", tool_call=call)
+                        calls = _take_pending_calls(pending_calls)
+                        if finish_reason != "refusal":
+                            for call in calls:
+                                yield ProviderEvent(kind="tool_call", tool_call=call)
                         for usage in usage_events:
                             yield ProviderEvent(kind="usage", usage=usage)
+                        if finish_reason == "refusal":
+                            raise ProviderError(ProviderErrorKind.REFUSAL, retryable=False)
                         yield ProviderEvent(kind="finish", finish_reason=finish_reason)
                         finished = True
                         break
@@ -194,7 +202,7 @@ class AnthropicMessagesAdapter:
             raise ProviderError(ProviderErrorKind.AUTH, retryable=False)
         if status == 404:
             raise ProviderError(ProviderErrorKind.MODEL, retryable=False)
-        if status == 402:
+        if status == 402 or _out_of_credit(response):
             raise ProviderError(ProviderErrorKind.LIMIT, retryable=False)
         if status == 429:
             raise ProviderError(ProviderErrorKind.RATE_LIMIT, retryable=True)
@@ -203,6 +211,17 @@ class AnthropicMessagesAdapter:
         if status in {408, 504}:
             raise ProviderError(ProviderErrorKind.NETWORK, retryable=True)
         raise ProviderError(ProviderErrorKind.INTERNAL, retryable=status >= 500)
+
+
+def _out_of_credit(response: httpx.Response) -> bool:
+    """Conta sem crédito chega como 400 comum; só a mensagem a distingue."""
+    if response.status_code != 400:
+        return False
+    try:
+        message = response.json()["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    return isinstance(message, str) and "credit balance is too low" in message
 
 
 def _is_claude_model(model_id: object) -> bool:
@@ -221,10 +240,13 @@ def _payload_for(request: AdapterRequest, provider: str) -> dict[str, Any]:
             "messages": messages,
             "max_tokens": _max_tokens(request.parameters),
             "stream": True,
+            # O fim da conversa e o texto fixo do sistema: a próxima rodada relê
+            # os dois do cache, bem mais barato que a entrada comum.
+            "cache_control": _CACHE,
         }
     )
     if system:
-        payload["system"] = system
+        payload["system"] = [{"type": "text", "text": system, "cache_control": _CACHE}]
     else:
         payload.pop("system", None)
     if request.tools:

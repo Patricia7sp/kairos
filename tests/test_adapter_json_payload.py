@@ -25,9 +25,10 @@ def test_frozen_nested_parameters_serialize_at_http_boundary(tmp_path, provider,
 
     def upstream(request):
         received.append(json.loads(request.content))
-        body = (
-            'data: {"type":"message_stop"}\n\n' if provider == "anthropic" else "data: [DONE]\n\n"
-        )
+        body = {
+            "anthropic": 'data: {"type":"message_stop"}\n\n',
+            "openai": 'data: {"type":"response.completed","response":{}}\n\n',
+        }.get(provider, "data: [DONE]\n\n")
         return httpx.Response(200, text=body, headers={"Content-Type": "text/event-stream"})
 
     async def check():
