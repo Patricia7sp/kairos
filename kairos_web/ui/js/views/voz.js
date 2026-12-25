@@ -68,7 +68,7 @@ export function voiceMarkup({ recognitionAvailable, synthesisAvailable, voiceNam
           ${synthesisAvailable ? `<select data-voice aria-label="Voz de leitura"><option value="">Voz do dispositivo</option>${voiceNames.map((v,i)=>`<option value="${i}">${esc(v.name)} (${esc(v.lang)})</option>`).join("")}</select>` : `<span class="k-voz__unsupported">Síntese de voz não disponível.</span>`}
           <button type="button" data-stop disabled>Parar áudio</button>
         </div>
-        <p class="k-voz__web"><label><input type="checkbox" data-web checked> Pesquisar na web quando precisar</label> <small>A consulta vai para o DuckDuckGo.</small></p>
+        <p class="k-voz__web"><label><input type="checkbox" data-web checked> Pesquisar na web quando precisar</label> <small>A consulta vai para o DuckDuckGo, e o Kairos abre as páginas encontradas.</small></p>
         <p class="k-voz__notice" data-voice-notice hidden>${microphoneCopy} <label>Idioma <select data-language><option value="pt-BR">Português</option><option value="en-US">English</option></select></label> <button type="button" data-accept-voice>Continuar</button> <button type="button" data-cancel-voice>Agora não</button></p>
         <p class="k-voz__preview" data-preview hidden><span data-transcript></span> <button type="button" data-use-transcript>Usar transcrição</button> <button type="button" data-discard-transcript>Descartar</button></p>
         <p class="k-voz__status" data-status role="status"></p>
@@ -252,6 +252,7 @@ export async function vozView(root, _route, { signal } = {}) {
           status.textContent = `Magneto está ${label}…`;
         }
         if (event.type === "delta") {
+          if (!transcript) status.textContent = "Magneto está respondendo…";
           transcript += String(event.text || "");
           let node = history.querySelector("[data-live-reply]");
           if (!node) {

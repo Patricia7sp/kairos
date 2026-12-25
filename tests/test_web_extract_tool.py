@@ -192,3 +192,50 @@ def test_redirecionamento_sem_fim_e_interrompido(monkeypatch):
     requests = redirecting(monkeypatch, "/inicio")
     assert _run(url="https://exemplo.org/inicio")["status"] == "unavailable"
     assert len(requests) == mod.MAX_REDIRECTS + 1
+
+
+def scripted(monkeypatch, handle):
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        mod.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(handle)),
+    )
+
+
+def test_endereco_fora_do_ar_passa_ao_proximo(monkeypatch, dns):
+    dns["exemplo.org"] = ["93.184.215.14", "93.184.215.15"]
+    tried = []
+
+    def handle(request):
+        tried.append(request.url.host)
+        if len(tried) == 1:
+            raise httpx.ConnectError("recusado")
+        return httpx.Response(200, text=PAGE, headers={"Content-Type": "text/html"})
+
+    scripted(monkeypatch, handle)
+    assert _run(url="https://exemplo.org/")["status"] == "ok"
+    assert tried == dns["exemplo.org"]
+
+
+def test_cookie_de_um_site_nao_vai_para_outro_no_mesmo_ip(monkeypatch, dns):
+    dns["outro.exemplo"] = dns["exemplo.org"]
+    received = []
+
+    def handle(request):
+        received.append(request.headers.get("cookie"))
+        if request.headers["host"] == "exemplo.org":
+            headers = {"Location": "https://outro.exemplo/", "Set-Cookie": "sessao=1; Path=/"}
+            return httpx.Response(302, headers=headers)
+        return httpx.Response(200, text=PAGE, headers={"Content-Type": "text/html"})
+
+    scripted(monkeypatch, handle)
+    assert _run(url="https://exemplo.org/")["status"] == "ok"
+    assert received == [None, None]
+
+
+def test_dominio_internacional_e_resolvido_com_o_mesmo_nome_enviado(monkeypatch, dns):
+    requests = upstream(monkeypatch, PAGE)
+    dns["xn--fa-hia.exemplo"] = ["93.184.215.14"]
+    assert _run(url="https://faß.exemplo/")["status"] == "ok"
+    assert requests[0].headers["host"] == "xn--fa-hia.exemplo"

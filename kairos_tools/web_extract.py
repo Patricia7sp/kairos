@@ -117,13 +117,31 @@ def _is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-async def _public_address(host: str, port: int) -> str:
+async def _public_addresses(host: str, port: int) -> list[str]:
     found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    addresses = [entry[4][0] for entry in found]
+    addresses = list(dict.fromkeys(entry[4][0] for entry in found))
     # Basta um endereço interno para recusar: a escolha entre eles não é nossa.
     if not addresses or not all(_is_public(address) for address in addresses):
         raise PrivateAddress
-    return addresses[0]
+    return addresses
+
+
+async def _connect(
+    client: httpx.AsyncClient, target: httpx.URL, host: str, addresses: list[str]
+) -> httpx.Response:
+    for position, address in enumerate(addresses, start=1):
+        request = client.build_request(
+            "GET",
+            target.copy_with(host=address),
+            headers={"User-Agent": _USER_AGENT, "Host": target.netloc.decode("ascii")},
+            extensions={"sni_hostname": host},
+        )
+        try:
+            return await client.send(request, stream=True, follow_redirects=False)
+        except httpx.ConnectError:
+            if position == len(addresses):
+                raise
+    raise PrivateAddress
 
 
 @asynccontextmanager
@@ -139,14 +157,10 @@ async def _open_public(client: httpx.AsyncClient, url: str) -> AsyncIterator[htt
         if target.scheme not in {"http", "https"} or not target.host:
             raise PrivateAddress
         port = target.port or (443 if target.scheme == "https" else 80)
-        address = await _public_address(target.host, port)
-        request = client.build_request(
-            "GET",
-            target.copy_with(host=address),
-            headers={"User-Agent": _USER_AGENT, "Host": target.netloc.decode("ascii")},
-            extensions={"sni_hostname": target.raw_host.decode("ascii")},
-        )
-        response = await client.send(request, stream=True, follow_redirects=False)
+        host = target.raw_host.decode("ascii")
+        # O pote de cookies é indexado pelo IP: dois sites no mesmo IP se misturariam.
+        client.cookies.clear()
+        response = await _connect(client, target, host, await _public_addresses(host, port))
         try:
             if not response.has_redirect_location:
                 yield response
@@ -186,7 +200,8 @@ async def web_extract_tool(
     try:
         async with (
             asyncio.timeout(timeout),
-            httpx.AsyncClient(timeout=timeout) as client,
+            # Um proxy do ambiente escolheria o destino no lugar do IP conferido.
+            httpx.AsyncClient(timeout=timeout, trust_env=False) as client,
             _open_public(client, url) as res,
         ):
             if res.status_code != 200:
