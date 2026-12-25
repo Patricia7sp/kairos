@@ -3459,3 +3459,13 @@ confere a versão antes de escolher o caminho e registra `stage=database`,
   lado dos arquivos em `kairos_web/ui/fonts/`.
 - Sem escolha gravada, `/api/models` devolve o modelo padrão vazio. Antes a tela
   anunciava um modelo que ninguém escolheu.
+- **Markdown das respostas:** o texto vem de um modelo, que pode repetir conteúdo
+  de páginas buscadas, e por isso é tratado como não confiável. HTML aparece
+  escrito, imagens não são carregadas (uma URL de imagem pode levar dados da
+  conversa para fora sem nenhum clique) e só `http`, `https` e `mailto` viram link.
+- O markdown-it fica em `kairos_web/ui/js/vendor/`, porque a interface não tem
+  etapa de build. Para atualizar: `npm install markdown-it` numa pasta vazia,
+  `esbuild --bundle --format=esm --minify --target=es2022` sobre
+  `export { default } from "markdown-it"`, e refazer o arquivo de licenças.
+- O aviso de que a busca envia a consulta para fora aparece ao ligar a opção,
+  antes do envio; desligada, ele não ocupa a tela.

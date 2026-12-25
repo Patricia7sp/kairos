@@ -9,6 +9,7 @@ import {
   rememberDraft, rememberSession, restoreRoute, storeSearch, storeSkills, storeText,
 } from "./chat-state.js";
 import { icons } from "../icons.js";
+import { markdown } from "../markdown.js";
 import { protectedModelsApi } from "../protected-models-api.js";
 import { mergeSelectionParameters } from "../selection-parameters.js";
 
@@ -18,6 +19,19 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) =>
 export function initialTurnState() {
   return { status: "idle", text: "", reasoning: "", tools: [], usage: null, cost: null, error: null };
 }
+
+/* Começos de conversa: preenchem a caixa e esperam a pessoa completar e enviar. */
+const IDEAS = [
+  ["violeta", icons.clock, "Planejar meu dia", "Organize meu dia. Minhas tarefas são: "],
+  ["azul", icons.chat, "Escrever um texto", "Escreva um texto sobre "],
+  ["ciano", icons.projects, "Resumir um conteúdo", "Resuma os pontos principais deste texto:\n\n"],
+  ["verde", icons.explore, "Entender um assunto", "Explique de forma simples: "],
+];
+const ideasMarkup = `<div class="k-chat__inicio">
+  <h2>Como posso ajudar?</h2>
+  <div class="k-chat__ideias">${IDEAS.map(([color, icon, title], index) =>
+    `<button type="button" class="k-card" data-cor="${color}" data-idea="${index}">${icon}${title}</button>`).join("")}</div>
+</div>`;
 
 const validCost = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const dollars = (amount) => amount > 0 && amount < 0.00000001 ? "< US$ 0,00000001"
@@ -161,6 +175,7 @@ export function chatShellMarkup({
           aria-controls="chat-context">${icons.activity}Consumo</button>
       </header>`}
       <div class="k-chat__messages" data-chat-messages aria-live="polite"></div>
+      ${protectedMode ? "" : ideasMarkup}
       <div class="k-chat__blocked" role="status" data-chat-readiness>${protectedMode
         ? "O servidor define o modelo desta conversa."
         : provider?.configured === true
@@ -183,11 +198,11 @@ export function chatShellMarkup({
         <div class="k-chat__search"${protectedMode ? " hidden" : ""}>
           <label><input type="checkbox" name="web_search" ${disabled ? "disabled" : ""}
             aria-describedby="chat-search-notice"> Buscar na web</label>
-          <small id="chat-search-notice">A consulta será enviada a um buscador externo.
-            Escolha lembrada por conversa neste navegador, nesta aba.</small>
-          <label><input type="checkbox" name="skills" ${disabled ? "disabled" : ""}
+                    <label><input type="checkbox" name="skills" ${disabled ? "disabled" : ""}
             aria-describedby="chat-skills-notice"> Usar skills</label>
-          <small id="chat-skills-notice">Consome mais tokens por mensagem. Vale para todas as conversas.</small>
+          <small id="chat-search-notice">A busca envia a consulta a um buscador externo.
+            Escolha lembrada por conversa neste navegador, nesta aba.</small>
+          <small id="chat-skills-notice">Skills consomem mais tokens por mensagem. Vale para todas as conversas.</small>
         </div>
       </form>
       <p class="k-chat__live" aria-live="polite" data-chat-status></p>
@@ -308,12 +323,12 @@ function conversationUsageMarkup(usage) {
   if (!actual && !estimated) notice = "<p>Custo desconhecido.</p>";
   else if (!complete) notice = "<p>Custo parcial. Apenas os valores conhecidos estão incluídos.</p>";
   return `<dl>
-    <dt>Tokens registrados</dt><dd>${number(usage.tokens)}</dd>
-    <dt>Entrada</dt><dd data-usage-input>${number(usage.input_tokens)}</dd>
-    <dt>Saída</dt><dd data-usage-output>${number(usage.output_tokens)}</dd>
-    <dt>Chamadas</dt><dd>${number(usage.requests)}</dd>
-    ${actual ? `<dt>Custo informado</dt><dd>${esc(dollars(usage.actual_cost_usd))}</dd>` : ""}
-    ${estimated ? `<dt>Custo estimado</dt><dd>${esc(dollars(usage.estimated_cost_usd))}</dd>` : ""}
+    <div data-cor="violeta"><dt>Tokens registrados</dt><dd>${number(usage.tokens)}</dd></div>
+    <div><dt>Entrada</dt><dd data-usage-input>${number(usage.input_tokens)}</dd></div>
+    <div><dt>Saída</dt><dd data-usage-output>${number(usage.output_tokens)}</dd></div>
+    <div><dt>Chamadas</dt><dd>${number(usage.requests)}</dd></div>
+    ${actual ? `<div><dt>Custo informado</dt><dd>${esc(dollars(usage.actual_cost_usd))}</dd></div>` : ""}
+    ${estimated ? `<div><dt>Custo estimado</dt><dd>${esc(dollars(usage.estimated_cost_usd))}</dd></div>` : ""}
   </dl>${notice}`;
 }
 
@@ -332,14 +347,15 @@ const messageMarkup = (message) => message.role === "tool"
     status: message.is_error === true ? "error" : "done",
   })}</article>`
   : `<article class="k-chat-message k-chat-message--${esc(message.role)}">
-  <header>${message.role === "user" ? "Você" : "Kairos"}</header><p>${esc(message.content)}</p>
+  <header>${message.role === "user" ? "Você" : "Kairos"}</header>${message.role === "assistant"
+    ? `<div class="k-md">${markdown(message.content)}</div>` : `<p>${esc(message.content)}</p>`}
   ${message.role === "assistant" && message.is_interrupted === true
     ? '<p class="k-error" role="status">Resposta interrompida.</p>' : ""}
   ${message.role === "assistant" ? `${responseModel(message)}${usageMarkup(message.usage)}
     <small data-turn-cost>${esc(costLabel(message.cost))}</small>` : ""}</article>`;
 
 export const turnMarkup = (turn) => `<article class="k-chat-message k-chat-message--assistant"${turn.status === "streaming" ? " data-active-turn" : ""}>
-  <header>Kairos</header><p>${esc(turn.text)}${turn.status === "streaming" ? '<span class="k-chat__cursor" aria-hidden="true"></span>' : ""}</p>
+  <header>Kairos</header><div class="k-md">${markdown(turn.text)}</div>${turn.status === "streaming" ? '<span class="k-chat__cursor" aria-hidden="true"></span>' : ""}
   ${responseModel(turn.selection)}
   ${turn.reasoning ? `<details><summary>Raciocínio</summary><p>${esc(turn.reasoning)}</p></details>` : ""}
   ${turn.tools.map(toolMarkup).join("")}
@@ -1046,6 +1062,14 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     chat.querySelector("[data-new-chat]").addEventListener("click", () => {
       toggleHistory(false);
       startNewConversation();
+    });
+    chat.querySelector(".k-chat__ideias").addEventListener("click", (event) => {
+      const idea = event.target.closest("[data-idea]");
+      const field = form.elements.content;
+      if (!idea || field.disabled || field.value) return;
+      field.value = IDEAS[idea.dataset.idea][3];
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.focus();
     });
     chat.querySelector("[data-chat-drafts]").addEventListener("click", (event) => {
       const button = event.target.closest("[data-draft-id]");

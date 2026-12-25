@@ -14,8 +14,8 @@ export const sessionTitle = (session) => session.title || shortDate(session) || 
 export const sessionsNavMarkup = (sessions) => `${sessions.filter(normalSession).map((session) =>
   `<div class="k-chat__session-row">
     <button class="k-chat__session" type="button" data-session-id="${esc(session.id)}"
-      data-pinned="${session.pinned === true}" aria-label="Abrir conversa ${esc(sessionTitle(session))}${session.pinned ? ", fixada" : ""}">
-      <strong>${session.pinned ? icons.pin : ""}${esc(sessionTitle(session))}</strong>
+      data-pinned="${session.pinned === true}">
+      <span class="k-sr">Abrir conversa${session.pinned ? " fixada" : ""} </span><strong>${session.pinned ? icons.pin : ""}${esc(sessionTitle(session))}</strong>
       <small>${esc([session.model, session.title && shortDate(session)].filter(Boolean).join(" · "))}</small></button>
     <details class="k-chat__session-menu" data-session-menu="${esc(session.id)}">
       <summary aria-label="Opções da conversa ${esc(sessionTitle(session))}">⋯</summary>
