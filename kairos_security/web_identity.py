@@ -18,10 +18,11 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,7 @@ __all__ = [
     "IdentityStore",
     "InvalidUser",
     "LoginPolicy",
+    "TooManyRequests",
     "WebUser",
     "normalize_email",
 ]
@@ -38,6 +40,9 @@ __all__ = [
 ROLES = frozenset({"owner", "admin", "user", "qa", "service"})
 _EMAIL = re.compile(r"[^\s@<>\",;:\\]+@[^\s@<>\",;:\\]+\.[^\s@<>\",;:\\]+")
 _HOUR = 3600
+_DAY = 24 * _HOUR
+#: Quanto tempo o histórico de acesso e as sessões encerradas ficam guardados.
+_RETENTION = 90 * _DAY
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -52,13 +57,17 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_user ON users(active) WHERE active = 1;
 CREATE TABLE IF NOT EXISTS login_codes (
     challenge_hash TEXT PRIMARY KEY NOT NULL,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    email_hmac TEXT NOT NULL,
+    source TEXT NOT NULL,
     code_hmac TEXT NOT NULL,
     created_at REAL NOT NULL,
     expires_at REAL NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0, 1))
 );
+CREATE INDEX IF NOT EXISTS login_codes_email ON login_codes(email_hmac, created_at);
+CREATE INDEX IF NOT EXISTS login_codes_source ON login_codes(source, created_at);
 CREATE TABLE IF NOT EXISTS web_sessions (
     id TEXT PRIMARY KEY NOT NULL,
     token_hash TEXT NOT NULL UNIQUE,
@@ -75,6 +84,7 @@ CREATE TABLE IF NOT EXISTS access_log (
     user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
     event TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS access_log_at ON access_log(at);
 """
 
 
@@ -86,15 +96,29 @@ class HomeOccupied(ValueError):
     """O home já tem um usuário ativo e ainda não isola dados por pessoa."""
 
 
+class TooManyRequests(Exception):
+    """Pedido fora do ritmo permitido. O código já enviado continua valendo."""
+
+    def __init__(self, retry_after: float) -> None:
+        super().__init__("Aguarde antes de pedir outro código.")
+        self.retry_after = max(1, round(retry_after))
+
+
 @dataclass(frozen=True)
 class LoginPolicy:
+    """Ritmos do login.
+
+    `attempts_per_code` vezes `codes_per_day` é o máximo de palpites diários
+    contra uma conta: com seis dígitos, 100 em um milhão.
+    """
+
     code_ttl: float = 600
     resend_after: float = 60
-    codes_per_hour: int = 6
+    codes_per_hour_per_source: int = 6
+    codes_per_day: int = 20
     attempts_per_code: int = 5
-    failures_per_hour: int = 15
-    session_ttl: float = 30 * 24 * _HOUR
-    session_idle: float = 7 * 24 * _HOUR
+    session_ttl: float = 30 * _DAY
+    session_idle: float = 7 * _DAY
 
 
 @dataclass(frozen=True)
@@ -142,7 +166,11 @@ class IdentityStore:
 
     def _connect(self) -> sqlite3.Connection:
         # Nasce 0600: criar e só depois restringir deixaria uma janela legível.
-        os.close(os.open(self._path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+        descriptor = os.open(self._path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(descriptor, 0o600)
+        finally:
+            os.close(descriptor)
         db = sqlite3.connect(self._path, timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
@@ -152,20 +180,26 @@ class IdentityStore:
     def _key(self) -> bytes:
         """Chave do HMAC dos códigos: seis dígitos sem chave cairiam por força bruta."""
         path = self._home / "identity.key"
-        try:
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(secrets.token_bytes(32))
+        if not path.exists():
+            # O arquivo só ganha o nome definitivo completo: uma queda no meio da
+            # escrita deixaria uma chave vazia e o login travado.
+            descriptor, temporary = tempfile.mkstemp(prefix=".identity-", dir=self._home)
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(secrets.token_bytes(32))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                with suppress(FileExistsError):
+                    os.link(temporary, path)
+            finally:
+                os.unlink(temporary)
         key = path.read_bytes()
         if len(key) != 32:
             raise RuntimeError("identity.key inválida")
         return key
 
-    def _code_hmac(self, challenge: str, code: str) -> str:
-        message = f"{challenge}\0{code}".encode("utf-8", "surrogatepass")
+    def _hmac(self, purpose: str, *parts: str) -> str:
+        message = "\0".join((purpose, *parts)).encode("utf-8", "surrogatepass")
         return hmac.digest(self._key(), message, "sha256").hex()
 
     def _log(self, db: sqlite3.Connection, event: str, user_id: str | None) -> None:
@@ -174,11 +208,11 @@ class IdentityStore:
             (self._clock(), user_id, event),
         )
 
-    def _recent(self, db: sqlite3.Connection, event: str, user_id: str) -> int:
-        return db.execute(
-            "SELECT count(*) FROM access_log WHERE event=? AND user_id=? AND at>?",
-            (event, user_id, self._clock() - _HOUR),
-        ).fetchone()[0]
+    def _prune(self, db: sqlite3.Connection) -> None:
+        now = self._clock()
+        db.execute("DELETE FROM login_codes WHERE created_at<?", (now - _DAY,))
+        db.execute("DELETE FROM access_log WHERE at<?", (now - _RETENTION,))
+        db.execute("DELETE FROM web_sessions WHERE expires_at<?", (now - _RETENTION,))
 
     # --- usuários ---
 
@@ -189,19 +223,19 @@ class IdentityStore:
             raise InvalidUser("Informe um nome de até 80 caracteres.")
         if role not in ROLES:
             raise InvalidUser("Perfil de acesso desconhecido.")
-        user = WebUser(uuid.uuid4().hex, email, name, role)
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM users WHERE active=1").fetchone():
                 raise HomeOccupied("Este Kairos já tem um usuário ativo.")
-            if db.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
-                raise InvalidUser("Este e-mail já está cadastrado.")
-            db.execute(
-                "INSERT INTO users(id, email, name, role, created_at) VALUES (?, ?, ?, ?, ?)",
-                (user.id, email, name, role, self._clock()),
-            )
-            self._log(db, "user_created", user.id)
-        return user
+            # Quem foi desativado volta com o mesmo registro e o mesmo histórico.
+            row = db.execute(
+                "INSERT INTO users(id, email, name, role, created_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(email) DO UPDATE SET name=excluded.name, role=excluded.role, active=1 "
+                "RETURNING id",
+                (uuid.uuid4().hex, email, name, role, self._clock()),
+            ).fetchone()
+            self._log(db, "user_activated", row["id"])
+        return WebUser(row["id"], email, name, role)
 
     def active_user(self) -> WebUser | None:
         if not self._path.exists():
@@ -228,46 +262,70 @@ class IdentityStore:
     def _close_codes(db: sqlite3.Connection, user_id: str) -> None:
         db.execute("UPDATE login_codes SET closed=1 WHERE user_id=?", (user_id,))
 
-    def request_code(self, email: str) -> CodeRequest:
-        """Pede um código. O retorno não distingue, para quem pediu, se o e-mail existe."""
-        challenge = secrets.token_urlsafe(32)
-        silent = CodeRequest(challenge)
-        try:
-            email = normalize_email(email)
-        except InvalidUser:
-            return silent
+    def _throttle(self, db: sqlite3.Connection, email_hmac: str, source: str) -> None:
+        """Conta por e-mail digitado, exista ou não: a espera não revela o cadastro."""
         now = self._clock()
+
+        def created(where: str, value: str, window: float) -> list[float]:
+            return [
+                row[0]
+                for row in db.execute(
+                    f"SELECT created_at FROM login_codes WHERE {where}=? AND created_at>? "  # noqa: S608 — coluna fixa, escolhida abaixo
+                    "ORDER BY created_at",
+                    (value, now - window),
+                )
+            ]
+
+        policy = self._policy
+        if recent := created("email_hmac", email_hmac, policy.resend_after):
+            raise TooManyRequests(recent[-1] + policy.resend_after - now)
+        by_source = created("source", source, _HOUR)
+        if len(by_source) >= policy.codes_per_hour_per_source:
+            raise TooManyRequests(by_source[-policy.codes_per_hour_per_source] + _HOUR - now)
+        by_email = created("email_hmac", email_hmac, _DAY)
+        if len(by_email) >= policy.codes_per_day:
+            raise TooManyRequests(by_email[-policy.codes_per_day] + _DAY - now)
+
+    def request_code(self, email: str, *, source: str, previous: str = "") -> CodeRequest:
+        """Pede um código. Quem pediu não descobre, pelo retorno, se o e-mail existe.
+
+        `previous` é o pedido anterior do mesmo navegador, que o reenvio invalida.
+        Pedidos de outros navegadores não são derrubados: do contrário, quem soubesse
+        o e-mail impediria a pessoa de entrar só repetindo pedidos.
+        """
+        email = normalize_email(email)
+        now = self._clock()
+        challenge = secrets.token_urlsafe(32)
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        email_hmac = self._hmac("email", email)
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            self._prune(db)
+            self._throttle(db, email_hmac, source)
             user = db.execute(
                 "SELECT id FROM users WHERE email=? AND active=1", (email,)
             ).fetchone()
-            if user is None:
-                return silent
-            last = db.execute(
-                "SELECT max(created_at) FROM login_codes WHERE user_id=?", (user["id"],)
-            ).fetchone()[0]
-            if (last is not None and now - last < self._policy.resend_after) or self._recent(
-                db, "code_requested", user["id"]
-            ) >= self._policy.codes_per_hour:
-                self._log(db, "code_throttled", user["id"])
-                return silent
-            code = f"{secrets.randbelow(1_000_000):06d}"
-            self._close_codes(db, user["id"])
-            db.execute("DELETE FROM login_codes WHERE expires_at<?", (now - _HOUR,))
+            user_id = user["id"] if user else None
             db.execute(
-                "INSERT INTO login_codes(challenge_hash, user_id, code_hmac, created_at, expires_at)"
-                " VALUES (?, ?, ?, ?, ?)",
+                "UPDATE login_codes SET closed=1 WHERE challenge_hash=? AND email_hmac=?",
+                (_hash(previous), email_hmac),
+            )
+            # Grava também para e-mail desconhecido: o mesmo trabalho leva o mesmo tempo.
+            db.execute(
+                "INSERT INTO login_codes(challenge_hash, user_id, email_hmac, source, code_hmac,"
+                " created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     _hash(challenge),
-                    user["id"],
-                    self._code_hmac(challenge, code),
+                    user_id,
+                    email_hmac,
+                    source,
+                    self._hmac("code", challenge, code),
                     now,
                     now + self._policy.code_ttl,
                 ),
             )
-            self._log(db, "code_requested", user["id"])
-        return CodeRequest(challenge, email, code)
+            self._log(db, "code_requested", user_id)
+        return CodeRequest(challenge, email, code) if user_id else CodeRequest(challenge)
 
     def verify_code(self, challenge: str, code: str, *, device: str = "") -> str | None:
         """Troca o código por um token de sessão. Todo erro devolve o mesmo `None`."""
@@ -279,16 +337,9 @@ class IdentityStore:
                 "WHERE c.challenge_hash=?",
                 (_hash(challenge),),
             ).fetchone()
-            if (
-                row is None
-                or row["closed"]
-                or not row["active"]
-                or row["expires_at"] <= now
-                or self._recent(db, "code_rejected", row["user_id"])
-                >= self._policy.failures_per_hour
-            ):
+            if row is None or row["closed"] or not row["active"] or row["expires_at"] <= now:
                 return None
-            if not hmac.compare_digest(row["code_hmac"], self._code_hmac(challenge, code)):
+            if not hmac.compare_digest(row["code_hmac"], self._hmac("code", challenge, code)):
                 attempts = row["attempts"] + 1
                 db.execute(
                     "UPDATE login_codes SET attempts=?, closed=? WHERE challenge_hash=?",
