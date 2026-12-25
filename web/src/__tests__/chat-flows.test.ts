@@ -1553,7 +1553,7 @@ describe("menu de ações da conversa", () => {
     await vi.waitFor(() => expect(action().textContent).toBe("Desafixar"));
     expect(order()).toEqual(sessions.map((session) => session.id));
     expect(row().dataset.pinned).toBe("true");
-    expect(row().getAttribute("aria-label")).toContain("fixada");
+    expect(row().textContent).toContain("fixada");
     expect(document.activeElement).toBe(summary());
     expect(summary().closest("details")!.open).toBe(false);
     summary().click();
@@ -1562,7 +1562,7 @@ describe("menu de ações da conversa", () => {
     await vi.waitFor(() => expect(action().textContent).toBe("Fixar"));
     expect(order()).toEqual(sessions.map((session) => session.id));
     expect(row().dataset.pinned).toBe("false");
-    expect(row().getAttribute("aria-label")).not.toContain("fixada");
+    expect(row().textContent).not.toContain("fixada");
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe("texto ainda não enviado");
     expect(root.querySelector("[data-chat-messages]")!.textContent).toContain("Histórico original");
