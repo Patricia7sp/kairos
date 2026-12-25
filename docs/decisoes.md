@@ -2050,6 +2050,21 @@ fronteira = OS, e transporte remoto futuro exige revisar antes de existir.
 
 ---
 
+### D-MCP.12 — argumentos de servidor MCP: a opção conta onde começa
+
+O validador recusava qualquer argumento que contivesse `-c` ou `/c`, mesmo no
+meio de um caminho. Isso barrava `meu-calendario/server.py`, `/opt/data/config`
+e a opção `--config`. Agora `-c`, `/c`, `--call` e `--command` são recusados
+quando **iniciam** a opção. Os marcadores de shell (`|`, `&&`, `;`, `$(`, crase)
+continuam recusados em qualquer posição.
+
+Duas escolhas conservadoras: argumento com espaço, aspas ou barra invertida
+segue a regra antiga, porque `env -S` recebe uma linha inteira num argumento só;
+e opções de um traço iniciadas por `-c` (`-config`, `-classpath`) continuam
+recusadas, porque o Python aceita o código colado (`-cimport os`). Passaram a
+ser recusadas formas que escapavam: `-Ic` e outros agrupamentos do Python e
+`cmd.exe`.
+
 ## Tarefa 08 — Ferramentas core (extensão)
 
 ### D-08.1 — search_files, patch e web_extract entram no core sem ripgrep

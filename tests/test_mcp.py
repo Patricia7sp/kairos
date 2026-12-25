@@ -90,6 +90,45 @@ class SegurancaDeConfigTests(unittest.TestCase):
             with self.subTest(arg=arg), self.assertRaises(UnsafeServerConfig):
                 validate_server_config(self.cfg(args=(arg,)))
 
+    def test_caminhos_e_opcoes_legitimos_sao_aceitos(self):
+        for command, args in (
+            ("python3", ("/home/ana/meu-calendario/server.py",)),
+            ("python3", ("/opt/data/config/servidor.py",)),
+            ("python3", ("-I", "server.py", "-schema", "x")),
+            ("python3", ("-m", "servidor_mcp", "--config", "/opt/data/c.json")),
+            ("npx", ("-y", "@acme/mcp-calendar", "--cache-dir=/var/cache")),
+            ("uv", ("run", "--directory", "/srv/mcp-cursos", "servidor")),
+        ):
+            with self.subTest(command=command, args=args):
+                validate_server_config(self.cfg(command=command, args=args))
+
+    def test_codigo_embutido_nos_argumentos_e_recusado(self):
+        for command, args in (
+            ("python3", ("-c", "import os")),
+            ("python3", ("-cimport os",)),
+            ("python3", ("-cexit()",)),
+            ("python3", ("-Ic", "exit()")),
+            ("python3.11", ("-X", "dev", "-Bsc", "exit()")),
+            ("env", ("python3", "-Ic", "exit()")),
+            ("env", ("bash", "-c", "id")),
+            ("env", ("-S", "python3 -c exit()")),
+            ("env", ("-S", 'python3 "-c" exit()')),
+            ("env", ("-S", r"python3\_-c\_exit()")),
+            ("npx", ("--call", "id")),
+            ("npx", ("--call=id",)),
+            ("npx", ("--cal", "id")),
+            ("su", ("--command=id",)),
+            ("env", ("pwsh", "-Command", "id")),
+            ("cmd.exe", ("/c", "dir")),
+            ("env", ("cmd.exe", "/cdir")),
+            ("env", ("cmd.exe", "/C", "dir")),
+        ):
+            with (
+                self.subTest(command=command, args=args),
+                self.assertRaises(UnsafeServerConfig),
+            ):
+                validate_server_config(self.cfg(command=command, args=args))
+
     def test_stdio_sem_comando_e_recusado(self):
         with self.assertRaises(UnsafeServerConfig):
             validate_server_config(self.cfg(command=None))
