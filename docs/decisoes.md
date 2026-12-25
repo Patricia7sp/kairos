@@ -2065,6 +2065,19 @@ recusadas, porque o Python aceita o código colado (`-cimport os`). Passaram a
 ser recusadas formas que escapavam: `-Ic` e outros agrupamentos do Python e
 `cmd.exe`.
 
+### D-WEB.PESQUISA — a pesquisa inclui ler a página, e só na internet pública
+
+A Assistente Central nunca enviava `web_search`, então o modelo respondia que não
+tinha ferramenta de pesquisa. Agora a opção vem ligada nessa tela e pode ser
+desligada. Com a pesquisa ligada, Chat e Assistente Central oferecem `web_search`
+e `web_extract`: a busca só traz título e trecho, insuficiente para horários e
+preços. As duas são de leitura e continuam sem pedir aprovação.
+
+O modelo escolhe a URL depois de ler páginas não confiáveis. Por isso
+`web_extract` recusa qualquer nome que resolva para fora da internet pública
+(loopback, redes privadas, tailnet, metadados de nuvem), confere cada
+redirecionamento e conecta no IP conferido.
+
 ## Tarefa 08 — Ferramentas core (extensão)
 
 ### D-08.1 — search_files, patch e web_extract entram no core sem ripgrep

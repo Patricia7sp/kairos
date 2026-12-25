@@ -61,7 +61,7 @@ describe("central de voz", () => {
     el<HTMLTextAreaElement>("#voz-input").value = "Olá, Magneto";
     el<HTMLFormElement>("[data-form]").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(el("[data-status]").textContent).toContain("pensando"));
-    expect(Socket.last.sent[0]).toMatchObject({ type: "message", content: "Olá, Magneto", provider: "demo", model: "model", tools: false });
+    expect(Socket.last.sent[0]).toMatchObject({ type: "message", content: "Olá, Magneto", provider: "demo", model: "model", tools: false, web_search: true });
     expect(http.mock.calls.map(([path]) => path)).toContain("/api/auth/ws-ticket");
     expect(http.mock.calls.map(([path]) => path)).toContain("/api/models");
     const emit = (type: string, text = "") => Socket.last.listeners.get("message")?.({

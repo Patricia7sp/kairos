@@ -25,6 +25,7 @@ from kairos_integration.interaction_contract import InteractionToolResult
 from kairos_providers.adapter_contract import CanonicalToolCall
 from kairos_tools import builtin
 from kairos_tools.registry import registry
+from kairos_tools.web_extract import WEB_EXTRACT_DEFINITION
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,8 @@ WEB_SEARCH_TOOLS: tuple[dict[str, Any], ...] = (
             },
         },
     },
+    # A busca só traz título e trecho; responder com horários e preços exige abrir a fonte.
+    WEB_EXTRACT_DEFINITION,
 )
 
 

@@ -219,11 +219,11 @@ def test_tools_turn_exposes_chat_definitions_and_web_search_needs_flag(db, monke
     assert tools == expected
 
 
-def test_legacy_web_search_turn_only_exposes_web_search(db, monkeypatch):
+def test_turno_de_pesquisa_oferece_so_busca_e_leitura_de_pagina(db, monkeypatch):
     gateway = RoundGateway([answer_round()])
     asyncio.run(collect(make_service(db, gateway), turn(web_search=True)))
     tools = {t["function"]["name"] for t in gateway.requests[0].tools}
-    assert tools == {"web_search"}
+    assert tools == {"web_search", "web_extract"}
 
 
 def test_no_flags_means_no_tools(db, monkeypatch):

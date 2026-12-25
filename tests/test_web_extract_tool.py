@@ -33,6 +33,18 @@ def upstream(monkeypatch, body, *, status=200, content_type="text/html"):
     return requests
 
 
+@pytest.fixture(autouse=True)
+def dns(monkeypatch):
+    """Nomes resolvidos no teste, sem consultar a rede."""
+    names = {"exemplo.org": ["93.184.215.14"]}
+
+    async def resolve(_loop, host, port, **_kwargs):
+        return [(2, 1, 6, "", (address, port)) for address in names.get(host, [host])]
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", resolve)
+    return names
+
+
 def _run(**kwargs):
     return asyncio.run(mod.web_extract_tool(**kwargs))
 
@@ -109,3 +121,74 @@ def test_max_chars_invalido_e_recusado(monkeypatch, chars):
     result = _run(url="https://exemplo.org/x", max_chars=chars)
     assert result["status"] == "invalid_arguments"
     assert requests == []
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "127.0.0.1",
+        "10.0.0.8",
+        "172.18.0.2",
+        "192.168.15.7",
+        "100.87.25.101",
+        "169.254.169.254",
+        "0.0.0.0",  # noqa: S104 — endereço recusado, nada escuta nele
+        "::1",
+        "fd7a:115c:a1e0::1",
+        "::ffff:127.0.0.1",
+        "64:ff9b::7f00:1",
+        "2002:7f00:1::",
+    ],
+)
+def test_rede_interna_nao_recebe_requisicao(monkeypatch, dns, address):
+    requests = upstream(monkeypatch, PAGE)
+    dns["interno.exemplo"] = [address]
+    result = _run(url="http://interno.exemplo/api")
+    assert result["status"] == "unavailable"
+    assert requests == []
+
+
+def test_nome_com_um_endereco_interno_entre_publicos_e_recusado(monkeypatch, dns):
+    requests = upstream(monkeypatch, PAGE)
+    dns["misto.exemplo"] = ["93.184.215.14", "127.0.0.1"]
+    assert _run(url="https://misto.exemplo/")["status"] == "unavailable"
+    assert requests == []
+
+
+def redirecting(monkeypatch, location):
+    real_client = httpx.AsyncClient
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if request.url.path == "/inicio":
+            return httpx.Response(302, headers={"Location": location})
+        return httpx.Response(200, text=PAGE, headers={"Content-Type": "text/html"})
+
+    monkeypatch.setattr(
+        mod.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(**kwargs, transport=httpx.MockTransport(handle)),
+    )
+    return requests
+
+
+@pytest.mark.parametrize("location", ["http://127.0.0.1:9119/api/config", "file:///etc/passwd"])
+def test_redirecionamento_para_fora_da_internet_publica_e_recusado(monkeypatch, location):
+    requests = redirecting(monkeypatch, location)
+    assert _run(url="https://exemplo.org/inicio")["status"] == "unavailable"
+    assert len(requests) == 1
+
+
+def test_redirecionamento_publico_e_seguido_no_ip_conferido(monkeypatch):
+    requests = redirecting(monkeypatch, "/destino")
+    assert _run(url="https://exemplo.org/inicio")["status"] == "ok"
+    assert [request.url.host for request in requests] == ["93.184.215.14"] * 2
+    assert requests[1].headers["host"] == "exemplo.org"
+    assert requests[1].extensions["sni_hostname"] == "exemplo.org"
+
+
+def test_redirecionamento_sem_fim_e_interrompido(monkeypatch):
+    requests = redirecting(monkeypatch, "/inicio")
+    assert _run(url="https://exemplo.org/inicio")["status"] == "unavailable"
+    assert len(requests) == mod.MAX_REDIRECTS + 1
