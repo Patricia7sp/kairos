@@ -26,6 +26,9 @@ test('começo de conversa e resposta formatada', async ({ painel: { page } }, in
   const semFalhas = async () => {
     for (const tema of ['dark', 'light']) {
       await page.evaluate(t => { document.documentElement.dataset.theme = t; }, tema);
+      // Medir no meio da transição de cores acusaria um contraste que ninguém vê.
+      await page.evaluate(() => new Promise(requestAnimationFrame).then(() => Promise.allSettled(
+        document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished))));
       const { violations } = await new AxeBuilder({ page }).analyze();
       expect(violations.filter(v => ['serious', 'critical'].includes(v.impact))
         .map(v => [v.id, v.nodes.map(n => n.target)]), tema).toEqual([]);

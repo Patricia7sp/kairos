@@ -43,6 +43,11 @@ IGNORE_DIRS = frozenset(
     }
 )
 
+# Pacotes de terceiros já compilados, um a um: minificados, eles confundem as
+# regras por linha (`RegExp.exec` parece `exec`). O caminho é exato para que um
+# arquivo novo ao lado destes continue sendo auditado.
+COMPILED_BUNDLES = (("kairos_web", "ui", "js", "vendor", "markdown-it.js"),)
+
 SOURCE_SUFFIXES = frozenset({".py", ".ts", ".tsx", ".js", ".jsx"})
 
 
@@ -244,6 +249,8 @@ def _should_skip(path: PurePath) -> bool:
     if any(part in IGNORE_DIRS for part in path.parts):
         return True
     if path.suffix not in SOURCE_SUFFIXES:
+        return True
+    if any(path.parts[-len(bundle) :] == bundle for bundle in COMPILED_BUNDLES):
         return True
     # Código de teste não é auditado: a fixture é insegura de propósito
     # (`api_key="sk-ant-test"`, `path="/tmp/a.txt"`) e a suíte deste próprio

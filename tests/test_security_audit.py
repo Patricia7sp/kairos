@@ -162,6 +162,15 @@ class SourceCodeScanTests(unittest.TestCase):
 
     # --- o repositório real ---
 
+    def test_only_the_known_compiled_bundle_is_exempt(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            vendor = Path(tmpdir) / "kairos_web" / "ui" / "js" / "vendor"
+            vendor.mkdir(parents=True)
+            for name in ("markdown-it.js", "outro.js"):
+                (vendor / name).write_text("eval(entrada)\n", encoding="utf-8")
+            files = [Path(f.file_path).name for f in scan_source_tree(Path(tmpdir))]
+        self.assertEqual(["outro.js"], files)
+
     def test_this_repository_has_no_high_severity_source_findings(self):
         root = find_source_root()
         self.assertIsNotNone(root, "raiz do repositório deveria ser encontrada")
