@@ -138,10 +138,18 @@
 .k-chat__scroll [data-draft-id] { width: 100%; color: var(--k-accent); }
 .k-chat__scroll small { font-size: var(--k-size-xs); }
 .k-chat__scroll nav > p { margin-top: 1rem; color: var(--k-text-3); text-align: center; }
-.k-chat__scroll .k-chat__session-row:has(details[open]) { margin-bottom: 16rem; }
+.k-chat__scroll .k-chat__session-row:has(details[open]) { margin-bottom: 19rem; }
 
-.k-chat-export { width: min(24rem, 94vw); margin: auto; overflow-wrap: anywhere; }
-.k-chat-export .k-btn { min-height: 2.75rem; }
+.k-chat__organization { display: flex; gap: var(--k-space-2); }
+.k-chat__organization .k-select { min-width: 0; padding: .5rem; text-overflow: ellipsis; }
+.k-chat__organization button { min-width: 2.75rem; min-height: 2.75rem; padding: .5rem; }
+.k-chat__organization [aria-pressed="true"] { background: var(--k-violet-soft); color: var(--k-violet); }
+.k-chat__organization [aria-pressed="true"] svg { fill: currentColor; }
+.k-chat-organize small { color: var(--k-text-2); }
+.k-chat-organize label { margin-top: var(--k-space-2); }
+.k-chat-organize [type="checkbox"] { accent-color: var(--k-violet); }
+.k-chat-organize, .k-chat-export { width: min(24rem, 94vw); margin: auto; overflow-wrap: anywhere; }
+.k-chat-organize .k-btn, .k-chat-export .k-btn { min-height: 2.75rem; }
 .k-chat-export [role=status]:empty { display: none; }
 
 .k-chat:not(.k-chat--protected) .k-chat__conversation {

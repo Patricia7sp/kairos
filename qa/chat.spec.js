@@ -100,6 +100,38 @@ async function testarHistorico(page, info, abrirHistorico) {
   await verificar(true);
   await expect(menu.locator('summary')).toBeFocused();
   await alterarEReabrir('Desafixar', false);
+  await acionar('Organizar…');
+  const organizar = page.getByRole('dialog', { name: 'Organizar conversa' });
+  await organizar.getByLabel('Pasta', { exact: true }).fill('Planejamento');
+  await organizar.getByRole('checkbox', { name: 'Favorita' }).check();
+  await page.screenshot({ path: info.outputPath('organizar.png') });
+  await organizar.getByRole('button', { name: 'Salvar' }).click();
+  await expect(conversas.nth(1)).toContainText('Planejamento');
+  await expect(menu.locator('summary')).toBeFocused();
+  await page.reload();
+  await expect(campo).toHaveValue('Consultar os horários', { timeout: 20000 });
+  await abrirHistorico();
+  await verificar(false);
+  const pastas = page.getByRole('combobox', { name: 'Filtrar por pasta' });
+  const favoritas = page.getByRole('button', { name: 'Somente favoritas' });
+  await pastas.selectOption({ label: 'Planejamento' });
+  await expect(conversas).toHaveCount(1);
+  await favoritas.click();
+  await expect(favoritas).toHaveAttribute('aria-pressed', 'true');
+  await expect(conversas.first()).toHaveAttribute('data-session-id', anterior);
+  await expect(page.locator('[data-history-notice]')).toBeEmpty();
+  await page.screenshot({ path: info.outputPath('organizacao.png') });
+  await acionar('Organizar…');
+  await organizar.getByLabel('Pasta', { exact: true }).fill('');
+  await organizar.getByRole('checkbox', { name: 'Favorita' }).uncheck();
+  await organizar.getByRole('button', { name: 'Salvar' }).click();
+  await expect(conversas).toHaveCount(0);
+  await pastas.selectOption({ label: 'Sem pasta' });
+  await expect(page.locator('[data-history-notice]')).toBeEmpty();
+  await expect(conversas).toHaveCount(0);
+  await favoritas.click();
+  await expect(conversas).toHaveCount(2);
+  await verificar(false);
   await conversas.nth(1).click();
 }
 

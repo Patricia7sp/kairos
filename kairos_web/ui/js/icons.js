@@ -14,6 +14,7 @@ export const icons = {
   mic: svg('<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-4 0h8"/>'),
   user: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'),
   chat: svg('<path d="M7 18 3 21V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H7ZM8 8h8m-8 5h5"/>'),
+  star: svg('<path d="m12 3 2.8 5.7 6.3.9-4.55 4.45 1.07 6.25L12 17.35 6.38 20.3l1.07-6.25L2.9 9.6l6.3-.9Z"/>'),
   pin: svg('<path d="m14 3 7 7-2 1-4 4-.5 4.5-10-10L9 9l4-4zM9.5 14.5 3 21"/>'),
   clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/>'),
   activity: svg('<path d="M2 12h4l3-8 5 16 3-8h5"/>'),

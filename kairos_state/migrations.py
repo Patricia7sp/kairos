@@ -152,6 +152,18 @@ def _v21_installation_identity(conn: sqlite3.Connection) -> None:
     """
 
 
+def _v22_session_organization(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE session_organization (
+            session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            folder TEXT NOT NULL DEFAULT '' CHECK(length(folder) <= 60),
+            favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN (0, 1))
+        )
+        """
+    )
+
+
 def _v3_cron_schema(conn: sqlite3.Connection) -> None:
     execute_schema(conn, CRON_SCHEMA_SQL)
 
@@ -209,6 +221,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         "instalação nova sobre inode reusado e identidade com handle",
         _v21_installation_identity,
     ),
+    Migration(22, "pastas e favoritos de conversas", _v22_session_organization),
 )
 
 
@@ -298,6 +311,7 @@ CANONICAL_TABLES = (
             "cron_notepad",
             "executions",
             "sessions",
+            "session_organization",
             "messages",
             "system_prompts",
             "runtime_sessions",

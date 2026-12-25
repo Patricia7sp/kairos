@@ -71,6 +71,26 @@ class SchemaTestCase(unittest.TestCase):
         self.assertEqual(colunas["session_id"]["pk"], 1)
         self.assertEqual(colunas["tag"]["pk"], 2)
 
+    def test_migrar_preserva_conversa_e_excluir_remove_organizacao(self):
+        db = connect(Path(self._tmp.name) / "anterior.db")
+        self.addCleanup(db.close)
+        migrate(db, target=21)
+        with db:
+            db.execute(
+                "INSERT INTO sessions(id, source, started_at, pinned) VALUES ('s','web',1,1)"
+            )
+        migrate(db)
+        with db:
+            db.execute("INSERT INTO session_organization(session_id, folder) VALUES ('s','Casa')")
+        migrate(db)
+        row = db.execute(
+            "SELECT pinned, folder, favorite FROM sessions s "
+            "JOIN session_organization o ON s.id=o.session_id WHERE s.id='s'"
+        ).fetchone()
+        self.assertEqual(tuple(row), (1, "Casa", 0))
+        db.execute("DELETE FROM sessions WHERE id='s'")
+        self.assertIsNone(db.execute("SELECT * FROM session_organization").fetchone())
+
     def test_session_tags_tem_fk_e_cascade(self):
         self.db.execute("INSERT INTO sessions(id, source, started_at) VALUES ('s1','cli',1.0)")
         self.db.execute("INSERT INTO session_tags(session_id, tag) VALUES ('s1','projeto')")

@@ -91,6 +91,27 @@ que também aparece na página **Conversas**.
 Você pode fixar outra conversa sem sair da atual nem perder o rascunho.
 Para devolver a conversa à ordem por data, use **Desafixar** no mesmo menu.
 
+## Organizar conversas em pastas e favoritas
+
+No histórico, abra **⋯ → Organizar…** na conversa desejada. Escolha uma pasta
+existente ou digite um nome de até 60 caracteres. Marque **Favorita** se quiser
+encontrá-la pelo botão de estrela. Clique em **Salvar**. Você pode fazer isso
+sem abrir a conversa nem interromper o rascunho atual.
+
+Use o seletor de pastas e a estrela ao lado da busca para filtrar o histórico.
+Os dois filtros funcionam juntos com a busca por texto. A estrela filtra as
+favoritas e **Fixar** mantém uma conversa no topo da lista.
+
+Cada conversa pode ficar em uma pasta. Para movê-la, troque o nome no campo
+**Pasta**. Para retirá-la, apague o nome e salve. A lista de pastas reúne os
+nomes usados nas conversas abertas e visíveis. Se você mover a última conversa
+de uma pasta selecionada, o filtro continua mostrando o resultado vazio até
+você escolher outra opção.
+
+O servidor guarda a organização junto à conversa. Ao recarregar a página,
+o histórico volta a mostrar todas as pastas. A organização vale para o
+histórico comum do perfil e não concede acesso a projetos ou sessões protegidas.
+
 ## Exportar uma conversa pelo chat
 
 Abra o histórico e escolha **⋯ → Exportar…** na conversa que deseja salvar.
@@ -152,6 +173,15 @@ copiar identificadores sensíveis.
 ## Backup e rollback
 
 Preserve o volume `kairos-data`, o arquivo de passphrase administrado e o
-`web-token`. Rollback troca somente o checkout/imagem; nunca execute
-`docker compose down -v`. Após voltar a versão, valide saúde, acesso ao banco e
+`web-token`. Nunca execute `docker compose down -v`.
+
+A primeira abertura do banco nesta versão cria `session_organization` e
+migra o schema de 21 para 22. Antes da atualização, interrompa as gravações
+e valide um [backup consistente](guia-cli-comandos.md) do perfil e do banco.
+O cliente anterior recusa o schema 22. Para voltar a ele, preserve também o
+estado mais recente e restaure o conjunto compatível anterior à migração em
+ambiente isolado. Confira os dados e trate as gravações posteriores ao backup
+antes de trocar o volume. Não edite a versão do schema manualmente.
+
+Após voltar a versão, valide saúde, acesso ao banco e
 `kairos auth vault-status --json` antes de reabrir o Chat.
