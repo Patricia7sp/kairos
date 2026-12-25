@@ -73,6 +73,19 @@ em [390 px](../reports/exportar-chat/390.png), [900 px](../reports/exportar-chat
 e [1400 px](../reports/exportar-chat/1400.png).
 A exportação em PDF continua no ciclo de produtividade.
 
+### Pastas e favoritas no histórico
+
+O menu [Organizar…](../../providers-e-chat.md#organizar-conversas-em-pastas-e-favoritas)
+guarda pasta e favorito por conversa no banco do perfil. A consulta aplica os
+filtros antes da paginação. A lista de pastas independe do texto pesquisado.
+A jornada em `qa/chat.spec.js` organiza outra conversa, recarrega a página,
+combina os filtros e remove a organização sem trocar a conversa ativa nem
+perder o rascunho, em 390 px e 1400 px.
+
+A entrega exige [backup antes da migração](../../providers-e-chat.md#backup-e-rollback).
+O cliente anterior recusa a versão nova do banco. Duplicação e exportação
+em PDF seguem pendentes no ciclo de produtividade.
+
 ## Sequência de execução
 
 | Ciclo | Frentes que podem avançar juntas | Dependências e prova de aceite |

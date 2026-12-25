@@ -153,6 +153,9 @@ export const api = {
     if (filtros.q) params.set("q", filtros.q);
     if (filtros.status && filtros.status !== "todas") params.set("status", filtros.status);
     if (filtros.tag) params.set("tag", filtros.tag);
+    if (filtros.chat) params.set("chat", "true");
+    if (filtros.folder != null) params.set("folder", filtros.folder);
+    if (filtros.favorite) params.set("favorite", "true");
     if (filtros.offset) params.set("offset", String(filtros.offset));
     if (filtros.limit) params.set("limit", String(filtros.limit));
     const sufixo = params.toString();

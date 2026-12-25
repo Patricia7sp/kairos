@@ -474,6 +474,8 @@ segredos ausentes, smoke ok/ruim/fora do ar.
 | Update falhou | script imprime os logs do Update | inspecione o último estágio (build de imagem, healthcheck de serviço) |
 | smoke vermelho na procedure | saída do smoke no Komodo | subiu mas não responde? verifique a stack e o bind 9119 |
 
-Rollback = reverter o commit na `main` e deixar o CI redeployar (ou disparar
-`workflow_dispatch` na `main`). Como a stack está em modo Git, o deploy sempre
-segue o HEAD da `main` — o rollback é um revert, não uma operação à parte.
+Se a imagem anterior for compatível com os dados atuais, reverta o commit na
+`main` e deixe o CI publicar novamente. A stack em modo Git segue o HEAD da
+`main`. Antes de reverter uma versão que migrou o banco, confira a
+[compatibilidade do schema e o backup](providers-e-chat.md#backup-e-rollback).
+O deploy da imagem anterior não restaura o volume de dados.

@@ -724,6 +724,8 @@ def _linha_sessao(s) -> dict:
         "status": "encerrada" if s["ended_at"] else "aberta",
         "archived": bool(campo("archived", 0)),
         "pinned": bool(campo("pinned", 0)),
+        "folder": campo("folder") or "",
+        "favorite": bool(campo("favorite")),
         "hidden": bool(campo("hidden", 0)),
         "message_count": campo("message_count", 0) or 0,
         "tool_call_count": campo("tool_call_count", 0) or 0,
@@ -758,7 +760,9 @@ def _linha_sessao(s) -> dict:
     return result
 
 
-_SESSION_RUNTIME_COLUMNS = (
+_SESSION_EXTRA_COLUMNS = (
+    "(SELECT folder FROM session_organization WHERE session_id=s.id) AS folder,"
+    "(SELECT favorite FROM session_organization WHERE session_id=s.id) AS favorite,"
     "r.runtime_kind,r.external_thread_id,r.requested_cwd,r.canonical_cwd,"
     "r.sandbox_profile,r.broad_consent_at,r.state AS runtime_state,"
     "r.protocol_version AS runtime_protocol_version,r.capabilities_json AS runtime_capabilities,"
@@ -813,6 +817,57 @@ def _contagens_de_tags(conn, where: list[str], args: list[Any]) -> list[dict[str
     return [{"tag": row["tag"], "count": row["n"]} for row in rows]
 
 
+_CHAT_COMUM = (
+    "s.execution_kind='model' AND s.ended_at IS NULL AND s.hidden=0 AND s.archived=0 "
+    "AND substr(s.id,1,10) != 'protected_' "
+    "AND NOT EXISTS (SELECT 1 FROM runtime_sessions r WHERE r.session_id=s.id) "
+    "AND NOT EXISTS (SELECT 1 FROM runtime_session_projects p WHERE p.session_id=s.id)"
+)
+
+
+def _pastas_do_chat(conn) -> list[str]:
+    rows = conn.execute(
+        "SELECT DISTINCT o.folder FROM session_organization o JOIN sessions s ON s.id=o.session_id "  # noqa: S608 — só _CHAT_COMUM, cláusula fixa
+        "WHERE o.folder != '' AND " + _CHAT_COMUM + " ORDER BY o.folder COLLATE NOCASE"
+    )
+    return [row[0] for row in rows]
+
+
+def _filtrar_sessoes(where: list[str], args: list[Any], status: str, termo: str) -> None:
+    if status == "ocultas":
+        where.append("s.hidden = 1")
+    else:
+        where.append("s.hidden = 0")
+    if status == "abertas":
+        where.append("s.ended_at IS NULL AND s.archived = 0")
+    elif status == "encerradas":
+        where.append("s.ended_at IS NOT NULL AND s.archived = 0")
+    elif status == "arquivadas":
+        where.append("s.archived = 1")
+    if termo:
+        like = f"%{termo}%"
+        where.append(
+            "(s.id LIKE ? OR COALESCE(NULLIF(s.display_name, ''), s.title, '') LIKE ? "
+            "OR COALESCE(s.source, '') LIKE ? OR COALESCE(s.model, '') LIKE ? "
+            "OR EXISTS (SELECT 1 FROM messages mq WHERE mq.session_id = s.id "
+            "AND mq.content LIKE ?))"
+        )
+        args.extend([like, like, like, like, like])
+
+
+def _filtrar_chat(where: list[str], args: list[Any], folder: str | None, favorite: bool) -> None:
+    where.append(_CHAT_COMUM)
+    if folder == "":
+        where.append(
+            "NOT EXISTS (SELECT 1 FROM session_organization o WHERE o.session_id=s.id AND o.folder!='')"
+        )
+    elif folder is not None:
+        where.append("s.id IN (SELECT session_id FROM session_organization WHERE folder=?)")
+        args.append(folder)
+    if favorite:
+        where.append("s.id IN (SELECT session_id FROM session_organization WHERE favorite=1)")
+
+
 @app.get("/api/sessions")
 async def list_sessions(
     request: Request,
@@ -822,6 +877,9 @@ async def list_sessions(
     q: str = "",
     status: str = "todas",
     tag: str = "",
+    chat: bool = False,
+    folder: str | None = None,
+    favorite: bool = False,
 ):
     conn = _get_db(request.app)
     try:
@@ -848,25 +906,10 @@ async def list_sessions(
             "AND NOT (p.principal_id IS ? AND p.project_id IN (SELECT value FROM json_each(?))))",
         ]
         args: list[Any] = [principal, json.dumps(visible)]
-        if status == "ocultas":
-            where.append("s.hidden = 1")
-        else:
-            where.append("s.hidden = 0")
-        if status == "abertas":
-            where.append("s.ended_at IS NULL AND s.archived = 0")
-        elif status == "encerradas":
-            where.append("s.ended_at IS NOT NULL AND s.archived = 0")
-        elif status == "arquivadas":
-            where.append("s.archived = 1")
-        if termo:
-            like = f"%{termo}%"
-            where.append(
-                "(s.id LIKE ? OR COALESCE(NULLIF(s.display_name, ''), s.title, '') LIKE ? "
-                "OR COALESCE(s.source, '') LIKE ? OR COALESCE(s.model, '') LIKE ? "
-                "OR EXISTS (SELECT 1 FROM messages mq WHERE mq.session_id = s.id "
-                "AND mq.content LIKE ?))"
-            )
-            args.extend([like, like, like, like, like])
+        _filtrar_sessoes(where, args, status, termo)
+        chat = chat or folder is not None or favorite
+        if chat:
+            _filtrar_chat(where, args, folder, favorite)
         tag_where = list(where)
         tag_args = list(args)
         if tag_filtro:
@@ -874,7 +917,7 @@ async def list_sessions(
                 "EXISTS (SELECT 1 FROM session_tags stf WHERE stf.session_id = s.id AND stf.tag = ?)"
             )
             args.append(tag_filtro)
-        sql = f"SELECT s.*,{_SESSION_RUNTIME_COLUMNS} FROM sessions s LEFT JOIN runtime_sessions r ON r.session_id=s.id"  # noqa: S608 - fixed internal projection
+        sql = f"SELECT s.*,{_SESSION_EXTRA_COLUMNS} FROM sessions s LEFT JOIN runtime_sessions r ON r.session_id=s.id"  # noqa: S608 - fixed internal projection
         if where:
             sql += " WHERE " + " AND ".join(where)
         total = int(
@@ -902,6 +945,7 @@ async def list_sessions(
             "limit": limite,
             "has_more": deslocamento + len(sessoes) < total,
             "abertas": sum(1 for s in sessoes if s["status"] == "aberta"),
+            **({"folders": _pastas_do_chat(conn)} if chat else {}),
             "tag_counts": _contagens_de_tags(conn, tag_where, tag_args),
             "filtro": {"q": termo, "status": status, "tag": tag_filtro},
         }
@@ -914,7 +958,7 @@ async def get_session(session_id: str, request: Request):
     conn = _get_db(request.app)
     try:
         s = conn.execute(
-            f"SELECT s.*,{_SESSION_RUNTIME_COLUMNS} FROM sessions s LEFT JOIN runtime_sessions r ON r.session_id=s.id WHERE s.id=?",  # noqa: S608 - fixed internal projection
+            f"SELECT s.*,{_SESSION_EXTRA_COLUMNS} FROM sessions s LEFT JOIN runtime_sessions r ON r.session_id=s.id WHERE s.id=?",  # noqa: S608 - fixed internal projection
             (session_id,),
         ).fetchone()
         if s is None:
@@ -1008,41 +1052,75 @@ def _separar_atualizacao(
     return flags, tags, display_name, None
 
 
+def _organizar_conversa(conn, session_id: str, payload: dict[str, Any]) -> JSONResponse | None:
+    folder = payload.get("folder", "")
+    favorite = payload.get("favorite", False)
+    if not isinstance(folder, str) or not isinstance(favorite, bool):
+        return JSONResponse({"error": "invalid_session_organization"}, status_code=400)
+    folder = folder.strip()
+    if len(folder) > 60 or (folder and not folder.isprintable()):
+        return JSONResponse({"error": "invalid_session_folder"}, status_code=400)
+
+    # O predicado de visibilidade e a atualização participam da mesma instrução.
+    # Uma aba que só troca a pasta não desfaz o favorito salvo em outra aba.
+    result = conn.execute(
+        "INSERT INTO session_organization(session_id, folder, favorite) "  # noqa: S608 — só _CHAT_COMUM é concatenada, valores parametrizados
+        "SELECT s.id, ?, ? FROM sessions s WHERE s.id=? AND "
+        + _CHAT_COMUM
+        + " ON CONFLICT(session_id) DO UPDATE SET "
+        "folder=CASE WHEN ? THEN excluded.folder ELSE folder END, "
+        "favorite=CASE WHEN ? THEN excluded.favorite ELSE favorite END",
+        (folder, favorite, session_id, "folder" in payload, "favorite" in payload),
+    )
+    if not result.rowcount:
+        return JSONResponse({"error": "session_not_found"}, status_code=404)
+    return None
+
+
+def _atualizar_metadados(conn, session_id: str, payload: dict[str, Any]) -> JSONResponse | None:
+    flags, tags, display_name, erro = _separar_atualizacao(payload)
+    if erro is not None:
+        return erro
+    if SessionRepository(conn).get(session_id) is None:
+        return JSONResponse({"error": "session_not_found", "id": session_id}, status_code=404)
+    colunas = {"archived": "archived", "pinned": "pinned", "hidden": "hidden"}
+    if flags:
+        assignments = ", ".join(f"{colunas[k]} = ?" for k in flags)
+        valores = [int(flags[k]) for k in flags]
+        valores.append(session_id)
+        conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", valores)  # noqa: S608 — colunas vêm da lista permitida acima
+    if display_name is not _ALTERACAO_AUSENTE:
+        conn.execute(
+            "UPDATE sessions SET display_name = ? WHERE id = ?",
+            (display_name or None, session_id),
+        )
+    if tags is not None:
+        conn.execute("DELETE FROM session_tags WHERE session_id = ?", (session_id,))
+        conn.executemany(
+            "INSERT INTO session_tags(session_id, tag) VALUES (?, ?)",
+            [(session_id, value) for value in tags],
+        )
+    return None
+
+
 @app.patch("/api/sessions/{session_id}")
 async def update_session(session_id: str, payload: dict[str, Any], request: Request):
     """Atualiza metadados de organização; o transcript é imutável aqui.
 
-    Além das flags e das tags, aceita ``display_name`` (renomear): valor vazio
+    Pasta e favorito usam um PATCH próprio. Além das flags e das tags, aceita ``display_name`` (renomear): valor vazio
     ou só de espaços limpa o apelido e o catálogo volta ao ``title`` gerado.
     """
-    flags, tags, display_name, erro = _separar_atualizacao(payload)
-    if erro is not None:
-        return erro
-
     conn = _get_db(request.app)
     try:
-        if SessionRepository(conn).get(session_id) is None:
-            return JSONResponse({"error": "session_not_found", "id": session_id}, status_code=404)
-        colunas = {"archived": "archived", "pinned": "pinned", "hidden": "hidden"}
         with conn:
-            if flags:
-                assignments = ", ".join(f"{colunas[k]} = ?" for k in flags)
-                valores = [int(flags[k]) for k in flags]
-                valores.append(session_id)
-                conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", valores)  # noqa: S608 — colunas vêm da lista permitida acima
-            if display_name is not _ALTERACAO_AUSENTE:
-                conn.execute(
-                    "UPDATE sessions SET display_name = ? WHERE id = ?",
-                    (display_name or None, session_id),
-                )
-            if tags is not None:
-                conn.execute("DELETE FROM session_tags WHERE session_id = ?", (session_id,))
-                conn.executemany(
-                    "INSERT INTO session_tags(session_id, tag) VALUES (?, ?)",
-                    [(session_id, value) for value in tags],
-                )
+            if payload and payload.keys() <= {"folder", "favorite"}:
+                erro = _organizar_conversa(conn, session_id, payload)
+            else:
+                erro = _atualizar_metadados(conn, session_id, payload)
+            if erro is not None:
+                return erro
         linha = conn.execute(
-            f"SELECT s.*,{_SESSION_RUNTIME_COLUMNS} FROM sessions s "  # noqa: S608 - fixed internal projection
+            f"SELECT s.*,{_SESSION_EXTRA_COLUMNS} FROM sessions s "  # noqa: S608 - fixed internal projection
             "LEFT JOIN runtime_sessions r ON r.session_id=s.id WHERE s.id=?",
             (session_id,),
         ).fetchone()

@@ -843,6 +843,117 @@ class SessoesTests(unittest.TestCase):
         self.assertEqual(estados["s-fechada"], "encerrada")
         self.assertEqual(estados["s-aberta"], "aberta")
 
+    def test_organiza_conversa_sem_substituir_etiquetas_fixacao_ou_favorito(self):
+        url = "/api/sessions/s-aberta"
+        self.client.patch(url, json={"pinned": True, "tags": ["casa"]})
+        resposta = self.client.patch(url, json={"folder": "  São Paulo  ", "favorite": True})
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(resposta.json()["folder"], "São Paulo")
+        self.assertTrue(resposta.json()["favorite"])
+        self.client.patch(url, json={"folder": "Viagens"})
+        detalhe = self.client.get(url).json()
+        self.assertEqual(detalhe["folder"], "Viagens")
+        self.assertTrue(detalhe["favorite"])
+        self.assertTrue(detalhe["pinned"])
+        self.assertEqual(detalhe["tags"], ["casa"])
+        self.client.patch(url, json={"favorite": False})
+        self.assertEqual(self.client.get(url).json()["folder"], "Viagens")
+        self.client.patch(url, json={"folder": ""})
+        sem_pasta = self.client.get("/api/sessions?chat=true&folder=").json()
+        self.assertEqual(sem_pasta["folders"], [])
+        self.assertEqual([s["id"] for s in sem_pasta["sessions"]], ["s-aberta"])
+        self.assertFalse(sem_pasta["sessions"][0]["favorite"])
+
+    def test_filtra_antes_de_paginar_e_lista_pastas_mesmo_sem_resultado(self):
+        from kairos_state import connect, default_db_path
+
+        conn = connect(default_db_path())
+        with conn:
+            conn.executemany(
+                "INSERT INTO sessions(id,source,started_at,display_name) VALUES (?, 'web', ?, ?)",
+                [("outra", 1800000000, "Viagem"), ("nova", 1900000000, "Viagem")],
+            )
+        conn.close()
+        for key, folder in (("outra", "A&B"), ("nova", "Trabalho"), ("s-aberta", "A&B")):
+            self.client.patch(f"/api/sessions/{key}", json={"folder": folder, "favorite": True})
+        params = {"chat": True, "folder": "A&B", "favorite": True, "limit": 1}
+        pagina = self.client.get("/api/sessions", params=params).json()
+        self.assertEqual(pagina["total"], 2)
+        self.assertTrue(pagina["has_more"])
+        self.assertEqual(pagina["sessions"][0]["id"], "outra")
+        seguinte = self.client.get("/api/sessions", params={**params, "offset": 1}).json()
+        self.assertEqual(seguinte["sessions"][0]["id"], "s-aberta")
+        self.assertEqual(seguinte["sessions"][0]["folder"], "A&B")
+        self.client.patch("/api/sessions/outra", json={"favorite": False})
+        vazia = self.client.get("/api/sessions", params={**params, "q": "Viagem"}).json()
+        self.assertEqual(vazia["sessions"], [])
+        self.assertEqual(vazia["folders"], ["A&B", "Trabalho"])
+        self.client.patch("/api/sessions/nova", json={"archived": True})
+        self.client.patch("/api/sessions/outra", json={"hidden": True})
+        self.client.delete("/api/sessions/s-aberta")
+        self.assertEqual(self.client.get("/api/sessions?chat=true").json()["folders"], [])
+
+    def test_organizacao_recusa_payload_invalido_sem_alteracao_parcial(self):
+        url = "/api/sessions/s-aberta"
+        for campos in ({"folder": 1}, {"folder": "a" * 61}, {"folder": "a\nb"}, {"favorite": 1}):
+            with self.subTest(campos=campos):
+                resposta = self.client.patch(url, json=campos)
+                self.assertEqual(resposta.status_code, 400)
+                self.assertFalse(self.client.get(url).json()["favorite"])
+        misto = self.client.patch(url, json={"folder": "Casa", "pinned": True})
+        self.assertEqual(misto.status_code, 400)
+        self.assertFalse(self.client.get(url).json()["pinned"])
+
+    def test_identidade_runtime_prevalece_sobre_tipo_model_no_historico(self):
+        from kairos_state import connect, default_db_path
+
+        url = "/api/sessions/s-aberta"
+        inicial = {"folder": "Original", "favorite": True}
+        self.assertEqual(self.client.patch(url, json=inicial).status_code, 200)
+
+        raiz = Path(self._tmp.name)
+        conn = connect(default_db_path())
+        self.addCleanup(conn.close)
+        with conn:
+            conn.execute(
+                "INSERT INTO runtime_sessions(session_id,runtime_kind,requested_cwd,canonical_cwd,"
+                "sandbox_profile,state,directory_device,directory_inode,created_at,updated_at) "
+                "VALUES ('s-aberta','codex',?,?,'read_only','ready',?,?,2,2)",
+                (str(raiz), str(raiz.resolve()), raiz.stat().st_dev, raiz.stat().st_ino),
+            )
+
+        for params in ({"chat": True}, {"folder": "Original"}, {"favorite": True}):
+            with self.subTest(params=params):
+                pagina = self.client.get("/api/sessions", params=params).json()
+                self.assertEqual(pagina["sessions"], [])
+                self.assertEqual(pagina["total"], 0)
+                self.assertEqual(pagina["folders"], [])
+
+        resposta = self.client.patch(url, json={"folder": "Outra", "favorite": False})
+        self.assertEqual(resposta.status_code, 404)
+        registro = conn.execute(
+            "SELECT folder, favorite FROM session_organization WHERE session_id='s-aberta'"
+        ).fetchone()
+        self.assertEqual(tuple(registro), ("Original", 1))
+
+    def test_organizacao_exclui_protegidas_runtime_e_encerradas(self):
+        from kairos_state import connect, default_db_path
+
+        conn = connect(default_db_path())
+        with conn:
+            conn.executemany(
+                "INSERT INTO sessions(id,source,started_at,execution_kind) VALUES (?, 'web', 1, ?)",
+                [("runtime", "agent_runtime"), ("protected_teste", "model")],
+            )
+        conn.close()
+        for chave in ("runtime", "protected_teste", "s-fechada"):
+            with self.subTest(chave=chave):
+                resposta = self.client.patch(f"/api/sessions/{chave}", json={"folder": "Privada"})
+                self.assertEqual(resposta.status_code, 404)
+        dados = self.client.get("/api/sessions?chat=true").json()
+        self.assertEqual([s["id"] for s in dados["sessions"]], ["s-aberta"])
+        self.assertEqual(dados["folders"], [])
+
     def test_lista_permite_busca_e_filtro_de_arquivadas(self):
         from kairos_state import connect, default_db_path
 

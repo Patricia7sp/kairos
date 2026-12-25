@@ -1389,6 +1389,133 @@ describe("menu de ações da conversa", () => {
     cleanup();
   });
 
+  describe("organização do histórico", () => {
+    const pasta = 'A&B <img src=x>';
+    const target = { ...oldSession, id: "target", title: "Plano", folder: pasta, favorite: true };
+    async function abrir(overrides?: BackendOptions["overrides"]) {
+      const app = await mountExisting({
+        details: { [oldSession.id]: detail(oldSession) },
+        messages: { [oldSession.id]: [] },
+        overrides: (path, method, init) => overrides?.(path, method, init) ??
+          (path.startsWith("/api/sessions?") ? jsonResponse({ sessions: [target, oldSession], folders: [pasta] }) : undefined),
+      });
+      document.body.append(app.root);
+      const action = app.root.querySelector<HTMLButtonElement>('[data-session-menu="target"] [data-menu-action="organize"]');
+      expect(action).not.toBeNull();
+      action!.click();
+      const dialog = app.root.querySelector<HTMLDialogElement>("dialog[open]")!;
+      const folder = dialog.querySelector<HTMLInputElement>('[name="folder"]')!;
+      const favorite = dialog.querySelector<HTMLInputElement>('[name="favorite"]')!;
+      const save = dialog.querySelector<HTMLButtonElement>('[type="submit"]')!;
+      return { ...app, dialog, folder, favorite, save };
+    }
+
+    it("escapa nomes e cancela sem escrever", async () => {
+      const { root, folder, favorite, dialog, backend, cleanup } = await abrir();
+      expect(folder.value).toBe(pasta);
+      expect(favorite.checked).toBe(true);
+      expect(root.querySelector("img")).toBeNull();
+      expect(root.querySelector("[data-session-folder]")!.textContent).toContain(pasta);
+      dialog.querySelector<HTMLButtonElement>("[data-organize-cancel]")!.click();
+      expect(dialog.open).toBe(false);
+      expect(backend.requests.some(r => r.method === "PATCH")).toBe(false);
+      cleanup();
+    });
+
+    it("envia só o campo alterado e conserva a confirmação se a releitura falhar", async () => {
+      let saved = false;
+      const { root, folder, dialog, save, backend, cleanup } = await abrir((path, method) => {
+        if (method === "PATCH") {
+          saved = true;
+          return jsonResponse({ ...target, folder: "Casa" });
+        }
+        if (saved && path.startsWith("/api/sessions?")) return jsonResponse({ error: "Falhou" }, 503);
+      });
+      folder.value = " Casa ";
+      save.click();
+      await vi.waitFor(() => expect(dialog.open).toBe(false));
+      expect(backend.requests.filter(r => r.method === "PATCH")).toEqual([
+        { path: "/api/sessions/target", method: "PATCH", body: { folder: "Casa" } },
+      ]);
+      await vi.waitFor(() => expect(root.querySelector('[data-session-id="target"]')!.textContent).toContain("Casa"));
+      expect(root.querySelector("[data-history-notice]")!.textContent).toContain("Falhou");
+      cleanup();
+    });
+
+    it.each([{ ...target, id: "outro", favorite: false }, target])("mantém o diálogo se a confirmação divergir", async response => {
+      const { favorite, dialog, save, cleanup } = await abrir((_, method) =>
+        method === "PATCH" ? jsonResponse(response) : undefined);
+      favorite.click();
+      save.click();
+      await vi.waitFor(() => expect(dialog.querySelector("[role=status]")!.textContent).toMatch(/não confirmou/i));
+      expect(save.disabled).toBe(false);
+      expect(dialog.open).toBe(true);
+      cleanup();
+      expect(dialog.open).toBe(false);
+    });
+
+    it("restaura os filtros da lista visível se a consulta falhar", async () => {
+      const { root, dialog, cleanup } = await abrir(path => {
+        if (path.includes("favorite=true")) return jsonResponse({ error: "Falha de consulta" }, 503);
+        if (path.includes("folder=")) return jsonResponse({ sessions: [target], folders: [pasta] });
+      });
+      dialog.close();
+      const folder = root.querySelector<HTMLSelectElement>("[data-session-folder]")!;
+      const favorites = root.querySelector<HTMLButtonElement>("[data-session-favorites]")!;
+      folder.value = pasta;
+      folder.dispatchEvent(new Event("change"));
+      await vi.waitFor(() => expect(root.querySelectorAll("[data-session-id]")).toHaveLength(1));
+      favorites.click();
+      await vi.waitFor(() => expect(root.querySelector("[data-history-notice]")!.textContent).toContain("Falha de consulta"));
+      expect(favorites.getAttribute("aria-pressed")).toBe("false");
+      expect(folder.value).toBe(pasta);
+      expect(root.querySelector('[data-session-id="target"]')).not.toBeNull();
+      cleanup();
+    });
+
+    it("impede reenvio enquanto salva e permite repetir após erro HTTP", async () => {
+      const patch = deferred<Response>();
+      const { root, favorite, dialog, save, backend, cleanup } = await abrir((_, method) =>
+        method === "PATCH" ? patch.promise : undefined);
+      favorite.click();
+      save.click();
+      save.click();
+      expect(save.disabled).toBe(true);
+      expect(backend.requests.filter(r => r.method === "PATCH").map(r => r.body)).toEqual([{ favorite: false }]);
+      patch.resolve(jsonResponse({ error: "Falha ao gravar" }, 503));
+      await vi.waitFor(() => expect(save.disabled).toBe(false));
+      expect(favorite.checked).toBe(false);
+      expect(dialog.querySelector("[role=status]")!.textContent).toContain("Falha ao gravar");
+      expect(root.querySelector('[data-session-id="target"]')!.textContent).toContain("favorita");
+      cleanup();
+    });
+
+    it("combina favoritos, pasta, busca e paginação sem misturar resultados", async () => {
+      const { root, dialog, cleanup } = await abrir((path) => {
+        if (!path.startsWith("/api/sessions?")) return;
+        const query = new URL(path, location.href).searchParams;
+        if (query.get("folder") !== pasta || query.get("favorite") !== "true" || query.get("q") !== "Plano") return;
+        return jsonResponse({ sessions: [{ ...target, id: query.has("offset") ? "outra" : "achada" }],
+          folders: [pasta], has_more: !query.has("offset") });
+      });
+      dialog.close();
+      const folder = root.querySelector<HTMLSelectElement>("[data-session-folder]")!;
+      const search = root.querySelector<HTMLInputElement>("[data-session-search]")!;
+      search.value = "Plano";
+      search.dispatchEvent(new Event("input"));
+      folder.options[2]!.selected = true;
+      folder.dispatchEvent(new Event("change"));
+      root.querySelector<HTMLButtonElement>("[data-session-favorites]")!.click();
+      const more = root.querySelector<HTMLButtonElement>("[data-session-more]")!;
+      await vi.waitFor(() => expect(more.hidden).toBe(false));
+      more.click();
+      await vi.waitFor(() => expect(root.querySelector('[data-session-id="outra"]')).not.toBeNull());
+      expect(root.querySelector('[data-session-id="achada"]')).not.toBeNull();
+      expect(root.querySelector('[data-session-id="target"]')).toBeNull();
+      cleanup();
+    });
+  });
+
   describe("exportação pelo histórico", () => {
     const target = { ...oldSession, id: "target", title: "Plano <semanal>" };
     const confirmed = detail({ ...target, title: "Plano atualizado" });
