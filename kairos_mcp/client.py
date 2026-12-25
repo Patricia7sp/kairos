@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -96,7 +97,63 @@ class UnsafeServerConfig(ValueError):
 #: o arquivo de config pode ser editado à mão entre um e outro — validar só na
 #: gravação protegeria apenas contra o caminho que já passa pela UI.
 _ABUSIVE_COMMANDS = frozenset({"sh", "bash", "zsh", "cmd", "powershell", "pwsh"})
-_ABUSIVE_ARG_MARKERS = ("-c", "/c", "-Command", "|", "&&", ";", "$(", "`")
+#: Recusados em qualquer posição: nenhum caminho ou opção legítima precisa deles.
+_SHELL_MARKERS = ("|", "&&", ";", "$(", "`")
+#: Uma linha inteira num argumento só (`env -S "python -c ..."`) tem espaço,
+#: aspas ou barra invertida. Aí não dá para saber onde cada opção começa.
+_COMMAND_LINE_CHARS = re.compile(r"""[\s"'\\]""")
+_INLINE_CODE_MARKERS = ("-c", "/c")
+_INLINE_CODE_LONG_OPTIONS = ("--call", "--command")
+_PYTHON = re.compile(r"(python|pypy)[\d.]*")
+#: Opções do Python sem valor, agrupáveis com `-c` (`-Ic`, `-Bsc`).
+_PYTHON_INLINE_CODE = re.compile(r"-[bBdEhiIOPqRsSuvVx]*c")
+_PYTHON_OPTIONS_WITH_VALUE = frozenset({"-W", "-X"})
+
+
+def _program(value: str) -> str:
+    return Path(value).name.lower().removesuffix(".exe")
+
+
+def _carries_inline_code(arg: str) -> bool:
+    """O argumento manda um interpretador executar texto?
+
+    Olha onde a opção **começa**, e não qualquer trecho: `meu-calendario`,
+    `/opt/data/config` e `--config` contêm `-c` ou `/c` e são legítimos.
+    """
+    if _COMMAND_LINE_CHARS.search(arg):
+        return any(marker in arg for marker in _INLINE_CODE_MARKERS)
+    option, _, value = arg.partition("=")
+    if any(part.startswith("-c") or part.lower() == "/c" for part in (arg, value)):
+        return True
+    if arg.startswith("-Command"):
+        return True
+    # npm e getopt aceitam a opção longa abreviada (`--cal`, `--comm`).
+    return len(option) > 2 and any(name.startswith(option) for name in _INLINE_CODE_LONG_OPTIONS)
+
+
+def _python_receives_code(argv: tuple[str, ...]) -> bool:
+    """`-c` agrupado nas opções do Python, inclusive atrás de `env` ou `uv run`."""
+    reading_options = False
+    skip_value = False
+    for item in argv:
+        if skip_value:
+            skip_value = False
+        elif _PYTHON.fullmatch(_program(item)):
+            reading_options = True
+        elif reading_options and item in _PYTHON_OPTIONS_WITH_VALUE:
+            skip_value = True
+        elif reading_options and _PYTHON_INLINE_CODE.match(item):
+            return True
+        elif not item.startswith("-"):
+            reading_options = False
+    return False
+
+
+def _cmd_receives_code(argv: tuple[str, ...]) -> bool:
+    """O `cmd` do Windows aceita o comando colado: `/cdir`."""
+    return any(_program(item) == "cmd" for item in argv) and any(
+        item.lower().startswith("/c") for item in argv
+    )
 
 
 @dataclass(frozen=True)
@@ -117,16 +174,20 @@ def validate_server_config(cfg: MCPServerConfig) -> None:
     if cfg.transport is Transport.STDIO:
         if not cfg.command:
             raise UnsafeServerConfig(f"{cfg.name}: transporte stdio exige 'command'")
-        base = Path(cfg.command).name.lower()
-        if base in _ABUSIVE_COMMANDS:
+        if _program(cfg.command) in _ABUSIVE_COMMANDS:
             raise UnsafeServerConfig(
                 f"{cfg.name}: comando {cfg.command!r} é um shell. Um servidor MCP "
                 f"deve ser um executável, não uma linha de shell — senão a entrada "
                 f"de config vira execução de comando arbitrário."
             )
         for arg in cfg.args:
-            if any(m in arg for m in _ABUSIVE_ARG_MARKERS):
+            if any(m in arg for m in _SHELL_MARKERS) or _carries_inline_code(arg):
                 raise UnsafeServerConfig(f"{cfg.name}: argumento {arg!r} contém marcador de shell")
+        argv = (cfg.command, *cfg.args)
+        if _python_receives_code(argv) or _cmd_receives_code(argv):
+            raise UnsafeServerConfig(
+                f"{cfg.name}: os argumentos mandam o interpretador executar código"
+            )
     else:
         if not cfg.url:
             raise UnsafeServerConfig(f"{cfg.name}: transporte {cfg.transport} exige 'url'")
