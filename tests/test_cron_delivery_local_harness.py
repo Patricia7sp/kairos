@@ -34,6 +34,7 @@ from kairos_providers.settings import update_config_document
 from kairos_security.credentials import CredentialRef, CredentialSecret, build_credential_service
 from kairos_state import connect, migrate
 from kairos_state.repositories.ledger import LedgerRepository
+from kairos_state.spending import SpendingPolicy, SpendingStore
 
 LLM_MODEL = "stub-chat"
 CRON_REPLY = "Relatorio diario gerado e entregue pelo cron."
@@ -204,6 +205,7 @@ def _configure_vault(
     passphrase_file.chmod(0o600)
     service = build_credential_service(home)
     service.put(CredentialRef("custom", "primary"), CredentialSecret({"api_key": FAKE_LLM_KEY}))
+    SpendingStore(home).save_policy(SpendingPolicy(unpriced_providers=frozenset({"custom"})))
     if telegram_token:
         save_platform_secret(home, "telegram", telegram_token)
 
@@ -213,6 +215,7 @@ def _configure_vault_email(home: Path, passphrase_file: Path) -> None:
     passphrase_file.chmod(0o600)
     service = build_credential_service(home)
     service.put(CredentialRef("custom", "primary"), CredentialSecret({"api_key": FAKE_LLM_KEY}))
+    SpendingStore(home).save_policy(SpendingPolicy(unpriced_providers=frozenset({"custom"})))
     save_platform_secret(home, "email", "senha-smtp-teste")
 
 

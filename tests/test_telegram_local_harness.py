@@ -36,6 +36,7 @@ from urllib.parse import parse_qs, urlparse
 from kairos_gateway.adapters.config import save_platform_secret
 from kairos_providers.settings import update_config_document
 from kairos_security.credentials import CredentialRef, CredentialSecret, build_credential_service
+from kairos_state.spending import SpendingPolicy, SpendingStore
 
 LLM_MODEL = "stub-chat"
 LLM_REPLY = "Conexao telegram->kairos validada localmente (Bot API fake)."
@@ -271,6 +272,7 @@ def _configure_vault(home: Path, passphrase_file: Path) -> None:
     passphrase_file.chmod(0o600)
     service = build_credential_service(home)
     service.put(CredentialRef("custom", "primary"), CredentialSecret({"api_key": FAKE_LLM_KEY}))
+    SpendingStore(home).save_policy(SpendingPolicy(unpriced_providers=frozenset({"custom"})))
     save_platform_secret(home, "telegram", FAKE_TOKEN)
 
 
