@@ -91,7 +91,8 @@ def async_test(function):
 
 
 async def _wait_for_socket(socket_path: Path) -> None:
-    for _ in range(300):
+    # Folga para máquina ocupada; no caso normal o socket surge em bem menos de um segundo.
+    for _ in range(2000):
         if socket_path.exists():
             return
         await asyncio.sleep(0.01)

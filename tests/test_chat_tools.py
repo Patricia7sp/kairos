@@ -76,6 +76,15 @@ def test_search_runs_real_http_parser_and_bounds_result_count(chat_tools, monkey
     assert requests[0].url.params["q"] == "Kairos & tools"
 
 
+def test_search_asking_for_too_many_results_gets_the_maximum(chat_tools, monkeypatch):
+    """Modelos menores pedem 8 ou 10; recusar gastaria uma rodada sem nada em troca."""
+    link = '<div class="result"><a class="result__a" href="https://example.org/{}">R</a></div>'
+    upstream(monkeypatch, body="".join(link.format(i) for i in range(9)))
+    result = asyncio.run(chat_tools.execute_web_search(call('{"query":"test","max_results":8}')))
+    assert result.is_error is False
+    assert len(json.loads(result.content)["results"]) == 5
+
+
 @pytest.mark.parametrize("name", ["bash", "read_file", "write_file", "list_dir", "unknown"])
 def test_unknown_tools_have_no_network_or_host_effect(chat_tools, monkeypatch, tmp_path, name):
     sentinel = tmp_path / "should-not-exist"
@@ -108,7 +117,6 @@ def test_unknown_tools_have_no_network_or_host_effect(chat_tools, monkeypatch, t
         '{"query":"   "}',
         json.dumps({"query": "a" * 2001}),
         '{"query":"test","max_results":0}',
-        '{"query":"test","max_results":6}',
         '{"query":"test","max_results":true}',
         '{"query":"test","max_results":1.0}',
         '{"query":"test","max_results":"2"}',
@@ -135,7 +143,6 @@ def test_unknown_tools_have_no_network_or_host_effect(chat_tools, monkeypatch, t
         "blank-query",
         "long-query",
         "zero-limit",
-        "high-limit",
         "boolean-limit",
         "float-limit",
         "string-limit",
