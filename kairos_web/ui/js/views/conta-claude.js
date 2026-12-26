@@ -21,9 +21,10 @@ export function claudeAccountMarkup() {
 }
 
 function resumo(conta) {
-  const quem = [conta.account, conta.plan].filter(Boolean).join(" · ");
-  if (conta.state === "connected") return `Você está usando sua assinatura do Claude${quem ? ` (${quem})` : ""}.`;
-  if (conta.state === "ready") return `Assinatura encontrada${quem ? ` (${quem})` : ""}. Falta ativar o uso no Kairos.`;
+  const dados = [conta.account, conta.plan].filter(Boolean).join(" · ");
+  const quem = dados ? ` (${dados})` : "";
+  if (conta.state === "connected") return `Você está usando sua assinatura do Claude${quem}.`;
+  if (conta.state === "ready") return `Assinatura encontrada${quem}. Falta ativar o uso no Kairos.`;
   if (conta.state === "signed_out") return "O Claude Code está instalado, mas ninguém entrou nele.";
   return conta.reason || "O Claude Code não está disponível.";
 }
@@ -48,7 +49,7 @@ export function bindClaudeAccount(card, isActive, onChange) {
     find("enable").hidden = conta.state !== "ready";
     find("disable").hidden = !conta.enabled;
     find("usage").textContent = "";
-    if (conta.state === "connected") consumo();
+    if (conta.state === "connected") void consumo();
   }
 
   /* Uma ação por vez; o que chegar depois de sair da tela é descartado. */
@@ -70,7 +71,7 @@ export function bindClaudeAccount(card, isActive, onChange) {
     if (isActive()) mostrar(conta);
   }, "Não foi possível consultar o Claude Code.");
 
-  find("check").addEventListener("click", consultar);
+  find("check").addEventListener("click", () => void consultar());
   find("enable").addEventListener("click", () => agir(async () => {
     const conta = await api.ativarClaude();
     if (!isActive()) return;
@@ -84,5 +85,5 @@ export function bindClaudeAccount(card, isActive, onChange) {
     mostrar(conta);
     await onChange("O Kairos parou de usar a assinatura. O login continua no Claude Code.");
   }, "Não foi possível parar o uso."));
-  consultar();
+  void consultar();
 }

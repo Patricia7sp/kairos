@@ -274,7 +274,10 @@ def _register_adapters(
             clients.for_provider("chatgpt"), chatgpt, client_id
         ),
     )
-    registry.register(ClaudeCodeAdapter.descriptor, lambda **_kwargs: ClaudeCodeAdapter(claude))
+    registry.register(
+        ClaudeCodeAdapter.descriptor,
+        lambda account="", **_kwargs: ClaudeCodeAdapter(claude, enabled=bool(account)),
+    )
     registry.register(
         ProviderDescriptor("anthropic", "Anthropic", ("api_key",)),
         lambda api_key=None, **_kwargs: AnthropicMessagesAdapter(

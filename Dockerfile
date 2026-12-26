@@ -73,7 +73,7 @@ RUN test "${TARGETARCH}" = "amd64" \
 # --- Claude Code -------------------------------------------------------------
 # Binário oficial, sem alteração, conferido pelo SHA256 do manifesto da versão.
 # Só é usado se a pessoa entrar nele com a própria conta e ativar o uso no painel.
-RUN curl -fsSL \
+RUN curl --proto '=https' --tlsv1.2 -fsSL \
         "https://downloads.claude.ai/claude-code-releases/${CLAUDE_CODE_VERSION}/linux-x64/claude" \
         -o /usr/local/bin/claude \
     && printf '%s  %s\n' "${CLAUDE_CODE_SHA256}" /usr/local/bin/claude > /tmp/claude.sha256 \

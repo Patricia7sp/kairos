@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import signal
 import sys
 import tempfile
@@ -69,12 +70,13 @@ _ERRORS: Mapping[str, tuple[ProviderErrorKind, bool]] = {
 
 
 class ClaudeCodeAdapter:
-    __slots__ = ("_account",)
+    __slots__ = ("_account", "_enabled")
 
     descriptor = ProviderDescriptor(CLAUDE_PROVIDER, "Conta Claude", (CLAUDE_AUTH_METHOD,))
 
-    def __init__(self, account: ClaudeAccount) -> None:
+    def __init__(self, account: ClaudeAccount, *, enabled: bool) -> None:
         self._account = account
+        self._enabled = enabled
 
     async def discover_models(self) -> tuple[CatalogModel, ...]:
         """Os apelidos do Claude Code, que apontam sempre para a versão atual."""
@@ -99,6 +101,9 @@ class ClaudeCodeAdapter:
     async def stream(self, request: AdapterRequest) -> AsyncIterator[ProviderEvent]:
         if request.model.provider != CLAUDE_PROVIDER:
             raise ProviderError(ProviderErrorKind.INCOMPATIBLE, retryable=False)
+        if not self._enabled:
+            # Estar logado no Claude Code não basta: o uso aqui é uma escolha da pessoa.
+            raise ProviderError(ProviderErrorKind.PLAN_UNAVAILABLE, retryable=False)
         system, content = _prompt_for(request.messages)
         tools = [_tool_for(tool) for tool in request.tools]
         # O programa troca por "_" o que não aceita em nomes; a volta usa o original.
@@ -192,12 +197,13 @@ def _arguments(
             }
             for tool in tools
         ]
-        listing, servers = folder / "tools.json", folder / "mcp.json"
-        listing.write_text(json.dumps(wire_json(described)), encoding="utf-8")
-        server = {
-            "command": sys.executable,
-            "args": ["-I", os.path.abspath(claude_tools.__file__), str(listing)],
-        }
+        # O servidor lê as descrições que estão ao lado dele.
+        script, servers = folder / "server.py", folder / "mcp.json"
+        shutil.copyfile(claude_tools.__file__, script)
+        (folder / claude_tools.LISTING).write_text(
+            json.dumps(wire_json(described)), encoding="utf-8"
+        )
+        server = {"command": sys.executable, "args": ["-I", str(script)]}
         servers.write_text(json.dumps({"mcpServers": {"kairos": server}}), encoding="utf-8")
         arguments += ["--mcp-config", str(servers)]
     return arguments

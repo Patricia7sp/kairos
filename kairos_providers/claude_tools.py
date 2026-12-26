@@ -1,7 +1,7 @@
 """Servidor MCP que só descreve as ferramentas do Kairos ao Claude Code.
 
 O Claude Code precisa de um servidor para conhecer uma ferramenta. Este lê as
-descrições de um arquivo e recusa qualquer execução: quem executa, com as
+descrições do arquivo ao lado e recusa qualquer execução: quem executa, com as
 aprovações de sempre, é o Kairos.
 """
 
@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
+
+LISTING = "tools.json"
 
 
 def answer(message: dict, tools: list) -> dict | None:
@@ -32,9 +35,8 @@ def answer(message: dict, tools: list) -> dict | None:
     return reply
 
 
-def main(path: str) -> None:
-    with open(path, encoding="utf-8") as source:
-        tools = json.load(source)
+def main() -> None:
+    tools = json.loads(Path(__file__).with_name(LISTING).read_text(encoding="utf-8"))
     for line in sys.stdin:
         reply = answer(json.loads(line), tools)
         if reply is not None:
@@ -42,4 +44,4 @@ def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main()

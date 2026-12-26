@@ -430,7 +430,7 @@ function runtimeAuthCard(account, loginResult) {
     if (account.auth_mode === "chatgpt") {
       const usage = node("div");
       usage.dataset.runtimeUsage = "";
-      card.insertBefore(usage, logout);
+      logout.before(usage);
       api.runtimeUsage().then(({ windows }) => { usage.append(consumoLista(windows)); }, () => {
         usage.textContent = "O Codex não informou o consumo desta conta.";
       });

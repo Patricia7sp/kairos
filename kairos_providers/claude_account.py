@@ -128,7 +128,7 @@ class ClaudeAccount:
 
     def _run(self, command: list[str]) -> str:
         try:
-            return subprocess.run(  # noqa: S603 - programa resolvido, argumentos fixos
+            return subprocess.run(  # noqa: S603 -- programa resolvido, argumentos fixos
                 command,
                 cwd=self.workspace(),
                 env=self.environment(),

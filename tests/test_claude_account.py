@@ -27,6 +27,7 @@ from kairos_providers import (
 )
 from kairos_providers.claude_account import ClaudeAccount, ClaudeAccountError
 from kairos_providers.composition import build_provider_gateway
+from kairos_security.credentials import CredentialNotFoundError
 from kairos_tools.workspace import read_text
 from kairos_web.server import SESSION_TOKEN, TOKEN_HEADER, app
 
@@ -59,7 +60,9 @@ else:
     call["system"] = open(args[args.index("--system-prompt-file") + 1]).read()
     if "--mcp-config" in args:
         call["mcp"] = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["kairos"]
-        call["tools"] = json.load(open(call["mcp"]["args"][-1]))
+        script = call["mcp"]["args"][-1]
+        call["script"] = open(script).read()
+        call["tools"] = json.load(open(os.path.dirname(script) + "/tools.json"))
     json.dump(call, open(folder + "/call.json", "w"))
     for line in state["reply"]:
         print(json.dumps(line), flush=True)
@@ -155,6 +158,11 @@ def message(role, value="", **extra):
 
 
 async def ask(home, *messages, tools=(), **parameters):
+    ClaudeAccount(home).enable()
+    return await ask_as_is(home, *messages, tools=tools, **parameters)
+
+
+async def ask_as_is(home, *messages, tools=(), **parameters):
     gateway = build_provider_gateway(home)
     ref = ProviderModelRef("claude", "opus")
     try:
@@ -192,12 +200,26 @@ def test_so_ativa_com_assinatura_conectada(home, claude, web, login, state):
     assert web.get(ACCOUNT).json()["enabled"] is False
 
 
+def test_estar_logado_nao_basta_para_usar_a_assinatura(home, claude, web):
+    turn = message("user", "oi")
+    with pytest.raises(ProviderError) as never_enabled:
+        asyncio.run(ask_as_is(home, turn))
+    assert never_enabled.value.kind is ProviderErrorKind.PLAN_UNAVAILABLE
+    web.post(f"{ACCOUNT}/enable")
+    assert asyncio.run(ask_as_is(home, turn))[0].text == "olá"
+    (claude.folder / "call.json").unlink()
+    web.delete("/api/providers/claude/credentials")
+    with pytest.raises(CredentialNotFoundError):
+        asyncio.run(ask_as_is(home, turn))
+    assert not (claude.folder / "call.json").exists()
+
+
 def test_versao_que_abre_arquivos_citados_e_recusada(home, claude):
     claude.set(version="2.1.247")
     with pytest.raises(ClaudeAccountError, match=r"2\.1\.248"):
         ClaudeAccount(home).program()
     with pytest.raises(ProviderError) as refused:
-        asyncio.run(ask(home, message("user", "oi")))
+        asyncio.run(ask_as_is(home, message("user", "oi")))
     assert refused.value.kind is ProviderErrorKind.PLAN_UNAVAILABLE
     assert not (claude.folder / "call.json").exists()
 
@@ -247,8 +269,9 @@ def test_pedido_de_ferramenta_volta_para_o_kairos(home, claude):
     assert events[-1].finish_reason == "tool_use"
 
     # O servidor real, como o Claude Code o chamaria: descreve e recusa executar.
-    listing = claude.folder / "tools.json"
-    listing.write_text(json.dumps(claude.call["tools"]))
+    (claude.folder / "tools.json").write_text(json.dumps(claude.call["tools"]))
+    script = claude.folder / "server.py"
+    script.write_text(claude.call["script"])
     requests = [
         {"id": 1, "method": "initialize", "params": {}},
         {"method": "notifications/initialized"},
@@ -256,7 +279,7 @@ def test_pedido_de_ferramenta_volta_para_o_kairos(home, claude):
         {"id": 3, "method": "tools/call", "params": {"name": "notas.ler"}},
     ]
     result = subprocess.run(
-        [claude.call["mcp"]["command"], *claude.call["mcp"]["args"][:-1], str(listing)],
+        [claude.call["mcp"]["command"], *claude.call["mcp"]["args"][:-1], str(script)],
         input="".join(json.dumps(item) + "\n" for item in requests),
         capture_output=True,
         text=True,
@@ -312,6 +335,8 @@ def test_falhas_viram_motivos_e_nunca_resposta_completa(home, claude, lines, kin
 
 def test_cancelar_encerra_o_programa(home, claude):
     claude.set(reply=reply(text("parte"))[:4], sleep=60)
+
+    ClaudeAccount(home).enable()
 
     async def cancel():
         gateway = build_provider_gateway(home)
