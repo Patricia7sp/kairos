@@ -361,6 +361,9 @@ identidades de todos os escritores do destino. [Critérios de aceite da E1.4b](s
 
 ### Composição dedicada da E1.4b
 
+As provas a fazer no destino, antes de conceder escrita, estão no
+[roteiro de aceite](aceite-chat-protegido.md).
+
 `compose.protected-chat.yaml` descreve uma instância separada para um destino
 de catálogo. Use o arquivo sozinho, em host ou VM cujo Docker, filesystem e
 credenciais administrativas estejam fora do alcance do runtime legado. O
