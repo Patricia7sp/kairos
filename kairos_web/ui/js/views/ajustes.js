@@ -1,6 +1,7 @@
 /* Preferências globais usadas pela composição do próximo turno. */
 import { api } from "../api.js";
 import { acessosCard } from "./acessos.js";
+import { gastosCard } from "./gastos.js";
 
 export async function ajustesView(raiz, _rota, { signal } = {}) {
   const listeners = new AbortController();
@@ -33,6 +34,7 @@ export async function ajustesView(raiz, _rota, { signal } = {}) {
       </form>
       <p role="status" aria-live="polite" data-settings-status>Carregando preferências…</p>
     </section>
+    <section class="k-card" data-gastos></section>
     <section class="k-card" data-acessos hidden></section>`;
   const form = raiz.querySelector("form");
   const status = raiz.querySelector("[data-settings-status]");
@@ -86,6 +88,7 @@ export async function ajustesView(raiz, _rota, { signal } = {}) {
     }
   }, { signal: listeners.signal });
   reload.addEventListener("click", () => void load(), { signal: listeners.signal });
-  await Promise.all([load(), acessosCard(raiz.querySelector("[data-acessos]"), { signal: listeners.signal })]);
+  await Promise.all([load(), gastosCard(raiz.querySelector("[data-gastos]"), { signal: listeners.signal }),
+    acessosCard(raiz.querySelector("[data-acessos]"), { signal: listeners.signal })]);
   return dispose;
 }

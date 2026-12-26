@@ -8,6 +8,7 @@ import {
   clearChatState, forgetSession, loadSearch, loadSelection, loadSkills, loadText, markPending, normalSession, pendingDelivery,
   rememberDraft, rememberSession, restoreRoute, storeSearch, storeSkills, storeText,
 } from "./chat-state.js";
+import { avisoDeGastos } from "./gastos.js";
 import { icons } from "../icons.js";
 import { markdown } from "../markdown.js";
 import { protectedModelsApi } from "../protected-models-api.js";
@@ -211,6 +212,7 @@ export function chatShellMarkup({
         </div>
       </form>
       <p class="k-chat__live" aria-live="polite" data-chat-status></p>
+      ${protectedMode ? "" : '<p class="k-chat__live" role="status" data-spending-notice hidden></p>'}
     </section>
     <aside class="k-chat__context" id="chat-context" aria-label="Contexto do modelo" tabindex="-1" hidden>
       ${protectedMode ? "" : `<section class="k-chat__usage" data-conversation-usage>
@@ -486,6 +488,7 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   const input = form.elements.content;
   const title = chat.querySelector("[data-chat-title]");
   const usageValues = chat.querySelector("[data-usage-values]");
+  const spendingNotice = chat.querySelector("[data-spending-notice]");
   const delivery = form.querySelector("[data-delivery-warning]");
   const newline = form.querySelector("[data-newline]");
   const stopButton = form.querySelector("[data-chat-stop]");
@@ -523,11 +526,19 @@ export async function chatView(root, _route, { signal, protectedModels = false }
   let blockingLoadError = false;
   let usageRequest = 0;
 
+  const refreshSpending = async () => {
+    const texto = await api.gastos().then(avisoDeGastos, () => "");
+    if (disposed) return;
+    spendingNotice.textContent = texto;
+    spendingNotice.hidden = !texto;
+  };
+
   const refreshUsage = async () => {
     if (protectedMode || !activeStream || pendingAdmission) return;
     const { sessionId: id, generation: currentGeneration } = activeStream;
     const request = ++usageRequest;
     usageValues.textContent = "Atualizando consumo…";
+    void refreshSpending();
     let detail;
     try {
       detail = await api.sessao(id);

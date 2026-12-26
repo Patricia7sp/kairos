@@ -14,6 +14,7 @@ import pytest
 
 from kairos_cli.backup import run_backup
 from kairos_security.web_identity import IdentityStore
+from kairos_state.spending import SpendingStore
 
 EMAIL = "pessoa@example.com"
 
@@ -101,3 +102,19 @@ def test_output_cannot_replace_the_login_database(home, name):
     assert backup(home, home / name) == 1
     assert (home / "identity.db").read_bytes() == before
     assert IdentityStore(home).active_user().email == EMAIL
+
+
+def test_spending_history_is_copied_through_sqlite(home, tmp_path):
+    store = SpendingStore(home)
+    store.close_call(store.open_call("openrouter", "acme/pago", "web"), 0.25, "actual")
+    assert backup(home, tmp_path / "b.tar.gz") == 0
+    restored = restore(tmp_path / "b.tar.gz", tmp_path / "restored")
+    assert SpendingStore(restored).report().today.spent_usd == 0.25
+    assert stat.S_IMODE((restored / "spend.db").stat().st_mode) == 0o600
+
+
+def test_damaged_spending_database_refuses_the_backup(home, tmp_path, capsys):
+    (home / "spend.db").write_bytes(b"isto nao e um banco" * 100)
+    assert backup(home, tmp_path / "b.tar.gz") == 1
+    assert not (tmp_path / "b.tar.gz").exists()
+    assert "spend.db" in capsys.readouterr().err

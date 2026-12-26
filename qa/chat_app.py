@@ -33,6 +33,12 @@ def _upstream(request: httpx.Request) -> httpx.Response:
                         "pricing": {"request": "0.01"},
                     },
                     {
+                        "id": "qa/pago",
+                        "name": "Modelo pago",
+                        "architecture": text,
+                        "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+                    },
+                    {
                         "id": "qa/ferramentas:free",
                         "name": "Modelo com ferramentas",
                         "architecture": text,
@@ -57,7 +63,8 @@ def _upstream(request: httpx.Request) -> httpx.Response:
         return _stream(_with_tools(payload))
     count = sum(item["role"] == "user" for item in payload["messages"])
     message = f"Resposta {count} de {payload['model']}"
-    return _stream({"delta": {"content": message}, "finish_reason": "stop"})
+    cost = 0.02 if payload["model"] == "qa/pago" else None
+    return _stream({"delta": {"content": message}, "finish_reason": "stop"}, cost)
 
 
 def _with_tools(payload: dict) -> dict:
@@ -85,9 +92,11 @@ def _with_tools(payload: dict) -> dict:
     }
 
 
-def _stream(choice: dict) -> httpx.Response:
+def _stream(choice: dict, cost: float | None = None) -> httpx.Response:
     reply = {"choices": [choice]}
-    usage = {"usage": {"prompt_tokens": 9, "completion_tokens": 4}}
+    usage: dict = {"usage": {"prompt_tokens": 9, "completion_tokens": 4}}
+    if cost is not None:
+        usage["usage"]["cost"] = cost
     return httpx.Response(
         200,
         headers={"Content-Type": "text/event-stream"},

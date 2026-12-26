@@ -27,6 +27,12 @@ from kairos_providers import (
     curated_models,
 )
 from kairos_providers.gateway import ProviderGateway
+from kairos_state.spending import SpendingPolicy, SpendingStore
+
+
+def _release_unpriced(home, provider):
+    """Estes casos usam um provedor cobrado sem preço, que depende da liberação da pessoa."""
+    SpendingStore(home).save_policy(SpendingPolicy(unpriced_providers=frozenset({provider})))
 
 
 class StreamingAdapter:
@@ -167,6 +173,7 @@ def test_aclose_persiste_uso_enfileirado_por_stream(tmp_path, monkeypatch):
     )
     gateway = StreamingGateway()
     monkeypatch.setattr(composition, "build_provider_gateway", lambda _home: gateway)
+    _release_unpriced(tmp_path, "openai")
     service = build_interaction_service(tmp_path)
 
     async def stream_and_close():
@@ -226,6 +233,7 @@ def test_later_turn_drains_batch_restored_by_failed_terminal_flush(tmp_path, mon
     )
     gateway = StreamingGateway()
     monkeypatch.setattr(composition, "build_provider_gateway", lambda _home: gateway)
+    _release_unpriced(tmp_path, "openai")
     service = build_interaction_service(tmp_path)
     real_flush = service._usage.flush
     flush_attempts = 0
@@ -691,6 +699,7 @@ async def test_composed_close_waits_for_backpressured_turn_before_resources(tmp_
     )
     gateway = BackpressuredGateway()
     monkeypatch.setattr(composition, "build_provider_gateway", lambda _home: gateway)
+    _release_unpriced(tmp_path, "openai")
     service = build_interaction_service(tmp_path)
     stream = service.stream(
         InteractionEnvelope(conversation_id="active", source="test", content="olá")
@@ -736,6 +745,7 @@ async def test_cancelled_close_waiter_does_not_cancel_shared_drain(tmp_path, mon
     )
     gateway = BackpressuredGateway()
     monkeypatch.setattr(composition, "build_provider_gateway", lambda _home: gateway)
+    _release_unpriced(tmp_path, "openai")
     service = build_interaction_service(tmp_path)
     stream = service.stream(
         InteractionEnvelope(conversation_id="active", source="test", content="olá")

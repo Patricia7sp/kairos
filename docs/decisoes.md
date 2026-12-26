@@ -3036,6 +3036,25 @@ digest; e acima de 256 skills o catálogo é recusado, o que na CLI exige
 - Modelos descobertos pela API entram com ferramentas; famílias sem function
   calling confirmado ficam sem. Stream sem evento final é falha, não resposta.
 
+## D-PROV.GASTOS — teto para modelos cobrados por uso
+
+- O registro fica em `spend.db`, fora de `state.db`: apagar uma conversa não devolve
+  o dinheiro, e voltar de versão não esbarra em migração. O backup o copia pelo SQLite.
+- Toda chamada paga é registrada antes de sair e fechada com o valor depois. Se o
+  registro não pode ser lido ou gravado, a chamada paga é recusada.
+- Vale o valor que o provedor informou (OpenRouter); sem ele, o preço do catálogo vezes
+  o consumo. Resposta interrompida entra por estimativa. Chamada recusada pelo provedor
+  antes de produzir algo não conta.
+- **Assinatura, modelo local e modelo gratuito não entram no teto.** Se um modelo dado
+  como gratuito informar cobrança, ela é registrada.
+- Provedor cobrado sem preço conhecido só é chamado depois de liberado em Ajustes, e o
+  gasto dele aparece como chamada sem valor.
+- Padrão: US$ 1 por dia e US$ 10 por mês, no fuso de quem salvou os limites (UTC até lá).
+- O valor só é conhecido no fim da resposta: a última chamada, ou várias simultâneas,
+  podem passar do teto. A trava exata é o limite da própria chave no provedor.
+- Fora do alcance: o Chat protegido e os agentes de runtime (Codex), que não passam pelo
+  serviço de interação do painel.
+
 ## Ainda em aberto
 
 ### Fonte de advisories de dependências

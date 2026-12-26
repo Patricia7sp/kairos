@@ -21,6 +21,7 @@ from kairos_integration.interaction_service import InteractionService
 from kairos_integration.persistence import SQLiteAsyncInteractionPersistence
 from kairos_integration.router import InteractionRouter
 from kairos_integration.selection_context import SelectionContextLoader
+from kairos_integration.spending import SpendingGuard
 from kairos_integration.turn_ownership import SQLiteAsyncTurnLeaseBackend
 from kairos_providers import (
     CatalogModel,
@@ -37,6 +38,7 @@ from kairos_security.credentials import VaultError
 from kairos_state import connect
 from kairos_state.migrations import migrate
 from kairos_state.repositories import MessageRepository, SessionRepository
+from kairos_state.spending import SpendingStore
 
 __all__ = [
     "ComposedInteractionService",
@@ -347,6 +349,7 @@ def build_interaction_service(home: Path) -> ComposedInteractionService:
             hooks=plugin_hooks,
             stream_hooks=plugin_streams,
             identity=_identity_builder(home),
+            spending=SpendingGuard(SpendingStore(home)),
         )
     except BaseException as build_error:
         cleanup_errors: list[BaseException] = []

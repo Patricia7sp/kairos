@@ -27,6 +27,8 @@ class TokenUsage:
     cache_read_tokens: int = 0
     reasoning_tokens: int = 0
     cache_write_tokens: int = 0
+    #: Valor que o próprio provedor disse ter cobrado; ``None`` quando ele não informa.
+    cost_usd: float | None = None
 
     @property
     def total(self) -> int:

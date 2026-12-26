@@ -443,3 +443,11 @@
 [data-acessos] > .k-acessos { width: min(36rem, 100%); }
 .k-acessos { list-style: none; padding: 0; display: grid; gap: var(--k-space-2); }
 .k-acessos li { display: flex; align-items: center; justify-content: space-between; gap: var(--k-space-3); }
+
+[data-gastos] { margin-top: var(--k-space-5); display: grid; gap: var(--k-space-3); }
+[data-gastos] dl { display: grid; gap: var(--k-space-2); width: min(36rem, 100%); }
+[data-gastos] dl > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--k-space-1) var(--k-space-3); }
+[data-gastos] dt { color: var(--k-text-2); }
+[data-gastos] dd { display: contents; }
+[data-gastos] meter { grid-column: 1 / -1; width: 100%; }
+[data-gastos] fieldset { width: 100%; border: 0; padding: 0; display: grid; gap: var(--k-space-2); }

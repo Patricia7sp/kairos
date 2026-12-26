@@ -21,6 +21,7 @@ from kairos_security.credentials import (
     CredentialSecret,
     build_credential_service,
 )
+from kairos_state.spending import SpendingPolicy, SpendingStore
 
 
 def _config(
@@ -141,6 +142,7 @@ def composed_home(tmp_path, monkeypatch):
     passphrase.chmod(0o600)
     monkeypatch.setenv("KAIROS_DISABLE_KEYRING", "1")
     monkeypatch.setenv("KAIROS_VAULT_PASSPHRASE_FILE", str(passphrase))
+    SpendingStore(tmp_path).save_policy(SpendingPolicy(unpriced_providers=frozenset({"custom"})))
     return tmp_path
 
 
