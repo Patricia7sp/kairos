@@ -104,6 +104,7 @@ it("lista aparelhos sem interpretar o texto deles e encerra o escolhido", async 
   http.mockResolvedValueOnce(json({ ...dados, sessions: dados.sessions.slice(0, 1) }));
   el('[data-encerrar="s2"]').click();
   await vi.waitFor(() => expect(raiz.querySelector('[data-encerrar="s2"]')).toBeNull());
+  expect(document.activeElement?.textContent).toBe("Acesso encerrado.");
   expectRequest(1, "POST", "/api/auth/sessions/revoke", { session_id: "s2" });
 });
 
@@ -125,4 +126,30 @@ it("recarregar a página conserva o código já enviado até ele vencer", async 
   vi.advanceTimersByTime(601_000);
   abrir();
   expect(visivel("email")).toBe(true);
+});
+
+it("mostra a espera e não aceita reenvio em dobro", async () => {
+  vi.useFakeTimers();
+  const { email } = abrir();
+  await pedirCodigo(email);
+  vi.advanceTimersByTime(61_000);
+  const reenviar = el<HTMLButtonElement>("[data-reenviar]");
+  let falhar!: (motivo: Error) => void;
+  http.mockReturnValueOnce(new Promise((_, recusar) => { falhar = recusar; }));
+  reenviar.click();
+  reenviar.click();
+  expect(http).toHaveBeenCalledTimes(2);
+  expect(el("[role=status]").textContent).toBe("Enviando…");
+  falhar(new TypeError("offline"));
+  await vi.waitFor(() => expect(reenviar.disabled).toBe(false));
+  expect(el("#k-login-codigo-aviso").textContent).toContain("Sem resposta");
+});
+
+it("falha ao carregar os acessos oferece nova tentativa", async () => {
+  http.mockResolvedValueOnce(json({ error: "code_login_unavailable" }, 503));
+  const raiz = el("main");
+  await acessosCard(raiz, { signal: new AbortController().signal });
+  http.mockResolvedValueOnce(json({ user: { name: "Ana", email: "a@b.c" }, sessions: [], access: [] }));
+  el("[data-acessos-recarregar]").click();
+  await vi.waitFor(() => expect(raiz.textContent).toContain("Nenhum aparelho"));
 });

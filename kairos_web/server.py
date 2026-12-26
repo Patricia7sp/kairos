@@ -1779,7 +1779,7 @@ def _secure_session_cookie(request: Request) -> bool:
 async def logout(request: Request, response: Response):
     if await asyncio.to_thread(_autenticado, request):
         _revoke_ws_tickets()
-        await asyncio.to_thread(close_session, request.app, request.cookies.get(SESSION_COOKIE))
+        await asyncio.to_thread(close_session, request.app, _credencial(request))
     response.delete_cookie(
         SESSION_COOKIE, path="/", secure=_secure_session_cookie(request), httponly=True
     )

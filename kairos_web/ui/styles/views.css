@@ -95,6 +95,7 @@
 }
 .k-login__form { width: min(24rem, 100%); margin: auto; display: grid; gap: var(--k-space-4); }
 .k-login__form[hidden] { display: none; }
+.k-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .k-login__codigo { font-size: var(--k-size-lg); letter-spacing: .4em; text-align: center; }
 .k-login__ajuda { color: var(--k-text-2); font-size: var(--k-size-sm); }
 .k-login__ajuda code { background: var(--k-surface-2); padding: 1px 5px; border-radius: var(--k-radius-sm); }

@@ -137,6 +137,15 @@ def test_sair_encerra_a_sessao_no_servidor(client, mailbox):
     assert client.get("/api/auth/me").json()["authenticated"] is False
 
 
+def test_sair_encerra_tambem_a_sessao_enviada_no_cabecalho(client, mailbox):
+    sign_in(client, mailbox)
+    headers = {server.TOKEN_HEADER: client.cookies[server.SESSION_COOKIE]}
+    client.cookies.clear()
+    assert client.get("/api/auth/me", headers=headers).json()["authenticated"] is True
+    client.post("/api/auth/logout", headers=headers)
+    assert client.get("/api/auth/me", headers=headers).json()["authenticated"] is False
+
+
 def test_encerrar_todos_derruba_a_sessao_e_o_ticket_mas_nao_o_token(client, mailbox):
     sign_in(client, mailbox)
     ticket = client.post("/api/auth/ws-ticket").json()["ticket"]
@@ -183,6 +192,8 @@ def test_banco_de_login_quebrado_nao_impede_a_entrada_pelo_token(client, tmp_pat
     client.cookies.clear()
     assert client.post("/api/auth/login", json={"token": server.SESSION_TOKEN}).status_code == 200
     assert client.get("/api/auth/me").json()["authenticated"] is True
+    assert client.get("/api/auth/sessions").status_code == 503
+    assert client.post("/api/auth/sessions/revoke", json={}).status_code == 503
     assert client.post("/api/auth/logout").status_code == 200
 
 

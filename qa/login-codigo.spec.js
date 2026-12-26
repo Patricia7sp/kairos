@@ -18,3 +18,10 @@ test('entra com o código recebido, mantém a sessão e a encerra', async ({ pai
   await acesso.getByRole('button', { name: 'Sair de todos os aparelhos' }).click();
   await expect(page.getByRole('button', { name: 'Enviar código' })).toBeVisible();
 });
+
+test('depois de Sair, o código por e-mail continua oferecido', async ({ painel }) => {
+  const { page } = painel;
+  if (!await page.locator('[data-sair]').isVisible()) await page.locator('[data-menu]').click();
+  await page.locator('[data-sair]').click();
+  await expect(page.getByRole('button', { name: 'Enviar código' })).toBeVisible();
+});

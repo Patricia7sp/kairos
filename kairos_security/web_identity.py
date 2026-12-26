@@ -355,7 +355,10 @@ class IdentityStore:
                 )
                 self._log(db, "code_rejected", row["user_id"])
                 return None
-            self._close_codes(db, row["user_id"])
+            # Só este código: outro aparelho pode estar com o dele em mãos.
+            db.execute(
+                "UPDATE login_codes SET closed=1 WHERE challenge_hash=?", (row["challenge_hash"],)
+            )
             token = secrets.token_urlsafe(32)
             device = "".join(c for c in device if c.isprintable())[:200]
             db.execute(

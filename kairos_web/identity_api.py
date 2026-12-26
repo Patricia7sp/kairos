@@ -179,6 +179,13 @@ def _account(request: Request) -> tuple[IdentityStore, WebUser | None, str | Non
 
 @router.get("/api/auth/sessions")
 def list_sessions(request: Request):
+    try:
+        return _session_list(request)
+    except _STORE_ERRORS as error:
+        return _store_unavailable(error)
+
+
+def _session_list(request: Request) -> JSONResponse:
     store, user, credential = _account(request)
     if user is None:
         return JSONResponse({"user": None, "sessions": [], "access": []}, headers=_NO_STORE)
@@ -201,8 +208,11 @@ def revoke_sessions(body: RevokeBody, request: Request):
     """Sem `session_id`, encerra todas as sessões, inclusive a atual."""
     from kairos_web.server import _revoke_ws_tickets
 
-    store, user, _ = _account(request)
-    count = store.revoke_sessions(user.id, body.session_id) if user else 0
+    try:
+        store, user, _ = _account(request)
+        count = store.revoke_sessions(user.id, body.session_id) if user else 0
+    except _STORE_ERRORS as error:
+        return _store_unavailable(error)
     if count:
         _revoke_ws_tickets()
     return JSONResponse({"revoked": count}, headers=_NO_STORE)

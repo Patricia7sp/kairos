@@ -47,12 +47,14 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
     </form>
     <div class="k-login__form">
       <p class="k-login__erro" id="k-login-codigo-aviso" role="alert" hidden></p>
+      <p class="k-sr-only" role="status"></p>
       <button class="k-btn k-btn--ghost" type="button" data-usar-token>Entrar com token de acesso</button>
     </div>`;
   const passo = (nome) => raiz.querySelector(`[data-passo=${nome}]`);
   const email = raiz.querySelector("[name=email]");
   const codigo = raiz.querySelector("[name=codigo]");
   const aviso = raiz.querySelector("[role=alert]");
+  const espera = raiz.querySelector("[role=status]");
   const reenviar = raiz.querySelector("[data-reenviar]");
   // Celular descarta a aba enquanto a pessoa lê o e-mail: sem guardar o pedido, o
   // código recebido não serviria mais. Ele não abre nada sem o código.
@@ -80,13 +82,17 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
     relogio = setInterval(pintar, 1000);
     pintar();
   };
-  const ocupado = async (botao, tarefa) => {
+  const ocupado = async (botao, texto, tarefa) => {
+    const original = botao.textContent;
     botao.disabled = true;
+    botao.textContent = espera.textContent = texto;
     avisar("");
     try {
       await tarefa();
     } finally {
       botao.disabled = false;
+      botao.textContent = original;
+      espera.textContent = "";
     }
   };
 
@@ -107,13 +113,13 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
       mostrar("codigo");
       aguardar(resposta.resend_after);
     } catch (erro) {
-      const espera = erro.body?.retry_after;
+      const segundos = erro.body?.retry_after;
       if (erro.status === 429) {
         // O código já enviado continua valendo: quem o recebeu volta a digitá-lo.
-        avisar(`Aguarde ${espera > 90 ? `${Math.ceil(espera / 60)} minutos` : `${espera} segundos`} para pedir outro código.`);
+        avisar(`Aguarde ${segundos > 90 ? `${Math.ceil(segundos / 60)} minutos` : `${segundos} segundos`} para pedir outro código.`);
         if (pedido && para === destino) {
           mostrar("codigo");
-          aguardar(espera);
+          aguardar(segundos);
         }
       } else if (erro.status === 422) avisar("Informe um e-mail válido.");
       else if (erro.status === 503) avisar("O envio de códigos está indisponível. Entre com o token de acesso.");
@@ -129,7 +135,7 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
       email.focus();
       return;
     }
-    void ocupado(passo("email").querySelector("[type=submit]"), () => pedir(para));
+    void ocupado(passo("email").querySelector("[type=submit]"), "Enviando…", () => pedir(para));
   });
   passo("codigo").addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -139,7 +145,7 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
       codigo.focus();
       return;
     }
-    void ocupado(passo("codigo").querySelector("[type=submit]"), async () => {
+    void ocupado(passo("codigo").querySelector("[type=submit]"), "Verificando…", async () => {
       try {
         await api.entrarComCodigo(pedido, valor);
         clearInterval(relogio);
@@ -152,7 +158,16 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
       }
     });
   });
-  reenviar.addEventListener("click", () => void pedir(destino));
+  reenviar.addEventListener("click", async () => {
+    avisar("");
+    reenviar.disabled = true;
+    espera.textContent = "Enviando…";
+    const anterior = pedido;
+    await pedir(destino);
+    espera.textContent = "";
+    // Depois de um envio, quem libera o botão é a contagem regressiva.
+    if (pedido === anterior && !/ s$/.test(reenviar.textContent)) reenviar.disabled = false;
+  });
   raiz.querySelector("[data-trocar]").addEventListener("click", () => {
     avisar("");
     mostrar("email");

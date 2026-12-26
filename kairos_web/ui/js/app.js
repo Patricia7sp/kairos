@@ -215,7 +215,7 @@ async function sair() {
   } finally {
     // Mesmo se o servidor não responder, a sessão desta aba acabou: manter a
     // interface montada daria a impressão de continuar autenticado.
-    montarLogin();
+    montarLogin(await api.quemSou().then((s) => s.code_login === true, () => false));
   }
 }
 

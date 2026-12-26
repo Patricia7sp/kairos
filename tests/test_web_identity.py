@@ -148,12 +148,10 @@ def accepted(store, clock, attempts, source):
 
 
 def test_origem_insistente_esgota_so_a_propria_cota(store, ana, clock):
-    for index in range(70):
-        try:
-            ask(store, f"alvo{index}@exemplo.org", source="estranho")
-        except TooManyRequests:
-            assert index == 60
-            break
+    for index in range(60):
+        ask(store, f"alvo{index}@exemplo.org", source="estranho")
+    with pytest.raises(TooManyRequests):
+        ask(store, "outro@exemplo.org", source="estranho")
     assert login(store)
 
 
@@ -301,3 +299,12 @@ def test_email_sem_cadastro_gasta_tentativas_como_o_cadastrado(store, ana):
         with sqlite3.connect(store._path) as db:
             attempts += db.execute("SELECT attempts FROM login_codes ORDER BY rowid DESC LIMIT 1")
     assert attempts == [(1,), (1,)]
+
+
+def test_entrar_num_aparelho_nao_inutiliza_o_codigo_do_outro(store, ana, clock):
+    phone = ask(store, source="celular")
+    clock.now += 61
+    computer = ask(store, source="computador")
+    assert store.verify_code(phone.challenge, phone.code)
+    assert store.verify_code(phone.challenge, phone.code) is None
+    assert store.verify_code(computer.challenge, computer.code)
