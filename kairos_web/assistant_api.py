@@ -26,10 +26,15 @@ _log = logging.getLogger(__name__)
 _headers = {"Cache-Control": "no-store"}
 
 
-def browser_operator(request):
-    from kairos_web.server import SESSION_COOKIE, _token_ok
+async def browser_operator(request):
+    from kairos_web.server import SESSION_COOKIE, credential_ok
 
-    return WEB_PROJECT_OPERATOR if _token_ok(request.cookies.get(SESSION_COOKIE)) else None
+    credential = request.cookies.get(SESSION_COOKIE)
+    return (
+        WEB_PROJECT_OPERATOR
+        if await asyncio.to_thread(credential_ok, request, credential)
+        else None
+    )
 
 
 def _configured_origin():
@@ -86,7 +91,7 @@ async def project_session_access(request, session_id, *, sharing=False, stopping
         )
         if sharing:
             return denied, True
-        if browser_operator(request) != binding["principal_id"]:
+        if await browser_operator(request) != binding["principal_id"]:
             await _read_denied(request, "session")
             return denied, True
         if stopping:
@@ -103,7 +108,7 @@ async def project_session_access(request, session_id, *, sharing=False, stopping
 
 
 async def visible_session_projects(request):
-    principal = browser_operator(request)
+    principal = await browser_operator(request)
     try:
         if principal is not None:
             projects = await _client(request).assistant_projects()
@@ -267,7 +272,7 @@ _authority_errors = (RuntimeErrorInfo, OSError, sqlite3.Error, ValueError)
 
 @router.get("/projects")
 async def list_projects(request: Request):
-    principal = browser_operator(request)
+    principal = await browser_operator(request)
     if principal is None:
         return await _browser_session_required(request)
     try:
@@ -285,7 +290,7 @@ async def list_projects(request: Request):
 
 @router.get("/projects/{project_id}/revisions")
 async def project_revisions(project_id: str, request: Request):
-    principal = browser_operator(request)
+    principal = await browser_operator(request)
     if principal is None:
         return await _browser_session_required(request)
     try:
@@ -311,7 +316,7 @@ async def overview(
 ):
     from kairos_web.server import _application_home
 
-    principal = browser_operator(request)
+    principal = await browser_operator(request)
     if principal is None:
         return await _browser_session_required(request)
     try:
@@ -371,7 +376,7 @@ async def overview(
 
 @router.get("/projects/{project_id}/sessions/{session_id}")
 async def project_session(project_id: str, session_id: str, request: Request):
-    principal = browser_operator(request)
+    principal = await browser_operator(request)
     if principal is None:
         return await _browser_session_required(request)
     try:

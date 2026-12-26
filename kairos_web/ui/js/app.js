@@ -7,7 +7,7 @@
  */
 
 import { icons } from "./icons.js";
-import { aplicarTema, temaAtual } from "./ui.js";
+import { aplicarTema, temaAtual, toast } from "./ui.js";
 import { dashboardView } from "./views/dashboard.js";
 import { assistantView } from "./views/assistant.js";
 import { vozView } from "./views/voz.js";
@@ -210,12 +210,12 @@ async function sair() {
   disposeView();
   removeEventListener("resize", ajustarMenuAoRedimensionar);
   removeEventListener("hashchange", navegar);
-  try {
-    await api.logout();
-  } finally {
-    // Mesmo se o servidor não responder, a sessão desta aba acabou: manter a
-    // interface montada daria a impressão de continuar autenticado.
-    montarLogin();
+  const encerrada = await api.logout().then(() => true, () => false);
+  // Mesmo se o servidor não responder, a sessão desta aba acabou: manter a
+  // interface montada daria a impressão de continuar autenticado.
+  montarLogin(await api.quemSou().then((s) => s.code_login === true, () => false));
+  if (!encerrada) {
+    toast("O servidor não confirmou a saída. Entre de novo e encerre este aparelho em Ajustes.", "erro");
   }
 }
 
@@ -246,17 +246,19 @@ function montarApp() {
   pintarSaude();
 }
 
-function montarLogin() {
+function montarLogin(codigo = false) {
   clearChatState();
   aplicarTema(temaAtual());
   document.title = "Entrar · Kairos";
-  loginView({ aoEntrar: iniciar });
+  loginView({ aoEntrar: iniciar, codigo });
 }
 
 export async function iniciar() {
   let autenticado = false;
+  let codigo = false;
   try {
     const session = await api.quemSou();
+    codigo = session.code_login === true;
     autenticado = session.authenticated === true;
     protectedSession = autenticado && isProtectedChat(session.protected_session)
       ? session.protected_session : "";
@@ -268,5 +270,5 @@ export async function iniciar() {
   }
   if (protectedSession) clearChatState();
   if (autenticado) montarApp();
-  else montarLogin();
+  else montarLogin(codigo);
 }

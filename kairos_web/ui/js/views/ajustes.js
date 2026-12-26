@@ -1,5 +1,6 @@
 /* Preferências globais usadas pela composição do próximo turno. */
 import { api } from "../api.js";
+import { acessosCard } from "./acessos.js";
 
 export async function ajustesView(raiz, _rota, { signal } = {}) {
   const listeners = new AbortController();
@@ -31,7 +32,8 @@ export async function ajustesView(raiz, _rota, { signal } = {}) {
         <button class="k-btn k-btn--ghost" type="button" data-settings-reload>Recarregar</button>
       </form>
       <p role="status" aria-live="polite" data-settings-status>Carregando preferências…</p>
-    </section>`;
+    </section>
+    <section class="k-card" data-acessos hidden></section>`;
   const form = raiz.querySelector("form");
   const status = raiz.querySelector("[data-settings-status]");
   const save = form.querySelector('[type="submit"]');
@@ -84,6 +86,6 @@ export async function ajustesView(raiz, _rota, { signal } = {}) {
     }
   }, { signal: listeners.signal });
   reload.addEventListener("click", () => void load(), { signal: listeners.signal });
-  await load();
+  await Promise.all([load(), acessosCard(raiz.querySelector("[data-acessos]"), { signal: listeners.signal })]);
   return dispose;
 }

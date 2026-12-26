@@ -253,6 +253,16 @@ COMMANDS: tuple[Command, ...] = (
         unit="web",
     ),
     _c(
+        "user",
+        "Quem entra no painel com código por e-mail",
+        _sub("show", "Mostra a pessoa cadastrada"),
+        _sub("create", "Cadastra a pessoa dona deste Kairos"),
+        _sub("revoke", "Encerra todas as sessões abertas"),
+        _sub("deactivate", "Bloqueia a entrada e encerra as sessões"),
+        status=Status.IMPLEMENTED,
+        unit="web",
+    ),
+    _c(
         "gui",
         "Aplicativo desktop",
         _sub("start", "Inicia a interface"),

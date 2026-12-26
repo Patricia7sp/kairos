@@ -1088,7 +1088,14 @@ def cmd_remind(args) -> int:
     return run_remind(_home(), args)
 
 
+def cmd_user(args) -> int:
+    from kairos_cli.user import run_user
+
+    return run_user(_home(), args)
+
+
 HANDLERS = {
+    "user": cmd_user,
     "backup": cmd_backup,
     "debug": cmd_debug,
     "dump": cmd_dump,

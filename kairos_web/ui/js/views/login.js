@@ -5,9 +5,9 @@
  * estreita a marca encolhe para o topo em vez de disputar espaço com o campo.
  */
 
-import { icons } from "../icons.js";
+import { loginPorCodigo } from "./login-codigo.js";
 
-export function loginView({ aoEntrar }) {
+export function loginView({ aoEntrar, codigo = false }) {
   document.body.innerHTML = `
     <main class="k-login">
       <section class="k-login__marca">
@@ -39,7 +39,8 @@ export function loginView({ aoEntrar }) {
       </section>
 
       <section class="k-login__forma">
-        <form class="k-login__form" novalidate>
+        <div data-login-codigo hidden></div>
+        <form class="k-login__form" data-login-token novalidate>
           <h2>Entrar</h2>
           <p class="k-login__ajuda">
             Não tem o token? Gere um com <code>kairos token new</code> — ele é
@@ -56,14 +57,15 @@ export function loginView({ aoEntrar }) {
           <p class="k-login__erro" id="k-login-erro" role="alert" hidden></p>
 
           <button class="k-btn k-btn--primary k-login__enviar" type="submit">Entrar</button>
+          <button class="k-btn k-btn--ghost" type="button" data-usar-codigo hidden>Entrar com código por e-mail</button>
         </form>
         <footer class="k-login__rodape">Kairos · painel local</footer>
       </section>
     </main>`;
 
-  const form = document.querySelector(".k-login__form");
-  const erro = document.querySelector(".k-login__erro");
-  const botao = document.querySelector(".k-login__enviar");
+  const form = document.querySelector("[data-login-token]");
+  const erro = form.querySelector(".k-login__erro");
+  const botao = form.querySelector(".k-login__enviar");
 
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -103,5 +105,16 @@ export function loginView({ aoEntrar }) {
     form.token.select();
   }
 
-  void icons;
+  if (!codigo) return;
+  const area = document.querySelector("[data-login-codigo]");
+  const usarCodigo = form.querySelector("[data-usar-codigo]");
+  const alternar = (comCodigo) => {
+    area.hidden = !comCodigo;
+    form.hidden = comCodigo;
+    (comCodigo ? area : form).querySelector("form:not([hidden]) input, :scope > .k-field input")?.focus();
+  };
+  usarCodigo.hidden = false;
+  usarCodigo.addEventListener("click", () => alternar(true));
+  loginPorCodigo(area, { aoEntrar, usarToken: () => alternar(false) });
+  alternar(true);
 }

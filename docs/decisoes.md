@@ -3497,3 +3497,38 @@ confere a versão antes de escolher o caminho e registra `stage=database`,
   `export { default } from "markdown-it"`, e refazer o arquivo de licenças.
 - O aviso de que a busca envia a consulta para fora aparece ao ligar a opção,
   antes do envio; desligada, ele não ocupa a tela.
+
+### D-WEB.LOGIN — entrada por código no próprio Kairos, com o token como volta
+
+**Local, em SQLite.** Usuários, códigos, sessões e histórico de acesso ficam em
+`identity.db`, no home do Kairos. Não há Supabase nem outro serviço de identidade:
+a decisão da pessoa dona é manter a infraestrutura local. O arquivo é separado de
+`state.db` porque contém e-mail e não deve acompanhar exportação de conversas.
+
+**O token continua valendo.** Sem canal de e-mail configurado ou sem pessoa
+cadastrada (`kairos user create`), a tela oferece só o token. Ele também é o
+caminho de volta quando o e-mail não chega, e o que CLI e integrações usam. A
+implantação protegida do Assistente (`protected_deployment.py`) segue só com token.
+
+**Uma pessoa ativa por home.** Conversas, memória e credenciais ainda não têm
+dono. Um segundo usuário leria tudo do primeiro, então o cadastro o recusa até o
+isolamento por pessoa existir.
+
+**O reenvio invalida o código anterior do mesmo navegador, não os de outros.** Se
+qualquer pedido invalidasse os demais, quem soubesse o e-mail impediria a pessoa de
+entrar só repetindo pedidos. O teto de palpites vem de cinco tentativas por código e
+vinte códigos por dia. Quem alcança o painel e sabe o e-mail ainda pode atrapalhar:
+esgotar os vinte códigos ou ocupar o intervalo de 60 s entre pedidos. O token cobre
+esses casos, inclusive com `identity.db` ilegível ou corrompido.
+
+**O backup leva o login.** `kairos backup` copia `identity.db` pela API do SQLite,
+como `state.db`, e deixa de fora os arquivos transitórios. Se o banco não puder ser
+copiado inteiro, o backup é recusado e a mensagem diz qual arquivo falhou: um backup
+que parecesse completo sem o login só revelaria o problema na restauração.
+
+**Sessão encerrada derruba o socket aberto** no próximo turno do chat ou evento do
+runtime. Um turno já em andamento termina, exceto em sessão vinculada a projeto: ali o
+acesso é conferido a cada evento, e a resposta para na hora.
+
+**Nos testes, o código é lido de um correio local** (`qa/correio.js`), pelo mesmo
+SMTP da produção. Não existe código fixo nem desvio no servidor.
