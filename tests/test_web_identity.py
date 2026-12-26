@@ -332,8 +332,12 @@ def test_outra_operacao_do_processo_nao_solta_a_trava_do_banco(store, ana):
     assert "database is locked" in other.stderr
 
 
-def test_banco_apontando_para_outro_arquivo_e_recusado(store, tmp_path):
-    (tmp_path / "alheio").write_bytes(b"")
+def test_banco_ou_chave_apontando_para_outro_arquivo_e_recusado(store, tmp_path):
     (tmp_path / "identity.db").symlink_to(tmp_path / "alheio")
     with pytest.raises(OSError, match="arquivo comum"):
         store.create_user(EMAIL, "Ana", "owner")
+    (tmp_path / "identity.db").unlink()
+    store.create_user(EMAIL, "Ana", "owner")
+    (tmp_path / "identity.key").symlink_to(tmp_path / "identity.db")
+    with pytest.raises(OSError, match="arquivo comum"):
+        ask(store)

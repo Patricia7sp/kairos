@@ -170,11 +170,6 @@ class IdentityStore:
         # O banco nunca é aberto por fora do SQLite: em POSIX, fechar qualquer
         # descritor do arquivo solta as travas que o processo tem sobre ele.
         self._create_private(self._path, b"")
-        status = self._path.lstat()
-        if not stat.S_ISREG(status.st_mode):
-            raise OSError("identity.db não é um arquivo comum")
-        if stat.S_IMODE(status.st_mode) != 0o600:
-            self._path.chmod(0o600)
         db = sqlite3.connect(self._path, timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
@@ -182,13 +177,20 @@ class IdentityStore:
         return db
 
     def _create_private(self, path: Path, content: bytes) -> None:
-        """Cria o arquivo 0600 já completo, se ainda não existir.
+        """Garante um arquivo comum 0600, criado já completo se ainda não existir.
 
         O nome definitivo só aparece no fim: uma queda no meio da escrita deixaria
         uma chave vazia e o login travado.
         """
-        if path.exists():
-            return
+        if not os.path.lexists(path):
+            self._publish(path, content)
+        status = path.lstat()
+        if not stat.S_ISREG(status.st_mode):
+            raise OSError(f"{path.name} não é um arquivo comum")
+        if stat.S_IMODE(status.st_mode) != 0o600:
+            path.chmod(0o600)
+
+    def _publish(self, path: Path, content: bytes) -> None:
         descriptor, temporary = tempfile.mkstemp(prefix=".identity-", dir=self._home)
         try:
             with os.fdopen(descriptor, "wb") as stream:
@@ -430,6 +432,9 @@ class IdentityStore:
 
     def logout(self, token: str) -> bool:
         if not self._path.exists():
+            if (self._home / "identity.key").exists():
+                # Já houve login por código aqui: se o banco voltar, a sessão volta junto.
+                raise OSError("identity.db ausente")
             return False
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")

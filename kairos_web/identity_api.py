@@ -180,11 +180,13 @@ async def verify_code(body: VerifyBody, request: Request, response: Response):
 
 def _account(request: Request) -> tuple[IdentityStore, WebUser | None, str | None]:
     """A conta que a tela administra: a da sessão ou, com o token, a única do home."""
-    from kairos_web.server import _credencial
+    from kairos_web.server import _credencial, _token_ok
 
     store = IdentityStore(_home(request.app))
     credential = _credencial(request)
-    return store, store.session_user(credential) or store.active_user(), credential
+    # Uma sessão encerrada no meio do pedido não pode cair na conta de outra pessoa.
+    user = store.active_user() if _token_ok(credential) else store.session_user(credential)
+    return store, user, credential
 
 
 @router.get("/api/auth/sessions")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import time
 
 import pytest
 from starlette.testclient import TestClient
@@ -250,8 +251,11 @@ def test_campo_com_nome_errado_nao_encerra_todas_as_sessoes(client, mailbox):
 def test_encerrar_um_aparelho_preserva_o_ticket_dos_outros(client, mailbox, store):
     sign_in(client, mailbox)
     ticket = client.post("/api/auth/ws-ticket").json()["ticket"]
-    assert client.post("/api/auth/sessions/revoke", json={"session_id": "outra"}).json() == {
-        "revoked": 0
+    later = IdentityStore(store._home, clock=lambda: time.time() + 61)
+    issued = later.request_code(EMAIL, source="celular")
+    phone = later.session_id(later.verify_code(issued.challenge, issued.code))
+    assert client.post("/api/auth/sessions/revoke", json={"session_id": phone}).json() == {
+        "revoked": 1
     }
     other = TestClient(server.app)
     other.post("/api/auth/login", json={"token": server.SESSION_TOKEN})
@@ -264,3 +268,18 @@ def test_encerrar_um_aparelho_preserva_o_ticket_dos_outros(client, mailbox, stor
 def test_token_fora_do_ascii_e_recusado_sem_erro_interno(client):
     assert client.post("/api/auth/login", json={"token": "inválido"}).status_code == 401
     assert client.get("/api/auth/me?token=inválido").json()["authenticated"] is False
+
+
+def test_sair_com_o_banco_ausente_nao_confirma_o_fim_da_sessao(client, mailbox, store, tmp_path):
+    sign_in(client, mailbox)
+    store._path.rename(tmp_path / "guardado.db")
+    assert client.post("/api/auth/logout").status_code == 503
+
+
+def test_sessao_encerrada_no_meio_do_pedido_nao_age_na_conta_ativa(client, mailbox, monkeypatch):
+    sign_in(client, mailbox)
+    # O middleware já autorizou; a sessão deixa de valer antes de a rota rodar.
+    monkeypatch.setattr(IdentityStore, "session_user", lambda *_: None)
+    monkeypatch.setattr(server, "credential_ok", lambda *_: True)
+    assert client.post("/api/auth/sessions/revoke", json={}).json() == {"revoked": 0}
+    assert client.get("/api/auth/sessions").json()["user"] is None

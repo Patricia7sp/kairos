@@ -130,6 +130,8 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
         avisar(`Aguarde ${segundos > 90 ? `${Math.ceil(segundos / 60)} minutos` : `${segundos} segundos`} para pedir outro código.`);
         if (pedido && para === destino) {
           mostrar("codigo");
+          liberado = Date.now() + segundos * 1000;
+          guardarPedido({ pedido, destino, validade, liberado });
           aguardar(segundos);
         }
       } else if (erro.status === 422) recusar(email, "Informe um e-mail válido.");
