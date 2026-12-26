@@ -110,16 +110,9 @@ class AnthropicMessagesAdapter:
             len(models),
         )
 
-    async def stream(self, request: AdapterRequest) -> AsyncIterator[ProviderEvent]:  # noqa: PLR0912
+    async def stream(self, request: AdapterRequest) -> AsyncIterator[ProviderEvent]:
         """Envia uma requisição Messages e normaliza seus eventos SSE."""
         payload = _payload_for(request, self.descriptor.id)
-        pending_calls: dict[int, _PendingToolCall] = {}
-        input_tokens = 0
-        cache_read_tokens = 0
-        cache_write_tokens = 0
-        finish_reason = "stop"
-        usage_events: list[TokenUsage] = []
-        finished = False
         try:
             async with self._http.stream(
                 "POST",
@@ -130,48 +123,12 @@ class AnthropicMessagesAdapter:
                 if response.status_code >= 400:
                     await response.aread()
                 self._raise_for_status(response)
-                async for event in _sse_events(response):
-                    event_type = event.get("type")
-                    if event_type == "message_start":
-                        input_tokens, cache_read_tokens, cache_write_tokens = _input_usage(event)
-                    elif event_type == "content_block_start":
-                        _remember_tool_call(event, pending_calls)
-                    elif event_type == "content_block_delta":
-                        text = _text_delta(event)
-                        if text:
-                            yield ProviderEvent(kind="text_delta", text=text)
-                        _append_tool_arguments(event, pending_calls)
-                    elif event_type == "message_delta":
-                        finish_reason = _finish_reason(event, finish_reason)
-                        usage = _usage_from(
-                            event,
-                            input_tokens,
-                            cache_read_tokens,
-                            cache_write_tokens,
-                        )
-                        if usage is not None:
-                            usage_events.append(usage)
-                    elif event_type == "message_stop":
-                        calls = _take_pending_calls(pending_calls)
-                        if finish_reason != "refusal":
-                            for call in calls:
-                                yield ProviderEvent(kind="tool_call", tool_call=call)
-                        for usage in usage_events:
-                            yield ProviderEvent(kind="usage", usage=usage)
-                        if finish_reason == "refusal":
-                            raise ProviderError(ProviderErrorKind.REFUSAL, retryable=False)
-                        yield ProviderEvent(kind="finish", finish_reason=finish_reason)
-                        finished = True
-                        break
-                    elif event_type == "error":
-                        raise ProviderError(ProviderErrorKind.INTERNAL, retryable=False)
+                async for event in message_events(_sse_events(response)):
+                    yield event
         except httpx.TimeoutException as exc:
             raise ProviderError(ProviderErrorKind.NETWORK, retryable=True) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(ProviderErrorKind.NETWORK, retryable=True) from exc
-
-        if not finished:
-            raise ProviderError(ProviderErrorKind.NETWORK, retryable=True)
 
     async def _request(self, method: str, path: str) -> httpx.Response:
         try:
@@ -211,6 +168,46 @@ class AnthropicMessagesAdapter:
         if status in {408, 504}:
             raise ProviderError(ProviderErrorKind.NETWORK, retryable=True)
         raise ProviderError(ProviderErrorKind.INTERNAL, retryable=status >= 500)
+
+
+async def message_events(  # noqa: PLR0912
+    events: AsyncIterator[dict[str, Any]],
+) -> AsyncIterator[ProviderEvent]:
+    """Converte os eventos Messages, venham da API ou do Claude Code."""
+    pending_calls: dict[int, _PendingToolCall] = {}
+    input_tokens = cache_read_tokens = cache_write_tokens = 0
+    finish_reason = "stop"
+    usage_events: list[TokenUsage] = []
+    async for event in events:
+        event_type = event.get("type")
+        if event_type == "message_start":
+            input_tokens, cache_read_tokens, cache_write_tokens = _input_usage(event)
+        elif event_type == "content_block_start":
+            _remember_tool_call(event, pending_calls)
+        elif event_type == "content_block_delta":
+            text = _text_delta(event)
+            if text:
+                yield ProviderEvent(kind="text_delta", text=text)
+            _append_tool_arguments(event, pending_calls)
+        elif event_type == "message_delta":
+            finish_reason = _finish_reason(event, finish_reason)
+            usage = _usage_from(event, input_tokens, cache_read_tokens, cache_write_tokens)
+            if usage is not None:
+                usage_events.append(usage)
+        elif event_type == "message_stop":
+            calls = _take_pending_calls(pending_calls)
+            if finish_reason != "refusal":
+                for call in calls:
+                    yield ProviderEvent(kind="tool_call", tool_call=call)
+            for usage in usage_events:
+                yield ProviderEvent(kind="usage", usage=usage)
+            if finish_reason == "refusal":
+                raise ProviderError(ProviderErrorKind.REFUSAL, retryable=False)
+            yield ProviderEvent(kind="finish", finish_reason=finish_reason)
+            return
+        elif event_type == "error":
+            raise ProviderError(ProviderErrorKind.INTERNAL, retryable=False)
+    raise ProviderError(ProviderErrorKind.NETWORK, retryable=True)
 
 
 def _out_of_credit(response: httpx.Response) -> bool:

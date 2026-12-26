@@ -222,6 +222,9 @@ export const api = {
     method: "POST", body: { address },
   }),
   sairChatGPT: () => request("/api/providers/chatgpt/account", { method: "DELETE" }),
+  contaClaude: () => request("/api/providers/claude/account"),
+  ativarClaude: () => request("/api/providers/claude/account/enable", { method: "POST" }),
+  consumoClaude: () => request("/api/providers/claude/account/usage"),
   testarProvedor: (provider) =>
     request(`/api/providers/${encodeURIComponent(provider)}/test`, { method: "POST" }),
   wsTicket: () => request("/api/auth/ws-ticket", { method: "POST" }),
@@ -238,6 +241,7 @@ export const api = {
   runtimeChanges: (sessionId) => request(`/api/runtime/sessions/${encodeURIComponent(sessionId)}/changes`),
   runtimeStatus:  () => request("/api/runtime/status"),
   runtimeAccount: () => request("/api/runtime/account"),
+  runtimeUsage: () => request("/api/runtime/account/usage"),
   runtimeLogin: (method, apiKey) => request("/api/runtime/login", {
     method: "POST", body: { method, ...(apiKey ? { api_key: apiKey } : {}) },
   }),

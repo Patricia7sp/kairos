@@ -3012,9 +3012,29 @@ digest; e acima de 256 skills o catálogo é recusado, o que na CLI exige
 
 ## D-PROV.CONTAS — chave de API e contas de assinatura
 
-- **Claude Pro/Max não é oferecido.** A Anthropic não permite que aplicativos de
-  terceiros ofereçam o login do Claude.ai nem intermedeiem suas credenciais. O
-  Kairos usa a API com chave própria.
+- **Assinatura Claude: só pelo Claude Code oficial, e desligada até a pessoa ativar.**
+  A Anthropic não permite que aplicativos de terceiros ofereçam o login do Claude.ai
+  nem intermedeiem suas credenciais. Por isso o Kairos não tem tela de login, não lê
+  o arquivo de credenciais e não recebe token: a pessoa entra no Claude Code pelo
+  terminal, e o Kairos executa o programa sem alterá-lo. É uma área cinzenta que a
+  Anthropic pode restringir sem aviso; quem ativa decide isso. A API com chave
+  própria continua sendo o provedor `anthropic`.
+- O Claude Code roda sem ferramentas, configurações, memória nem sessão gravada, com
+  uma rodada por chamada e um ambiente que não herda chaves nem segredos do Kairos.
+  As ferramentas do Kairos são descritas a ele por um servidor que recusa executar:
+  quem executa, com as aprovações de sempre, é o Kairos.
+- Cada mensagem vai com `client_composed`. Sem isso, um `@caminho` no texto, vindo até
+  de um canal, faria o Claude Code abrir o arquivo. Versões que ignoram o campo
+  (antes da 2.1.248) são recusadas.
+- Ele só aceita mensagens da pessoa, então a conversa anterior vai como registro em
+  JSON. O programa se identifica como ele mesmo; não imitamos outro cliente.
+- `claude-account/` guarda o login do Claude Code: fica fora do backup e das
+  ferramentas de arquivo. Um terminal aprovado pela pessoa ainda o alcança, como já
+  acontece com o login do Codex.
+- O consumo mostrado vem dos próprios programas (`/usage` do Claude Code e
+  `account/rateLimits/read` do Codex). O primeiro é experimental e pode mudar. Para a
+  conta ChatGPT do provedor `chatgpt` não há consulta oficial, só o link da OpenAI.
+- Para o "Sobre mim", a assinatura Claude segue a regra da conta ChatGPT, abaixo.
 - **ChatGPT** tem programa oficial para aplicativos de código aberto e locais
   (Sign in with ChatGPT). É um provedor separado do `openai` por chave, para que
   a troca de forma de cobrança seja sempre uma escolha visível.

@@ -377,3 +377,35 @@ async def test_service_logout_guard_counts_queued_and_uncertain_durable_work():
     with pytest.raises(RuntimeErrorInfo) as raised:
         await service.ensure_account_idle()
     assert raised.value.code == "session_busy"
+
+
+@async_test
+async def test_consumo_traduz_as_janelas_do_codex():
+    rpc = FakeRpc()
+    windows = {
+        "primary": {"usedPercent": 3, "windowDurationMins": 300, "resetsAt": 1798845180},
+        "secondary": {"usedPercent": 140, "windowDurationMins": 10080, "resetsAt": None},
+        "credits": {"balance": "11.09"},
+    }
+    replies = [{"rateLimits": windows}, {"rateLimits": {"primary": {"usedPercent": "3"}}}]
+
+    async def call(method, params):
+        assert (method, params) == ("account/rateLimits/read", {})
+        return replies.pop(0)
+
+    rpc.call = call
+    auth = RuntimeAuth(rpc)
+    try:
+        assert await auth.usage() == [
+            {
+                "group": "session",
+                "model": None,
+                "percent": 3.0,
+                "resets_at": "2027-01-01T23:13:00+00:00",
+            },
+            {"group": "weekly", "model": None, "percent": 100.0, "resets_at": None},
+        ]
+        with pytest.raises(RuntimeErrorInfo):
+            await auth.usage()
+    finally:
+        await auth.aclose()

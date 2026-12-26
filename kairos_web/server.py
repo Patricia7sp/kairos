@@ -39,6 +39,7 @@ from kairos_providers._async_cleanup import cancel_owned_task, complete_cleanup
 from kairos_providers.adapters.openrouter import OpenRouterRoutingPolicy
 from kairos_providers.catalog import UnknownModelError
 from kairos_providers.chatgpt_account import CHATGPT_AUTH_METHOD
+from kairos_providers.claude_account import CLAUDE_AUTH_METHOD
 from kairos_providers.composition import build_provider_gateway
 from kairos_providers.contracts import ProviderModelRef, SelectionReason
 from kairos_providers.provider_registry import UnknownProviderError
@@ -57,6 +58,7 @@ from kairos_web.chat_transport import (
     interaction_event_to_json,
 )
 from kairos_web.chatgpt_account_api import router as chatgpt_account_router
+from kairos_web.claude_account_api import router as claude_account_router
 from kairos_web.cron_api import router as cron_router
 from kairos_web.experiences_api import router as experiences_router
 from kairos_web.identity_api import close_session, code_login_available, session_user
@@ -159,6 +161,7 @@ app.include_router(observability_router)
 app.include_router(logs_router)
 app.include_router(provider_credentials_router)
 app.include_router(chatgpt_account_router)
+app.include_router(claude_account_router)
 app.include_router(tools_router)
 app.include_router(settings_router)
 app.include_router(spending_router)
@@ -633,7 +636,10 @@ async def save_provider_credential(provider: str, req: SaveCredentialRequest):
             descriptor = gateway.registry.describe(provider)
         except UnknownProviderError as exc:
             raise HTTPException(status_code=404, detail="provider desconhecido") from exc
-        if req.auth_method not in descriptor.auth_methods or req.auth_method == CHATGPT_AUTH_METHOD:
+        if req.auth_method not in descriptor.auth_methods or req.auth_method in {
+            CHATGPT_AUTH_METHOD,
+            CLAUDE_AUTH_METHOD,
+        }:
             raise HTTPException(status_code=422, detail="método de autenticação inválido")
     finally:
         await gateway.aclose()

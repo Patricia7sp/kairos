@@ -3,6 +3,7 @@
 
 import { api, ApiError } from "../api.js";
 import { RuntimeClient } from "../runtime-client.js";
+import { consumoLista } from "./consumo.js";
 
 const labelSandbox = {
   read_only: "Somente leitura",
@@ -426,6 +427,14 @@ function runtimeAuthCard(account, loginResult) {
     logout.type = "button";
     logout.dataset.runtimeLogout = "";
     card.append(logout);
+    if (account.auth_mode === "chatgpt") {
+      const usage = node("div");
+      usage.dataset.runtimeUsage = "";
+      logout.before(usage);
+      api.runtimeUsage().then(({ windows }) => { usage.append(consumoLista(windows)); }, () => {
+        usage.textContent = "O Codex não informou o consumo desta conta.";
+      });
+    }
     return card;
   }
   const form = node("form", "k-runtime-auth__form");

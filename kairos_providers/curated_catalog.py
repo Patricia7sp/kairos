@@ -48,6 +48,11 @@ _CURATED_MODELS = (
         "claude-haiku-4-5-20251001",
         "Claude Haiku 4.5",
     ),
+    # Apelidos do Claude Code: ele resolve cada um para a versão atual.
+    _model("claude", "opus", "Claude Opus"),
+    _model("claude", "sonnet", "Claude Sonnet"),
+    _model("claude", "haiku", "Claude Haiku"),
+    _model("claude", "fable", "Claude Fable"),
     _model("gemini", "gemini-3.7-flash", "Gemini 3.7 Flash"),
     _model("gemini", "gemini-2.0-flash", "Gemini 2.0 Flash"),
     _model("deepseek", "deepseek-v4-pro", "DeepSeek V4 Pro"),

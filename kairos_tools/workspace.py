@@ -101,16 +101,22 @@ _PRIVATE_HOME_FILES = frozenset(
         "about-me.json",
         "auth.json",
         "chatgpt-account.json",
+        "claude-account/.credentials.json",
         "credential-index.json",
         "web-token",
         ".env",
     }
 )
 
+#: Pasta do login do Claude Code (`kairos_providers.claude_account`).
+_CLAUDE_FOLDER = "claude-account"
+
 
 def _is_private(path: Path) -> bool:
     """O arquivo privado por qualquer nome: caminho, link simbólico ou hard link."""
     home = Path(os.environ.get("KAIROS_HOME") or Path.home() / ".kairos").expanduser()
+    if Path(os.path.realpath(path)).is_relative_to(os.path.realpath(home / _CLAUDE_FOLDER)):
+        return True
     private = [home / name for name in _PRIVATE_HOME_FILES]
     if os.path.realpath(path) in {os.path.realpath(item) for item in private}:
         return True

@@ -33,6 +33,9 @@ class FakeRuntimeClient:
             "login_state": "idle",
         }
 
+    async def account_usage(self):
+        return [{"group": "weekly", "model": None, "percent": 3.0, "resets_at": None}]
+
     async def account_login(self, mode, api_key=None):
         self.calls.append(("login", mode, api_key))
         return {"mode": mode, "state": "succeeded"}
@@ -90,6 +93,7 @@ def test_runtime_rest_roundtrip_is_authenticated_strict_and_returns_durable_turn
         "sandbox_profiles": ["read_only", "workspace_write"],
     }
     assert client.get("/api/runtime/account").json()["auth_mode"] is None
+    assert client.get("/api/runtime/account/usage").json()["windows"][0]["percent"] == 3.0
     created = client.post(
         "/api/runtime/sessions",
         json={"cwd": str(project), "sandbox": "workspace_write", "session_id": "runtime-1"},

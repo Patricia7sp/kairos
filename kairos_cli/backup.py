@@ -20,6 +20,7 @@ from kairos_observability.service_events import (
     BACKUP_STAGES,
     record_service_event,
 )
+from kairos_providers.claude_account import CLAUDE_FOLDER
 from kairos_skills.mutation_contract import SkillMutationError
 from kairos_state.skill_writer import require_known_schema, skill_ledger_version
 
@@ -175,7 +176,7 @@ def _archive_home_contents(
 ) -> int:
     home, archive = home.absolute(), archive.absolute()
     outputs = {archive} if output is None else {archive, output.absolute()}
-    excludes = {"__pycache__", ".cache", ".pytest_cache"}
+    excludes = {CLAUDE_FOLDER, "__pycache__", ".cache", ".pytest_cache"}
     database = home / "state.db"
     files = 0
     with (

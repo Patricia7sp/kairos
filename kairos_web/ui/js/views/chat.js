@@ -8,6 +8,7 @@ import {
   clearChatState, forgetSession, loadSearch, loadSelection, loadSkills, loadText, markPending, normalSession, pendingDelivery,
   rememberDraft, rememberSession, restoreRoute, storeSearch, storeSkills, storeText,
 } from "./chat-state.js";
+import { consumoResumido } from "./consumo.js";
 import { avisoDeGastos } from "./gastos.js";
 import { icons } from "../icons.js";
 import { markdown } from "../markdown.js";
@@ -198,6 +199,7 @@ export function chatShellMarkup({
             <button class="k-btn k-btn--ghost" type="button" data-newline>Inserir quebra de linha</button></small>
           <small class="k-chat__delivery" data-chatgpt-plan hidden>Usando seu plano do ChatGPT ·
             <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Gerenciar uso</a></small>
+          <small class="k-chat__delivery" data-claude-plan hidden>Usando sua assinatura do Claude<span data-claude-plan-usage></span></small>
           <small class="k-chat__delivery" role="status" data-delivery-warning hidden>Entrega incerta. Confira o histórico antes de reenviar a mensagem.</small>`}
         ${protectedMode ? `<button class="k-btn k-btn--ghost" ${disabled ? "disabled" : ""}
           type="submit" data-protected-create>Solicitar criação de arquivo</button>` : ""}
@@ -533,12 +535,22 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     spendingNotice.hidden = !texto;
   };
 
+  /* O percentual muda devagar: uma consulta por minuto basta. */
+  let consumoLidoEm = 0;
+  async function mostrarConsumo() {
+    if (selection.provider !== "claude" || Date.now() - consumoLidoEm < 60_000) return;
+    consumoLidoEm = Date.now();
+    const texto = await api.consumoClaude().then(({ windows }) => consumoResumido(windows), () => "");
+    if (!disposed) chat.querySelector("[data-claude-plan-usage]").textContent = texto && ` · ${texto}`;
+  }
+
   const refreshUsage = async () => {
     if (protectedMode || !activeStream || pendingAdmission) return;
     const { sessionId: id, generation: currentGeneration } = activeStream;
     const request = ++usageRequest;
     usageValues.textContent = "Atualizando consumo…";
     void refreshSpending();
+    void mostrarConsumo();
     let detail;
     try {
       detail = await api.sessao(id);
@@ -777,6 +789,8 @@ export async function chatView(root, _route, { signal, protectedModels = false }
     if (protectedMode) return;
     chat.querySelector("[data-context-provider]").textContent = selection.provider || "—";
     chat.querySelector("[data-chatgpt-plan]").hidden = selection.provider !== "chatgpt";
+    chat.querySelector("[data-claude-plan]").hidden = selection.provider !== "claude";
+    void mostrarConsumo();
     const selected = (modelPayload.models || []).find((model) =>
       model.provider === selection.provider && model.id === selection.model);
     chat.querySelector("[data-context-model]").textContent = selected?.name || selection.model || "—";

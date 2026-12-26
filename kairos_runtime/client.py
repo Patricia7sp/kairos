@@ -122,6 +122,9 @@ class RuntimeClient:
             },
         )
 
+    async def account_usage(self) -> list[dict]:
+        return await self._call("account.usage", {})
+
     async def account_status(self) -> dict:
         return await self._call("account.status", {})
 
