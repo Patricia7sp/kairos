@@ -27,9 +27,20 @@ _LOGGER = logging.getLogger(__name__)
 
 _SIDECARS = ("-wal", "-shm", "-journal")
 _STATE_SIDECARS = frozenset(f"state.db{suffix}" for suffix in _SIDECARS)
-_IDENTITY_SIDECARS = frozenset(f"identity.db{suffix}" for suffix in _SIDECARS)
+#: Bancos à parte do `state.db`, copiados pelo SQLite: (o que guardam, como seguir sem eles).
+_SIDE_DATABASES = {
+    "identity.db": (
+        "o banco de login",
+        "recadastre a pessoa com `kairos user create`. A entrada pelo token continua valendo.",
+    ),
+    "spend.db": (
+        "o registro de gastos",
+        "defina os limites de novo em Ajustes. O total gasto recomeça do zero.",
+    ),
+}
+_SIDE_SIDECARS = frozenset(f"{name}{suffix}" for name in _SIDE_DATABASES for suffix in _SIDECARS)
 #: Nomes do home que o destino do backup nunca pode substituir.
-_DATABASE_NAMES = _STATE_SIDECARS | _IDENTITY_SIDECARS | {"state.db", "identity.db"}
+_DATABASE_NAMES = _STATE_SIDECARS | _SIDE_SIDECARS | {"state.db", *_SIDE_DATABASES}
 
 
 class BackupBoundaryError(Exception):
@@ -40,8 +51,8 @@ class PublicationSchemaAppeared(BackupBoundaryError):
     """A captura inicial deve ser descartada e repetida sob o lock v11."""
 
 
-class IdentitySnapshotError(Exception):
-    """`identity.db` não pôde ser copiado inteiro pelo SQLite."""
+class SideSnapshotError(Exception):
+    """Um banco à parte não pôde ser copiado inteiro pelo SQLite; o texto é o nome dele."""
 
 
 def _database_entry(directory: int):
@@ -124,8 +135,8 @@ def _snapshot_database(directory, descriptor, chain, snapshot, *, snapshot_guard
     snapshot.chmod(os.fstat(descriptor).st_mode & 0o777)
 
 
-def _snapshot_identity(source_path: Path, snapshot: Path) -> None:
-    """Copia o banco de login pelo SQLite, que respeita a transação em andamento.
+def _snapshot_side_database(source_path: Path, snapshot: Path) -> None:
+    """Copia um banco à parte pelo SQLite, que respeita a transação em andamento.
 
     Abre em leitura e escrita porque só assim o SQLite desfaz a transação que uma
     queda deixou pela metade; é o que o painel faria no próximo acesso. O arquivo
@@ -134,7 +145,7 @@ def _snapshot_identity(source_path: Path, snapshot: Path) -> None:
     try:
         mode = source_path.lstat().st_mode
         if not stat.S_ISREG(mode):
-            raise IdentitySnapshotError
+            raise SideSnapshotError(source_path.name)
         with (
             closing(sqlite3.connect(f"{source_path.as_uri()}?mode=rw", uri=True)) as source,
             closing(sqlite3.connect(snapshot)) as destination,
@@ -142,15 +153,16 @@ def _snapshot_identity(source_path: Path, snapshot: Path) -> None:
             source.backup(destination)
         snapshot.chmod(mode & 0o777)
     except (OSError, sqlite3.Error):
-        raise IdentitySnapshotError from None
+        raise SideSnapshotError(source_path.name) from None
 
 
 def _archive_entry(tar, path: Path, relative: Path, temporary: Path) -> int:
     """Grava uma entrada do home e devolve quantos arquivos ela somou."""
-    if relative.as_posix() == "identity.db":
-        snapshot = temporary / "identity.db"
-        _snapshot_identity(path, snapshot)
-        tar.add(snapshot, arcname="identity.db", recursive=False)
+    name = relative.as_posix()
+    if name in _SIDE_DATABASES:
+        snapshot = temporary / name
+        _snapshot_side_database(path, snapshot)
+        tar.add(snapshot, arcname=name, recursive=False)
         return 1
     if not path.is_file() and not (path.is_dir() and not path.is_symlink()):
         return 0
@@ -194,7 +206,7 @@ def _archive_home_contents(
                     relative == root or root in relative.parents for root in required_roots
                 ):
                     continue
-                if relative.as_posix() in _STATE_SIDECARS | _IDENTITY_SIDECARS:
+                if relative.as_posix() in _STATE_SIDECARS | _SIDE_SIDECARS:
                     continue
                 if path == database:
                     if descriptor is None:
@@ -536,22 +548,23 @@ def run_backup(home: Path, args) -> int:
             file=sys.stderr,
         )
         return 1
-    except IdentitySnapshotError:
+    except SideSnapshotError as error:
+        name = str(error)
+        content, recovery = _SIDE_DATABASES[name]
         _LOGGER.warning(
-            "backup_identity_refused",
+            "backup_side_database_refused",
             extra={
                 "action": "backup",
                 "writer": "backup",
                 "phase": "archive",
                 "kind": "io",
                 "operation_id": None,
-                "reason": "identity_snapshot_failed",
+                "reason": f"{name}_snapshot_failed",
             },
         )
         print(
-            "kairos: não foi possível copiar identity.db, o banco de login; backup recusado. "
-            "Se o arquivo estiver danificado, mova-o para fora do home e recadastre a pessoa "
-            "com `kairos user create`. A entrada pelo token continua valendo.",
+            f"kairos: não foi possível copiar {name}, {content}; backup recusado. "
+            f"Se o arquivo estiver danificado, mova-o para fora do home e {recovery}",
             file=sys.stderr,
         )
         return 1

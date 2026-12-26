@@ -50,6 +50,7 @@ from kairos_integration.retry import RetryPolicy
 from kairos_integration.selection_context import SelectionContextLoader
 from kairos_integration.skill_catalog_turn import SkillCatalogTurn, prepare_skill_catalog_turn
 from kairos_integration.skill_context import render_skill_context, skill_display_metadata
+from kairos_integration.spending import SpendingCall, SpendingGuard
 from kairos_integration.turn_ownership import AsyncTurnLeaseBackend, SessionTurnOwnership
 from kairos_observability.service_events import record_service_event_async
 from kairos_providers import (
@@ -150,7 +151,8 @@ class TurnAccumulator:
     usage: TokenUsage | None = None
     finish_reason: str | None = None
     attempts: int = 0
-    error: ProviderError | None = None
+    error: ProviderError | InteractionServiceError | None = None
+    spending: SpendingCall | None = None
 
     def accept(self, event: ProviderEvent) -> None:
         if event.kind in _TEXT_DELTA_KINDS:
@@ -175,6 +177,11 @@ class TurnAccumulator:
             cache_read_tokens=self.usage.cache_read_tokens + usage.cache_read_tokens,
             reasoning_tokens=self.usage.reasoning_tokens + usage.reasoning_tokens,
             cache_write_tokens=self.usage.cache_write_tokens + usage.cache_write_tokens,
+            cost_usd=(
+                None
+                if self.usage.cost_usd is None or usage.cost_usd is None
+                else self.usage.cost_usd + usage.cost_usd
+            ),
         )
 
 
@@ -216,7 +223,9 @@ class InteractionService:
         hooks: Any | None = None,
         stream_hooks: Any | None = None,
         identity: Callable[[InteractionEnvelope, CatalogModel | None], str] | None = None,
+        spending: SpendingGuard | None = None,
     ) -> None:
+        self._spending = spending
         self._gateway = gateway
         self._resolver = resolver
         self._context_loader = context_loader
@@ -973,7 +982,7 @@ class InteractionService:
                 source=envelope.source,
                 round_index=tool_rounds,
                 outcome="failed" if error is not None else "completed",
-                error_kind=error.kind.value if error is not None else None,
+                error_kind=_error_kind(error),
             )
             cost = estimate_interaction_cost(
                 prepared.price,
@@ -1108,9 +1117,7 @@ class InteractionService:
                 source=source,
                 round_started=round_started,
                 event_code="chat.failed" if accumulator.error else "chat.completed",
-                error_kind=(
-                    accumulator.error.kind.value if accumulator.error is not None else None
-                ),
+                error_kind=_error_kind(accumulator.error),
             ),
         )
 
@@ -1498,9 +1505,12 @@ class InteractionService:
     ) -> AsyncIterator[InteractionEvent]:
         base = dict(stream_payload or {})
         while True:
+            if not await self._open_spending(prepared, request, accumulator, base):
+                return
             accumulator.attempts += 1
             attempt = accumulator.attempts
             attempt_usage: TokenUsage | None = None
+            failure: ProviderError | None = None
             try:
                 provider_stream = prepared.create_adapter().stream(request)
                 primary: BaseException | None = None
@@ -1539,19 +1549,63 @@ class InteractionService:
                             else f"{type(primary).__name__}: {primary}",
                         )
             except ProviderError as exc:
+                failure = exc
+            finally:
                 accumulator.add_attempt_usage(attempt_usage)
-                if self._retry_policy.can_retry(
-                    exc, accumulator
-                ) and self._retry_policy.has_attempts_remaining(accumulator.attempts):
-                    await self._retry_policy.backoff(accumulator.attempts)
-                    continue
-                accumulator.error = exc
-            except BaseException:
-                accumulator.add_attempt_usage(attempt_usage)
-                raise
-            else:
-                accumulator.add_attempt_usage(attempt_usage)
+                self._close_spending(
+                    attempt_usage, request, accumulator, refused=failure is not None
+                )
+            if failure is None or not await self._retries(failure, accumulator):
+                return
+
+    async def _retries(self, failure: ProviderError, accumulator: TurnAccumulator) -> bool:
+        """Espera a vez da próxima tentativa, ou deixa a falha como resultado da rodada."""
+        if self._retry_policy.can_retry(
+            failure, accumulator
+        ) and self._retry_policy.has_attempts_remaining(accumulator.attempts):
+            await self._retry_policy.backoff(accumulator.attempts)
+            return True
+        accumulator.error = failure
+        return False
+
+    async def _open_spending(
+        self,
+        prepared: PreparedProviderAdapter | _LegacyPreparedAdapter,
+        request: AdapterRequest,
+        accumulator: TurnAccumulator,
+        payload: Mapping[str, Any],
+    ) -> bool:
+        """Confere o teto antes de cada tentativa, porque cada uma pode ser cobrada."""
+        if self._spending is None:
+            return True
+        try:
+            accumulator.spending = await asyncio.to_thread(
+                self._spending.open,
+                request.model,
+                prepared.price,
+                prepared.billing.mode,
+                str(payload.get("source", "")),
+            )
+        except InteractionServiceError as exc:
+            accumulator.error = exc
+            return False
+        return True
+
+    def _close_spending(
+        self,
+        usage: TokenUsage | None,
+        request: AdapterRequest,
+        accumulator: TurnAccumulator,
+        *,
+        refused: bool,
+    ) -> None:
+        """Síncrono de propósito: um turno cancelado também precisa fechar a chamada."""
+        call, accumulator.spending = accumulator.spending, None
+        if self._spending is None or call is None:
             return
+        output = accumulator.text + accumulator.reasoning
+        output += "".join(item.arguments for item in accumulator.tool_calls)
+        self._spending.close(call, usage, request=request, output=output, refused=refused)
 
     @staticmethod
     def _validate_tool_event(event: ProviderEvent, accumulator: TurnAccumulator) -> None:
@@ -1917,6 +1971,8 @@ class InteractionService:
         accumulator: TurnAccumulator,
         cost: InteractionCost,
     ) -> None:
+        if not accumulator.attempts:
+            return
         self._usage.record_event(
             conversation_id,
             selection,
@@ -2019,13 +2075,21 @@ def _tool_error(call_id: str, message: str) -> InteractionToolResult:
 
 def _combined_cost(costs: list[InteractionCost]) -> InteractionCost:
     # Never present the known subset as the total when a round lacks pricing.
-    if any(cost.estimated_usd is None for cost in costs):
+    if any(not _cost_is_present(cost) for cost in costs):
         return InteractionCost(status="unknown", source=costs[-1].source)
-    return InteractionCost(
-        estimated_usd=sum(cost.estimated_usd for cost in costs),
-        status="estimated",
-        source=costs[-1].source,
+    total = sum(
+        cost.actual_usd if cost.actual_usd is not None else cost.estimated_usd for cost in costs
     )
+    # Uma rodada estimada torna o total uma estimativa: "informado" valeria só para parte dele.
+    if any(cost.actual_usd is None for cost in costs):
+        return InteractionCost(estimated_usd=total, status="estimated", source=costs[-1].source)
+    return InteractionCost(actual_usd=total, status="actual", source=costs[-1].source)
+
+
+def _error_kind(error: ProviderError | InteractionServiceError | None) -> str | None:
+    if error is None:
+        return None
+    return error.kind.value if isinstance(error, ProviderError) else error.error_kind
 
 
 def _merged_parameters(

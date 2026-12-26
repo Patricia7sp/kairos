@@ -14,6 +14,8 @@ def estimate_interaction_cost(
     attempts: int,
     source: str | None,
 ) -> InteractionCost:
+    if usage is not None and usage.cost_usd is not None:
+        return InteractionCost(actual_usd=usage.cost_usd, status="actual", source="provider")
     if (
         usage is None
         and price.request in (None, Decimal(0))

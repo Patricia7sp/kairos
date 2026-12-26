@@ -30,6 +30,7 @@ from kairos_security.credentials import (
     VaultError,
     build_credential_service,
 )
+from kairos_state.spending import SpendingPolicy, SpendingStore
 
 OPENAI_REF = next(
     model.ref
@@ -506,6 +507,10 @@ class ActiveCredentialTests(unittest.IsolatedAsyncioTestCase):
     async def test_turno_real_fixa_primary_no_retry_e_na_falha_auth(self):
         for statuses, terminal in (((503, 200), "turn_end"), ((401,), "turn_error")):
             with self.subTest(statuses=statuses), credential_home("encrypted") as (home, _client):
+                # OpenAI por chave não informa preço: o teto só a deixa passar liberada.
+                SpendingStore(home).save_policy(
+                    SpendingPolicy(unpriced_providers=frozenset({"openai"}))
+                )
                 put(home, "openai", "legacy-1", "fictitious-old")
                 await self.do_login()
                 observed = []

@@ -78,6 +78,7 @@ from kairos_web.provider_settings_api import router as provider_settings_router
 from kairos_web.runtime_api import router as runtime_api_router
 from kairos_web.runtime_transport import runtime_event_to_json, runtime_websocket_session
 from kairos_web.settings_api import router as settings_router
+from kairos_web.spending_api import router as spending_router
 from kairos_web.tools_api import router as tools_router
 
 logger = logging.getLogger(__name__)
@@ -160,6 +161,7 @@ app.include_router(provider_credentials_router)
 app.include_router(chatgpt_account_router)
 app.include_router(tools_router)
 app.include_router(settings_router)
+app.include_router(spending_router)
 app.include_router(about_me_router)
 app.include_router(cron_router)
 app.include_router(messaging_router)

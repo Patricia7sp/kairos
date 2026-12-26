@@ -143,6 +143,18 @@ as linhas daquela conversa em `session_model_usage` e usa o mesmo cálculo de
 `null`. Os totais acumulados não medem o saldo da assinatura, a janela de
 contexto disponível nem os gastos de um período específico.
 
+## Limite de gastos
+
+Em **Ajustes → Gastos** ficam o gasto de hoje e do mês e os dois limites, em dólares.
+Eles valem para modelos cobrados por uso no Chat, na Assistente Central, nos
+agendamentos, nos canais e no terminal. Ao atingir um limite, o Kairos não chama o
+modelo e explica o motivo; a partir de 80%, o Chat avisa. Modelos gratuitos, locais e
+contas de assinatura continuam funcionando.
+
+Provedores que cobram sem informar o preço ficam bloqueados até você liberá-los na
+mesma tela. O gasto deles não entra no total. O Chat protegido e os agentes de runtime
+não passam por este limite.
+
 ## Terminal
 
 ```bash

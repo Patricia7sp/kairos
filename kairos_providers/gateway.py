@@ -194,6 +194,11 @@ class ProviderGateway:
         """Testa somente o provider pedido, sem escolher um substituto."""
         return await self._test_connection(provider)
 
+    def billing_mode(self, provider: str) -> str:
+        """Como o provedor cobra: ``credential``, ``subscription`` ou ``local``."""
+        route = self._billing_routes.get(provider)
+        return route.mode if route is not None else "credential"
+
     def credential_state(self, provider: str) -> str:
         """Resume disponibilidade sem expor identidade ou abrir conexão."""
         descriptor = self.registry.describe(provider)

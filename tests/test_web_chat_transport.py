@@ -29,6 +29,7 @@ from kairos_providers import (
     curated_models,
 )
 from kairos_runtime import RuntimeErrorInfo, RuntimeEvent, public_error, runtime_event_to_json
+from kairos_state.spending import SpendingPolicy, SpendingStore
 from kairos_web import server
 from kairos_web.chat_transport import (
     interaction_envelope_from_json,
@@ -586,6 +587,7 @@ def test_websocket_persiste_no_mesmo_home_que_rest_le(
         "provider: openai\nmodel: gpt-4o\n",
         encoding="utf-8",
     )
+    SpendingStore(app_home).save_policy(SpendingPolicy(unpriced_providers=frozenset({"openai"})))
     gateway = PersistingGateway()
     state = server.app.state
     monkeypatch.setenv("KAIROS_HOME", str(environment_home))

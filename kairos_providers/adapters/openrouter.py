@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -516,7 +517,26 @@ def _usage_from(document: Mapping[str, Any]) -> TokenUsage | None:
             if isinstance(completion_details, dict)
             else None
         ),
+        cost_usd=_charged_usd(usage),
     )
+
+
+def _charged_usd(usage: Mapping[str, Any]) -> float | None:
+    """Créditos do OpenRouter são dólares; com chave própria, some o valor do provedor."""
+    cost = _nonnegative_amount(usage.get("cost"))
+    if cost is None or usage.get("is_byok") is not True:
+        return cost
+    details = usage.get("cost_details")
+    upstream = _nonnegative_amount(
+        details.get("upstream_inference_cost") if isinstance(details, dict) else None
+    )
+    return None if upstream is None else cost + upstream
+
+
+def _nonnegative_amount(value: object) -> float | None:
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
 
 
 def _strings(value: object) -> frozenset[str]:

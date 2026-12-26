@@ -145,6 +145,8 @@ export const api = {
   salvarSobreMim: (about, timeZone) => request(`/api/about-me?${new URLSearchParams({ time_zone: timeZone })}`, {
     method: "PUT", body: about,
   }),
+  gastos: () => request("/api/spending"),
+  salvarGastos: (politica) => request("/api/spending", { method: "PUT", body: politica }),
   salvarAjustes: (generation) => request("/api/settings", { method: "PUT", body: { generation } }),
   config:      () => request("/api/config"),
   salvarConfig: (config) => request("/api/config", { method: "PUT", body: { config } }),
