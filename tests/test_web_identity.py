@@ -1,5 +1,6 @@
 """Login por código: uso único, prazos, limites, sessões e sigilo do que é gravado."""
 
+import sqlite3
 import stat
 import threading
 
@@ -147,7 +148,12 @@ def accepted(store, clock, attempts, source):
 
 
 def test_origem_insistente_esgota_so_a_propria_cota(store, ana, clock):
-    assert accepted(store, clock, 10, lambda _: "estranho") == 6
+    for index in range(70):
+        try:
+            ask(store, f"alvo{index}@exemplo.org", source="estranho")
+        except TooManyRequests:
+            assert index == 60
+            break
     assert login(store)
 
 
@@ -284,3 +290,14 @@ def test_banco_legivel_por_outros_volta_a_ser_privado(store, ana, tmp_path):
     (tmp_path / "identity.db").chmod(0o644)
     ask(store)
     assert stat.S_IMODE((tmp_path / "identity.db").stat().st_mode) == 0o600
+
+
+def test_email_sem_cadastro_gasta_tentativas_como_o_cadastrado(store, ana):
+    """Sem o mesmo trabalho nos dois casos, o tempo de resposta denunciaria o cadastro."""
+    attempts = []
+    for email in (EMAIL, "bia@exemplo.org"):
+        request = ask(store, email)
+        assert store.verify_code(request.challenge, "x") is None
+        with sqlite3.connect(store._path) as db:
+            attempts += db.execute("SELECT attempts FROM login_codes ORDER BY rowid DESC LIMIT 1")
+    assert attempts == [(1,), (1,)]

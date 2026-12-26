@@ -338,7 +338,7 @@ async def _create_project_session(payload: RuntimeProjectCreateRequest, request:
     from kairos_web.assistant_api import browser_operator, trusted_project_origin
     from kairos_web.auth_events import record_auth_denied
 
-    operator = browser_operator(request)
+    operator = await browser_operator(request)
     if operator is None:
         await record_auth_denied(request, "browser_session_required")
         return JSONResponse({"error": "invalid_session_token"}, status_code=401)

@@ -1,5 +1,6 @@
 """Adaptador de despacho interno. Origem, autoridade e consumidor vêm do servidor."""
 
+import asyncio
 import json
 import queue
 import re
@@ -32,7 +33,8 @@ async def _authenticated_json(request: Request, origin: str):
         and not request.scope.get("query_string")
     )
     credential = request.cookies.get(SESSION_COOKIE)
-    require(credential and credential.isascii() and credential_ok(request, credential))
+    require(credential and credential.isascii())
+    require(await asyncio.to_thread(credential_ok, request, credential))
     require(request.headers.getlist("content-type") == ["application/json"])
     body = bytearray()
 

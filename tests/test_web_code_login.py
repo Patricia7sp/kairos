@@ -164,3 +164,53 @@ def test_socket_aberto_nao_aceita_mensagem_depois_de_a_sessao_ser_encerrada(clie
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
     assert closed.value.code == 4401
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "unreadable"])
+def test_banco_de_login_quebrado_nao_impede_a_entrada_pelo_token(client, tmp_path, damage):
+    database = tmp_path / "identity.db"
+    if damage == "corrupt":
+        database.write_bytes(b"lixo" * 1024)
+    else:
+        database.unlink()
+        database.mkdir()
+    client.cookies.set(server.SESSION_COOKIE, "sessao-antiga")
+    assert client.get("/api/auth/me").json()["code_login"] is False
+    assert client.get("/api/sessions").status_code == 401
+    assert client.post("/api/auth/code", json={"email": EMAIL}).status_code == 503
+    verify = client.post("/api/auth/verify", json={"challenge": "a", "code": "123456"})
+    assert verify.status_code == 503
+    client.cookies.clear()
+    assert client.post("/api/auth/login", json={"token": server.SESSION_TOKEN}).status_code == 200
+    assert client.get("/api/auth/me").json()["authenticated"] is True
+    assert client.post("/api/auth/logout").status_code == 200
+
+
+def test_chave_invalida_deixa_o_codigo_indisponivel_sem_erro_interno(client, tmp_path):
+    (tmp_path / "identity.key").write_bytes(b"curta")
+    response = client.post("/api/auth/code", json={"email": EMAIL})
+    assert (response.status_code, response.json()) == (503, {"error": "code_login_unavailable"})
+
+
+@pytest.mark.parametrize("route", ["code", "verify", "login"])
+def test_entrada_malformada_nao_volta_na_resposta(client, route):
+    body = b'{"email": "\\ud800", "challenge": "\\ud800", "code": "\\ud800", "token": 314159}'
+    headers = {"Content-Type": "application/json"}
+    response = client.post(f"/api/auth/{route}", content=body, headers=headers)
+    assert (response.status_code, response.json()) == (422, {"error": "invalid_request"})
+
+
+def test_assinatura_do_runtime_cai_com_a_sessao(client, mailbox, store, app_state_patcher):
+    class Runtime:
+        async def subscribe(self, _session_id, _cursor):
+            store.revoke_sessions(store.active_user().id)
+            yield object()  # não chega a ser serializado: a sessão já caiu
+
+    app_state_patcher.set(server.app.state, "runtime_client", Runtime())
+    sign_in(client, mailbox)
+    ticket = client.post("/api/auth/ws-ticket").json()["ticket"]
+    with client.websocket_connect(f"/ws/runtime?token={ticket}") as ws:
+        ws.send_json({"type": "subscribe", "session_id": "s1"})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    assert closed.value.code == 4401

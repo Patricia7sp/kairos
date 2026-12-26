@@ -109,12 +109,13 @@ class LoginPolicy:
     """Ritmos do login.
 
     `attempts_per_code` vezes `codes_per_day` é o máximo de palpites diários
-    contra uma conta: com seis dígitos, 100 em um milhão.
+    contra uma conta: com seis dígitos, 100 em um milhão. O teto por origem só
+    contém volume: atrás do proxy, todos os navegadores chegam como uma origem só.
     """
 
     code_ttl: float = 600
     resend_after: float = 60
-    codes_per_hour_per_source: int = 6
+    codes_per_hour_per_source: int = 60
     codes_per_day: int = 20
     attempts_per_code: int = 5
     session_ttl: float = 30 * _DAY
@@ -333,13 +334,16 @@ class IdentityStore:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT c.*, u.active FROM login_codes c JOIN users u ON u.id=c.user_id "
+                "SELECT c.*, u.active FROM login_codes c LEFT JOIN users u ON u.id=c.user_id "
                 "WHERE c.challenge_hash=?",
                 (_hash(challenge),),
             ).fetchone()
-            if row is None or row["closed"] or not row["active"] or row["expires_at"] <= now:
+            if row is None or row["closed"] or row["expires_at"] <= now:
                 return None
-            if not hmac.compare_digest(row["code_hmac"], self._hmac("code", challenge, code)):
+            matches = hmac.compare_digest(row["code_hmac"], self._hmac("code", challenge, code))
+            # E-mail sem cadastro percorre o mesmo caminho do código errado: sair
+            # antes responderia mais rápido e denunciaria quem existe.
+            if not (matches and row["active"]):
                 attempts = row["attempts"] + 1
                 db.execute(
                     "UPDATE login_codes SET attempts=?, closed=? WHERE challenge_hash=?",

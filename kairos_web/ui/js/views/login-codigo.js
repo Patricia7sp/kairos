@@ -1,6 +1,24 @@
 /* Entrada sem senha: e-mail, depois o código de seis dígitos. */
 import { api } from "../api.js";
 
+const CHAVE = "kairos.login.pedido";
+
+function lerPedido() {
+  try {
+    const guardado = JSON.parse(sessionStorage.getItem(CHAVE)) ?? {};
+    return guardado.validade > Date.now() ? guardado : {};
+  } catch {
+    return {}; // armazenamento bloqueado: o login segue, só não sobrevive ao F5
+  }
+}
+
+function guardarPedido(dados) {
+  try {
+    if (dados) sessionStorage.setItem(CHAVE, JSON.stringify(dados));
+    else sessionStorage.removeItem(CHAVE);
+  } catch { /* idem */ }
+}
+
 const FALHA = "Sem resposta do servidor. Tente de novo.";
 
 export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
@@ -36,8 +54,9 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
   const codigo = raiz.querySelector("[name=codigo]");
   const aviso = raiz.querySelector("[role=alert]");
   const reenviar = raiz.querySelector("[data-reenviar]");
-  let pedido = "";
-  let destino = "";
+  // Celular descarta a aba enquanto a pessoa lê o e-mail: sem guardar o pedido, o
+  // código recebido não serviria mais. Ele não abre nada sem o código.
+  let { pedido = "", destino = "", validade = 0 } = lerPedido();
   let relogio;
 
   const avisar = (texto) => {
@@ -71,13 +90,19 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
     }
   };
 
+  const explicar = () => {
+    raiz.querySelector("[data-enviado]").textContent = `Se ${destino} tiver acesso, o código chega em instantes `
+      + `e vale até ${new Date(validade).toLocaleTimeString("pt-BR", { timeStyle: "short" })}.`;
+  };
+
   async function pedir(para) {
     try {
       const resposta = await api.pedirCodigo(para, para === destino ? pedido : "");
       pedido = resposta.challenge;
       destino = para;
-      raiz.querySelector("[data-enviado]").textContent =
-        `Se ${para} tiver acesso, o código chega em instantes e vale por ${Math.round(resposta.expires_in / 60)} minutos.`;
+      validade = Date.now() + resposta.expires_in * 1000;
+      guardarPedido({ pedido, destino, validade });
+      explicar();
       codigo.value = "";
       mostrar("codigo");
       aguardar(resposta.resend_after);
@@ -118,6 +143,7 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
       try {
         await api.entrarComCodigo(pedido, valor);
         clearInterval(relogio);
+        guardarPedido(null);
         aoEntrar();
       } catch (erro) {
         avisar(erro.status === 401 ? "Código incorreto ou vencido. Confira ou peça outro." : FALHA);
@@ -132,4 +158,8 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
     mostrar("email");
   });
   raiz.querySelector("[data-usar-token]").addEventListener("click", usarToken);
+  if (pedido) {
+    explicar();
+    mostrar("codigo");
+  }
 }

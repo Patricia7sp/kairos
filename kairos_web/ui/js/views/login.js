@@ -111,7 +111,7 @@ export function loginView({ aoEntrar, codigo = false }) {
   const alternar = (comCodigo) => {
     area.hidden = !comCodigo;
     form.hidden = comCodigo;
-    (comCodigo ? area : form).querySelector("input:not([hidden])")?.focus();
+    (comCodigo ? area : form).querySelector("form:not([hidden]) input, :scope > .k-field input")?.focus();
   };
   usarCodigo.hidden = false;
   usarCodigo.addEventListener("click", () => alternar(true));

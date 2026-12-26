@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { el, expectRequest, http, json } from "./view-fixture";
 // @ts-expect-error Módulo JS da SPA.
 import { loginView } from "../../../kairos_web/ui/js/views/login.js";
@@ -9,6 +9,8 @@ import { acessosCard } from "../../../kairos_web/ui/js/views/acessos.js";
 const pedido = (challenge: string) => json({ challenge, expires_in: 600, resend_after: 60 }, 202);
 const enviar = (passo: string) => el<HTMLButtonElement>(`[data-passo=${passo}] [type=submit]`).click();
 const visivel = (passo: string) => !el(`[data-passo=${passo}]`).hidden;
+
+beforeEach(() => sessionStorage.clear());
 
 function abrir() {
   const aoEntrar = vi.fn();
@@ -103,4 +105,24 @@ it("lista aparelhos sem interpretar o texto deles e encerra o escolhido", async 
   el('[data-encerrar="s2"]').click();
   await vi.waitFor(() => expect(raiz.querySelector('[data-encerrar="s2"]')).toBeNull());
   expectRequest(1, "POST", "/api/auth/sessions/revoke", { session_id: "s2" });
+});
+
+it("recarregar a página conserva o código já enviado até ele vencer", async () => {
+  vi.useFakeTimers();
+  await pedirCodigo(abrir().email);
+  const { aoEntrar, codigo } = abrir();
+  expect(visivel("codigo")).toBe(true);
+  expect(document.activeElement).toBe(codigo);
+  http.mockResolvedValueOnce(json({ authenticated: true }));
+  codigo.value = "123456";
+  enviar("codigo");
+  await vi.waitFor(() => expect(aoEntrar).toHaveBeenCalledOnce());
+  expectRequest(1, "POST", "/api/auth/verify", { challenge: "desafio-1", code: "123456" });
+  abrir();
+  expect(visivel("email")).toBe(true);
+
+  await pedirCodigo(abrir().email);
+  vi.advanceTimersByTime(601_000);
+  abrir();
+  expect(visivel("email")).toBe(true);
 });

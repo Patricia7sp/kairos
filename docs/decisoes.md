@@ -3517,7 +3517,9 @@ isolamento por pessoa existir.
 **O reenvio invalida o código anterior do mesmo navegador, não os de outros.** Se
 qualquer pedido invalidasse os demais, quem soubesse o e-mail impediria a pessoa de
 entrar só repetindo pedidos. O teto de palpites vem de cinco tentativas por código e
-vinte códigos por dia. Esgotar os vinte códigos ainda é possível; o token cobre o caso.
+vinte códigos por dia. Quem alcança o painel e sabe o e-mail ainda pode atrapalhar:
+esgotar os vinte códigos ou ocupar o intervalo de 60 s entre pedidos. O token cobre
+esses casos, inclusive com `identity.db` ilegível ou corrompido.
 
 **Sessão encerrada derruba o socket aberto** no próximo turno do chat ou evento do
 runtime. Um turno já em andamento termina.

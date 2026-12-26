@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Request, Response
@@ -27,6 +28,8 @@ __all__ = ["close_session", "code_login_available", "router", "session_user"]
 logger = logging.getLogger(__name__)
 router = APIRouter()
 _NO_STORE = {"Cache-Control": "no-store"}
+#: Banco preso, ilegível ou corrompido, ou chave inválida.
+_STORE_ERRORS = (OSError, sqlite3.Error, RuntimeError)
 
 
 def _home(app) -> Path:
@@ -36,7 +39,12 @@ def _home(app) -> Path:
 
 
 def session_user(app, credential: str | None) -> WebUser | None:
-    return IdentityStore(_home(app)).session_user(credential)
+    """Banco de identidade quebrado nega a sessão, sem erro: o token precisa seguir entrando."""
+    try:
+        return IdentityStore(_home(app)).session_user(credential)
+    except _STORE_ERRORS as error:
+        logger.error("identity_store_unavailable error_type=%s", type(error).__name__)
+        return None
 
 
 def close_session(app, credential: str | None) -> None:
@@ -53,12 +61,10 @@ def _email_adapter(home: Path):
 def code_login_available(app) -> bool:
     """Só oferece o código quando há a quem enviar e por onde enviar."""
     home = _home(app)
-    if IdentityStore(home).active_user() is None:
-        return False
     try:
-        return _email_adapter(home) is not None
+        return IdentityStore(home).active_user() is not None and _email_adapter(home) is not None
     except Exception as error:  # noqa: BLE001
-        # DELIBERADO: cofre ou configuração ilegível não pode derrubar a tela de
+        # DELIBERADO: cofre, configuração ou banco ilegível não pode derrubar a tela de
         # entrada, que ainda aceita o token. A mensagem pode citar segredos.
         logger.warning("login_code_unavailable error_type=%s", type(error).__name__)
         return False
@@ -80,6 +86,11 @@ def _deliver(home: Path, email: str, code: str, minutes: int) -> None:
         failure = type(error).__name__
     if failure:
         logger.warning("login_code_delivery_failed reason=%s", failure)
+
+
+def _store_unavailable(error: Exception) -> JSONResponse:
+    logger.error("identity_store_unavailable error_type=%s", type(error).__name__)
+    return JSONResponse({"error": "code_login_unavailable"}, 503, _NO_STORE)
 
 
 class CodeBody(BaseModel):
@@ -117,6 +128,8 @@ async def request_code(body: CodeBody, request: Request, background: BackgroundT
             429,
             {**_NO_STORE, "Retry-After": str(error.retry_after)},
         )
+    except _STORE_ERRORS as error:
+        return _store_unavailable(error)
     if created.code and created.email:
         background.add_task(
             _deliver, home, created.email, created.code, round(policy.code_ttl / 60)
@@ -138,12 +151,15 @@ async def verify_code(body: VerifyBody, request: Request, response: Response):
     from kairos_web.auth_events import record_auth_denied
     from kairos_web.server import set_session_cookie
 
-    token = await asyncio.to_thread(
-        IdentityStore(_home(request.app)).verify_code,
-        body.challenge,
-        body.code.strip(),
-        device=request.headers.get("user-agent", ""),
-    )
+    try:
+        token = await asyncio.to_thread(
+            IdentityStore(_home(request.app)).verify_code,
+            body.challenge,
+            body.code.strip(),
+            device=request.headers.get("user-agent", ""),
+        )
+    except _STORE_ERRORS as error:
+        return _store_unavailable(error)
     if token is None:
         await asyncio.gather(asyncio.sleep(0.4), record_auth_denied(request, "login_code_invalid"))
         return JSONResponse({"error": "invalid_code"}, 401, _NO_STORE)

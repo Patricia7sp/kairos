@@ -172,6 +172,9 @@ app.include_router(identity_router)
 async def _safe_runtime_validation_error(request: Request, exc: RequestValidationError):
     if request.url.path.startswith("/api/cron/"):
         return JSONResponse({"detail": "requisição de agendamento inválida"}, status_code=422)
+    if request.url.path.startswith("/api/auth/"):
+        # O tratador padrão devolve a entrada, que pode ser um código ou token.
+        return JSONResponse({"error": "invalid_request"}, status_code=422)
     if request.url.path.startswith("/api/runtime/"):
         return JSONResponse({"detail": "requisição de runtime inválida"}, status_code=422)
     if request.url.path.startswith("/api/assistant/"):
