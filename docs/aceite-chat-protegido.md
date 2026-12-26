@@ -7,8 +7,14 @@ produção. O provisionamento está em
 [Composição dedicada da E1.4b](ci-cd-komodo.md#composição-dedicada-da-e14b); aqui
 ficam as provas, a ordem delas e o retorno.
 
-**Destino previsto: o Mac da operadora.** O que já existe nele não foi inspecionado
-ao escrever este roteiro; a etapa 1 levanta isso.
+**Situação em 26/12/2026: pronta no código, não habilitada.** O destino existe, numa
+instância separada no Mac da operadora, sem nenhuma concessão nem pedido de escrita
+registrados. As provas passaram num ensaio descartável no servidor, com provedor
+sintético. No destino falta a criação aprovada com provedor real. Detalhes em
+[Ensaios já feitos](#ensaios-já-feitos).
+
+Desde 25/12, o endereço que atendia essa instância abre o Kairos completo do servidor.
+Repetir a etapa 4 no destino exige antes um endereço próprio para ela.
 
 O efeito a provar é pequeno de propósito: criar **um** arquivo, com o nome definido em
 `KAIROS_E14B_FILENAME` e o texto fixo `# Anotações` mais quebra de linha (14 bytes).
@@ -127,11 +133,11 @@ certificado tem de ser aceito sem aviso.
 | --- | --- | --- |
 | 1 | Entrar e abrir o Chat protegido | Cookie de sessão sem domínio explícito, com `Secure`, `HttpOnly` e `SameSite=Lax` |
 | 2 | Enviar uma mensagem de texto comum | Resposta do provedor real; nenhum arquivo criado |
-| 3 | **Solicitar criação de arquivo**, sem concessão | Pedido recusado, sem botão **Permitir** |
-| 4 | Conceder (abaixo), **recarregar a página**, solicitar e escolher **Recusar** | Estado **Recusada** |
-| 5 | Solicitar e esperar mais de 90 s | Estado **Expirada** |
-| 6 | Solicitar e recarregar a página antes de decidir | O pedido não é reenviado e termina sem execução |
-| 7 | Executar `executor revoke`, recarregar e solicitar | Pedido recusado |
+| 3 | **Solicitar criação de arquivo**, sem concessão | `Pedido protegido indisponível ou não autorizado.`, sem botão **Permitir** |
+| 4 | Conceder (abaixo), **recarregar a página**, solicitar e escolher **Recusar** | `write_file · Recusada` |
+| 5 | Solicitar e esperar mais de 90 s | `write_file · Falha`, com `Execução recusada ou prazo encerrado.` No banco, `expired` |
+| 6 | Solicitar e recarregar a página antes de decidir | A página volta sem o pedido e não o reenvia. No banco, `interrupted_not_executed` |
+| 7 | Executar `executor revoke`, recarregar e solicitar | A mesma mensagem da linha 3 |
 
 Para conceder por uma hora:
 
@@ -143,9 +149,11 @@ executor grant --expires-at "$(( $(date +%s) + 3600 ))"
 Cada concessão invalida a anterior, e uma conexão aberta fica presa à antiga: sempre
 recarregue a página depois de conceder ou revogar.
 
-**Depois de cada linha**, o catálogo tem de continuar vazio:
+**Depois de cada linha**, o catálogo tem de continuar vazio. `consulta` mostra o estado
+gravado no banco, que é a referência: a tela usa a mesma mensagem para várias recusas.
 
 ```sh
+consulta
 sudo ls -la "$base/catalog"
 ```
 
@@ -178,7 +186,8 @@ sudo install -d -o 12001 -g 12003 -m 0700 "$base/copia"
    ```
 
    Precisa mostrar `1`. Se mostrar `0`, apague a cópia e repita com outro pedido.
-4. Escolha **Permitir** uma vez. A tela mostra **Arquivo criado**.
+4. Escolha **Permitir** uma vez. A tela mostra `write_file · Concluída` e
+   `Arquivo do catálogo criado.`
 5. Registre o arquivo e guarde a saída para a etapa 6:
 
    ```sh
@@ -189,7 +198,8 @@ sudo install -d -o 12001 -g 12003 -m 0700 "$base/copia"
    ```
 
    Esperado: dono `12001`, modo `600`, 14 bytes e os dois resumos iguais.
-6. Solicite outra vez. O pedido é recusado, e o inode e o mtime não mudam.
+6. Espere o turno terminar, recarregue a página e solicite outra vez. O pedido é
+   recusado com a mensagem da linha 3, e o inode e o mtime não mudam.
 
 ## 6. Reinício e restauração
 
@@ -284,11 +294,20 @@ entre processos. Essas provas estão nos testes automatizados
 [composição](../tests/test_protected_deployment.py)) e nos ensaios do
 [inventário](superpowers/reports/2026-11-30-e14b-inventario-de-escritores.md).
 
-Em 26/12/2026, os blocos de terminal das etapas 2, 3, 5, 6 e 7 rodaram num executor
-descartável, sem rede, com a imagem da revisão `6963914` e um cliente sintético no
-lugar do navegador. A saída foi a esperada, e os recursos foram removidos. Esse ensaio
-confere os comandos, não o destino: o coordenador, o navegador, o provedor real e a
-recusa por arquivo já existente (item 6 da etapa 5) não foram exercitados nele.
+### Ensaios já feitos
+
+Em 26/12/2026, no servidor, com a imagem da revisão `6963914`. Os recursos foram
+removidos ao final e a stack de produção não foi alterada.
+
+- **Comandos:** os blocos de terminal das etapas 2, 3, 5, 6 e 7 rodaram num executor
+  descartável, sem rede, com um cliente sintético. A saída foi a esperada.
+- **Navegador:** Chromium headless, proxy TLS de teste, coordenador e executor reais.
+  Passaram o login e o cookie, a recusa de WSS com Origin divergente, as linhas 2 a 7
+  da etapa 4, a criação única e a recusa por arquivo já existente, esta com a sessão
+  livre e a recusa vinda do executor.
+
+O provedor era sintético, no lugar de um Ollama local, e o certificado era de teste.
+Esses ensaios não substituem a prova com provedor real no destino.
 
 Conceder escrita para uso normal é uma decisão da operadora, tomada com a tabela
 completa. Este roteiro não autoriza isso sozinho.

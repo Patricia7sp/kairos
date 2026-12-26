@@ -442,8 +442,7 @@ com zero reinícios. O aceite integrado em produção continua pendente.
 ## Situação em 26/12/2026
 
 Conferência de leitura no HermesServer, com a `main` em `6963914`. Não foi encontrado
-desenvolvimento pendente neste recorte. **O aceite para habilitar a escrita continua
-pendente.**
+desenvolvimento pendente neste recorte. **Estado: pronta no código, não habilitada.**
 
 | Pendência registrada acima | Situação | Evidência |
 | --- | --- | --- |
@@ -452,7 +451,21 @@ pendente.**
 | Atestação de HTTPS/WSS atrás do proxy | Resolvida | [PR #143](https://github.com/Patricia7sp/kairos/pull/143) |
 | Composição versionada para o destino | Resolvida | `compose.protected-chat.yaml`. [PR #144](https://github.com/Patricia7sp/kairos/pull/144) |
 | Prontidão do administrador e turno do Codex | Resolvidas no código | [PR #146](https://github.com/Patricia7sp/kairos/pull/146) e [PR #147](https://github.com/Patricia7sp/kairos/pull/147) |
-| Matriz de escritores e prova no destino | **Pendente** | [Roteiro de aceite](../../aceite-chat-protegido.md) |
+| Destino fora do alcance do runtime legado | Existe, conferido só com leitura | Instância separada no Mac da operadora, descrita abaixo |
+| Recusas, criação única e arquivo já existente pelo navegador | Provadas em ensaio descartável, com provedor sintético | [Ensaios já feitos](../../aceite-chat-protegido.md#ensaios-já-feitos) |
+| Criação aprovada no destino, com provedor real | **Pendente** | [Roteiro de aceite](../../aceite-chat-protegido.md) |
+
+**Destino no Mac.** A instância está saudável, e o Kairos completo não roda no mesmo
+Docker. O executor não tem rede. O coordenador não vê o catálogo, a chave nem o socket
+do Docker. O catálogo fica em ext4, com a identidade igual à do inventário de bloqueio.
+O banco não registra nenhuma concessão nem pedido de escrita, e o catálogo está vazio:
+em dezembro, só a conversa de texto foi usada ali. A sonda de barreira da etapa 3 não
+foi executada nesse destino.
+
+**Observações do ensaio, sem efeito na segurança.** Ao expirar, a tela mostra `Falha`
+em vez de `Expirada`, porque `toolStateLabel` só distingue a recusa. E o fluxo protegido
+exige `finish_reason` igual a `tool_calls`, enquanto o adapter do Ollama repassa o valor
+do daemon; o comportamento com um Ollama real não foi verificado.
 
 Também entraram a conversa sem concessão de escrita
 ([#149](https://github.com/Patricia7sp/kairos/pull/149)), a troca de modelo
