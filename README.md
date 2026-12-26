@@ -245,6 +245,10 @@ O painel exige um token. Três formas de obtê-lo, em ordem de precedência:
 kairos token new      # gera e grava em KAIROS_HOME/web-token, com permissão 0600
 kairos token show     # mostra só um prefixo — o valor inteiro exige --reveal
 kairos token path     # onde o arquivo está
+
+# entrada por código enviado por e-mail (usa o canal E-mail da tela Mensageria)
+kairos user create --email ana@exemplo.org --name Ana
+kairos user revoke    # encerra todas as sessões abertas
 ```
 
 O arquivo existe para haver um caminho estável que **não passe por variável de

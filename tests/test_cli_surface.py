@@ -29,7 +29,7 @@ REPO = Path(__file__).resolve().parent.parent
 #: nascem do lote de e-mail/lembretes (canal de saída + agenda única);
 #: `context` nasce do lote da CLI oficial; `security-events`, da E1.6.
 PROPRIOS_DO_KAIROS = frozenset(
-    {"runtime", "token", "telegram", "email", "remind", "context", "security-events"}
+    {"runtime", "token", "telegram", "email", "remind", "context", "security-events", "user"}
 )
 
 
