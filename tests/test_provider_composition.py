@@ -110,6 +110,7 @@ def test_composition_registra_todos_os_providers(tmp_path):
     assert ids == [
         "anthropic",
         "chatgpt",
+        "claude",
         "custom",
         "deepseek",
         "gemini",

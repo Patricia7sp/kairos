@@ -27,6 +27,8 @@ ARG KAIROS_UID=10000
 ARG TARGETARCH
 ARG CODEX_VERSION=0.154.0
 ARG CODEX_SHA256=fc6e3e3b85f2cf7d664520ee5c66a7fe4aa12bae7d46834f47e2f165fd0d6f78
+ARG CLAUDE_CODE_VERSION=2.1.358
+ARG CLAUDE_CODE_SHA256=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -67,6 +69,17 @@ RUN test "${TARGETARCH}" = "amd64" \
     && tar -C /usr/local/lib/codex -xzf /tmp/codex-package-x86_64-unknown-linux-musl.tar.gz \
     && ln -s /usr/local/lib/codex/bin/codex /usr/local/bin/codex \
     && rm -f /tmp/codex-package-x86_64-unknown-linux-musl.tar.gz /tmp/codex-package.sha256
+
+# --- Claude Code -------------------------------------------------------------
+# Binário oficial, sem alteração, conferido pelo SHA256 do manifesto da versão.
+# Só é usado se a pessoa entrar nele com a própria conta e ativar o uso no painel.
+RUN curl -fsSL \
+        "https://downloads.claude.ai/claude-code-releases/${CLAUDE_CODE_VERSION}/linux-x64/claude" \
+        -o /usr/local/bin/claude \
+    && printf '%s  %s\n' "${CLAUDE_CODE_SHA256}" /usr/local/bin/claude > /tmp/claude.sha256 \
+    && sha256sum -c - < /tmp/claude.sha256 \
+    && chmod 0755 /usr/local/bin/claude \
+    && rm -f /tmp/claude.sha256
 
 # --- usuário não-privilegiado -------------------------------------------------
 # O container COMEÇA como root de propósito: o stage2 precisa de root para

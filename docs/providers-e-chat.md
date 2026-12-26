@@ -143,6 +143,25 @@ as linhas daquela conversa em `session_model_usage` e usa o mesmo cálculo de
 `null`. Os totais acumulados não medem o saldo da assinatura, a janela de
 contexto disponível nem os gastos de um período específico.
 
+## Usar a assinatura do Claude
+
+O Kairos pode responder com a sua assinatura do Claude, pelo Claude Code oficial da
+Anthropic. Vem desligado. Para usar:
+
+1. Em **Provedores → Conta Claude**, copie o comando mostrado e rode-o no terminal da
+   máquina do Kairos. O login acontece no Claude Code; o Kairos não recebe senha nem token.
+2. Volte ao cartão, toque em **Verificar de novo** e em **Usar minha assinatura**.
+3. No Chat, escolha um modelo do provedor `claude`.
+
+O cartão e o Chat mostram quanto da sessão de 5 horas e da semana já foi usado. O limite
+é o mesmo dos outros aplicativos do Claude, e o teto de gastos do Kairos não se aplica.
+A Anthropic pode restringir este uso sem aviso. **Parar de usar** desliga no Kairos e
+mantém o login no Claude Code; para sair dele, rode o mesmo comando com `logout` no lugar
+de `login`. O backup não inclui esse login: depois de restaurar em outra máquina, entre de novo.
+
+O consumo da conta usada pelos agentes de runtime aparece em **Runtime → Conta OpenAI**.
+O da conta ChatGPT do Chat fica no site da OpenAI, pelo link **Gerenciar uso**.
+
 ## Limite de gastos
 
 Em **Ajustes → Gastos** ficam o gasto de hoje e do mês e os dois limites, em dólares.

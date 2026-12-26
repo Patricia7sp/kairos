@@ -17,7 +17,9 @@ const test = base.extend({
   modeloPadrao: ['openrouter/free', { option: true }],
   skills: [{}, { option: true }],
   loginPorCodigo: [false, { option: true }],
-  painel: async ({ page, chatLocal, modeloPadrao, skills, loginPorCodigo }, use, info) => {
+  // Programas falsos, à frente do PATH: nome → texto do executável.
+  programas: [{}, { option: true }],
+  painel: async ({ page, chatLocal, modeloPadrao, skills, loginPorCodigo, programas }, use, info) => {
     const erros = [];
     const registrar = mensagem => erros.push([page.url(), mensagem]);
     page.on('pageerror', e => registrar(e.message));
@@ -30,7 +32,7 @@ const test = base.extend({
     });
     const home = await mkdtemp(join(tmpdir(), 'kairos-qa-'));
     const env = {
-      HOME: home, KAIROS_HOME: home, PATH: `${bin}:/usr/bin:/bin`,
+      HOME: home, KAIROS_HOME: home, PATH: `${join(home, 'programas')}:${bin}:/usr/bin:/bin`,
       // É o agent_runtime desabilitado no home novo que evita o uso do Docker.
       // DOCKER_HOST não isola o backend: ele usa unix:///var/run/docker.sock fixo.
       DOCKER_HOST: `unix://${home}/sem-docker.sock`,
@@ -59,6 +61,10 @@ const test = base.extend({
         if (runtime.exitCode !== null) throw new Error(`runtime saiu com ${runtime.exitCode}`);
         if (Date.now() > prazo) throw new Error('Host do runtime não abriu o socket');
         await new Promise(r => setTimeout(r, 100));
+      }
+      await mkdir(join(home, 'programas'));
+      for (const [nome, texto] of Object.entries(programas)) {
+        await writeFile(join(home, 'programas', nome), texto, { mode: 0o755 });
       }
       const token = (await readFile(join(home, 'web-token'), 'utf8')).trim();
       for (const [caminho, texto] of Object.entries(skills)) {

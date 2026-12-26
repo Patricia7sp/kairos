@@ -46,6 +46,7 @@ _METHODS = frozenset(
         "approval.decide",
         "runtime.status",
         "account.status",
+        "account.usage",
         "account.login",
         "account.cancel",
         "account.logout",
@@ -354,6 +355,10 @@ class _Host:
             async with self.mutations.shared():
                 self._available_service()
                 return await self._available_auth().status(**_exact(params, set()))
+        if method == "account.usage":
+            async with self.mutations.shared():
+                self._available_service()
+                return await self._available_auth().usage(**_exact(params, set()))
         async with self.mutations.exclusive():
             service = self._available_service()
             auth = self._available_auth()

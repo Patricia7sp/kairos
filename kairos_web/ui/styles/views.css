@@ -280,6 +280,10 @@
 .k-provider__credential { display: grid; gap: var(--k-space-2); }
 .k-provider__credential code { overflow-wrap: anywhere; }
 .k-provider__credential input { min-width: 0; flex: 1; }
+.k-consumo { display: grid; gap: var(--k-space-2); margin: 0; }
+.k-consumo dt { color: var(--k-text-2); }
+.k-consumo dd { margin: 0; display: grid; gap: var(--k-space-1); }
+.k-consumo meter { width: 100%; }
 .k-provider__credential small { color: var(--k-text-2); }
 .k-provider__status { min-height: 1.5em; color: var(--k-text-2); }
 .k-provider__status--ok { color: var(--k-ok); }

@@ -139,6 +139,17 @@ class AccountStatusResponse(_StrictModel):
     login_state: Literal["idle", "starting", "pending", "succeeded", "failed", "cancelled"]
 
 
+class UsageWindow(_StrictModel):
+    group: Literal["session", "weekly"]
+    model: str | None
+    percent: float
+    resets_at: str | None
+
+
+class AccountUsageResponse(_StrictModel):
+    windows: list[UsageWindow]
+
+
 class ApiKeyLoginResponse(_StrictModel):
     mode: Literal["apiKey"]
     state: Literal["succeeded"]
@@ -289,6 +300,14 @@ async def runtime_status(request: Request):
 @router.get("/account")
 async def runtime_account(request: Request):
     return _validated_response(await _call(request, "account_status"), AccountStatusResponse)
+
+
+@router.get("/account/usage")
+async def runtime_account_usage(request: Request):
+    usage = await _call(request, "account_usage")
+    if isinstance(usage, JSONResponse):
+        return usage
+    return _validated_response({"windows": usage}, AccountUsageResponse)
 
 
 @router.post("/login")

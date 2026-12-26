@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any
 
 from .codex_rpc import CodexRpc
@@ -74,6 +75,12 @@ class RuntimeAuth:
                 "plan_type": account.get("planType") if account is not None else None,
                 "login_state": login_state,
             }
+
+    async def usage(self) -> list[dict[str, Any]]:
+        """Percentual usado de cada limite da conta, segundo o próprio Codex."""
+        async with self._operation_lock:
+            rpc, _ = self._current_rpc()
+            return _parse_usage(await self._call(rpc, "account/rateLimits/read", {}))
 
     async def login(self, mode: str, api_key: str | None = None) -> dict[str, Any]:
         if mode not in _LOGIN_MODES:
@@ -254,6 +261,32 @@ def _parse_account(result: object) -> dict[str, Any] | None:
     if (email is not None and not isinstance(email, str)) or plan not in _PLAN_TYPES:
         raise _invalid()
     return {"type": "chatgpt", "email": email, "planType": plan}
+
+
+def _parse_usage(result: object) -> list[dict[str, Any]]:
+    limits = result.get("rateLimits") if isinstance(result, dict) else None
+    if not isinstance(limits, dict):
+        raise _invalid()
+    windows = []
+    for name in ("primary", "secondary"):
+        window = limits.get(name)
+        if not isinstance(window, dict):
+            continue
+        percent, minutes = window.get("usedPercent"), window.get("windowDurationMins")
+        if isinstance(percent, bool) or not isinstance(percent, int | float):
+            raise _invalid()
+        resets = window.get("resetsAt")
+        windows.append(
+            {
+                "group": "session" if isinstance(minutes, int) and minutes <= 300 else "weekly",
+                "model": None,
+                "percent": min(max(float(percent), 0.0), 100.0),
+                "resets_at": datetime.fromtimestamp(resets, UTC).isoformat()
+                if type(resets) is int
+                else None,
+            }
+        )
+    return windows
 
 
 def _parse_login_response(mode: str, result: object) -> dict[str, Any]:

@@ -2,11 +2,17 @@
 
 import { api } from "../api.js";
 import { bindChatGPTAccount, chatgptAccountMarkup } from "./conta-chatgpt.js";
+import { bindClaudeAccount, claudeAccountMarkup } from "./conta-claude.js";
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 
-const usesAccount = (provider) => provider.auth_methods?.includes("chatgpt_account") === true;
+const CONTAS = {
+  chatgpt_account: [chatgptAccountMarkup, bindChatGPTAccount],
+  claude_account: [claudeAccountMarkup, bindClaudeAccount],
+};
+const account = (provider) => CONTAS[provider.auth_methods?.find((method) => CONTAS[method])];
+const usesAccount = (provider) => account(provider) !== undefined;
 
 const stateLabel = (provider) => {
   if (!provider.requires_credential) return "Sem credencial necessária";
@@ -54,7 +60,8 @@ function accessHint(provider) {
     case "openrouter": return "Sincronize o catálogo público sem chave. Para conversar, use uma chave mesmo nos modelos gratuitos.";
     case "openai": return "A API tem cobrança própria. Para usar seu plano do ChatGPT, conecte a conta no cartão ChatGPT.";
     case "chatgpt": return "Usa o seu plano do ChatGPT, sem chave de API. O limite do plano é o mesmo de outros aplicativos conectados.";
-    case "anthropic": return "Use uma chave da API da Anthropic. Assinaturas do Claude não fornecem créditos aqui.";
+    case "anthropic": return "Use uma chave da API da Anthropic. Para usar sua assinatura do Claude, veja o cartão Conta Claude.";
+    case "claude": return "Usa a sua assinatura pelo Claude Code oficial. O limite do plano é o mesmo dos outros aplicativos do Claude, e a Anthropic pode restringir este uso sem aviso.";
     case "gemini": return "Use uma chave da API Gemini. Cotas e cobrança dependem do projeto do Google.";
     case "ollama": return "Servidor Ollama local. A disponibilidade depende dos modelos instalados no servidor.";
     case "custom": return "Endpoint compatível com OpenAI. Confira a origem e as condições do serviço antes de enviar dados.";
@@ -75,7 +82,7 @@ export function providerCardMarkup(provider) {
       </span>
     </header>
     <div class="k-provider__status" aria-live="polite" data-provider-status></div>
-    ${usesAccount(provider) ? chatgptAccountMarkup() : provider.requires_credential ? `<form class="k-provider__credential" data-credential-form>
+    ${usesAccount(provider) ? account(provider)[0]() : provider.requires_credential ? `<form class="k-provider__credential" data-credential-form>
       <label for="credential-${id}">Chave de API</label>
       <div class="k-provider__actions">
         <input class="k-input" id="credential-${id}" name="secret" type="password" autocomplete="off"
@@ -220,7 +227,7 @@ function bindProviderCard(card, provider, isActive) {
     }
   });
 
-  if (usesAccount(provider)) bindChatGPTAccount(card, isActive, async (message) => {
+  if (usesAccount(provider)) account(provider)[1](card, isActive, async (message) => {
     // A conta mudou: testes e catálogos pedidos antes não valem mais.
     probeRevision += 1;
     refreshRevision += 1;
