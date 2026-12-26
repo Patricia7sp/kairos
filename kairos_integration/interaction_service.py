@@ -2077,14 +2077,13 @@ def _combined_cost(costs: list[InteractionCost]) -> InteractionCost:
     # Never present the known subset as the total when a round lacks pricing.
     if any(not _cost_is_present(cost) for cost in costs):
         return InteractionCost(status="unknown", source=costs[-1].source)
-    estimated = [cost.estimated_usd for cost in costs if cost.estimated_usd is not None]
-    actual = [cost.actual_usd for cost in costs if cost.actual_usd is not None]
-    return InteractionCost(
-        estimated_usd=sum(estimated) if estimated else None,
-        actual_usd=sum(actual) if actual else None,
-        status="estimated" if estimated else "actual",
-        source=costs[-1].source,
+    total = sum(
+        cost.actual_usd if cost.actual_usd is not None else cost.estimated_usd for cost in costs
     )
+    # Uma rodada estimada torna o total uma estimativa: "informado" valeria só para parte dele.
+    if any(cost.actual_usd is None for cost in costs):
+        return InteractionCost(estimated_usd=total, status="estimated", source=costs[-1].source)
+    return InteractionCost(actual_usd=total, status="actual", source=costs[-1].source)
 
 
 def _error_kind(error: ProviderError | InteractionServiceError | None) -> str | None:

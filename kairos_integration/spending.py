@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 from kairos_integration.cost_accounting import estimate_interaction_cost
@@ -61,9 +65,30 @@ class SpendingCall:
     call_id: int | None
 
 
+#: Fechamentos que o disco recusou, por arquivo. Valem para todo o processo: nenhuma
+#: chamada paga sai enquanto o total estiver abaixo do que já se sabe ter gasto.
+_unsaved: dict[Path, list[Callable[[], None]]] = {}
+_unsaved_lock = threading.Lock()
+
+
 class SpendingGuard:
     def __init__(self, store: SpendingStore) -> None:
         self._store = store
+
+    def _save_pending(self) -> None:
+        with _unsaved_lock:
+            waiting = _unsaved.get(self._store.path, [])
+            while waiting:
+                waiting[0]()
+                waiting.pop(0)
+
+    def _write(self, action: Callable[..., None], *args: Any) -> None:
+        try:
+            action(*args)
+        except (OSError, sqlite3.Error):
+            logger.exception("valor de uma chamada paga guardado para nova tentativa")
+            with _unsaved_lock:
+                _unsaved.setdefault(self._store.path, []).append(partial(action, *args))
 
     def open(
         self, ref: ProviderModelRef, price: ModelPrice, billing_mode: str, source: str
@@ -71,6 +96,7 @@ class SpendingGuard:
         if not is_metered(ref, price, billing_mode):
             return SpendingCall(ref, price, source, None)
         try:
+            self._save_pending()
             known = ref.provider in REPORTS_COST or None not in (price.prompt, price.completion)
             if not known and ref.provider not in self._store.policy().unpriced_providers:
                 raise _refusal(
@@ -106,37 +132,32 @@ class SpendingGuard:
     ) -> None:
         """Fecha a chamada com o valor informado, o calculado ou uma estimativa.
 
-        Nunca levanta: a resposta já existe, e o registro aberto continua lá.
+        Nunca levanta: a resposta já existe. Se o disco falhar, o valor espera em
+        memória e a próxima chamada paga só sai depois de gravá-lo.
         """
-        try:
-            self._close(call, usage, request, output, refused)
-        except (OSError, sqlite3.Error):
-            logger.exception("não foi possível registrar o valor de uma chamada paga")
-
-    def _close(
-        self,
-        call: SpendingCall,
-        usage: TokenUsage | None,
-        request: AdapterRequest,
-        output: str,
-        refused: bool,
-    ) -> None:
         charged = usage.cost_usd if usage is not None else None
         if call.call_id is None:
             if charged:
-                self._store.record_charge(call.ref.provider, call.ref.model, call.source, charged)
+                self._write(
+                    self._store.record_charge,
+                    call.ref.provider,
+                    call.ref.model,
+                    call.source,
+                    charged,
+                )
             return
         if charged is not None:
-            self._store.close_call(call.call_id, charged, "actual")
+            self._write(self._store.close_call, call.call_id, charged, "actual")
             return
         if usage is None:
             if refused and not output:
-                self._store.discard_call(call.call_id)
+                self._write(self._store.discard_call, call.call_id)
                 return
             # Interrompida antes do consumo chegar: o provedor cobra o que já gerou.
             usage = _guess_usage(request, output)
         cost = estimate_interaction_cost(call.price, usage, 1, None)
-        self._store.close_call(
+        self._write(
+            self._store.close_call,
             call.call_id,
             cost.estimated_usd,
             "unknown" if cost.estimated_usd is None else "estimated",

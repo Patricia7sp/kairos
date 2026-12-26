@@ -98,6 +98,10 @@ class SpendingPolicy:
             raise SpendingPolicyError("Fuso horário inválido.") from None
 
 
+#: Uma chamada aberta há mais tempo que isto não vai mais fechar: o processo caiu no meio.
+_ABANDONED_SECONDS = 3600
+
+
 @dataclass(frozen=True)
 class PeriodSpending:
     spent_usd: float
@@ -160,12 +164,16 @@ class SpendingStore:
         day = now.replace(hour=0, minute=0, second=0, microsecond=0)
         return day.timestamp(), day.replace(day=1).timestamp()
 
-    @staticmethod
-    def _period(db: sqlite3.Connection, start: float, limit: float | None) -> PeriodSpending:
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def _period(self, db: sqlite3.Connection, start: float, limit: float | None) -> PeriodSpending:
         row = db.execute(
             "SELECT COALESCE(SUM(amount_usd), 0) AS spent,"
-            " COALESCE(SUM(basis = 'unknown'), 0) AS unknown FROM calls WHERE at >= ?",
-            (start,),
+            " COALESCE(SUM(basis = 'unknown' OR (basis = 'pending' AND at < ?)), 0) AS unknown"
+            " FROM calls WHERE at >= ?",
+            (self._clock() - _ABANDONED_SECONDS, start),
         ).fetchone()
         return PeriodSpending(float(row["spent"]), limit, row["unknown"])
 

@@ -16,7 +16,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from kairos_integration import build_interaction_service, composition
-from kairos_integration.interaction_contract import InteractionEnvelope, InteractionServiceError
+from kairos_integration.interaction_contract import (
+    InteractionCost,
+    InteractionEnvelope,
+    InteractionServiceError,
+)
+from kairos_integration.interaction_service import _combined_cost
 from kairos_integration.spending import SpendingGuard, is_metered
 from kairos_providers import (
     CatalogOrigin,
@@ -193,6 +198,47 @@ def test_free_model_that_charged_anyway_is_recorded(tmp_path):
     call = guard.open(free, ModelPrice(), "api_key", "web")
     guard.close(call, TokenUsage(1, 1, cost_usd=0.3), request=REQUEST, output="", refused=False)
     assert store.report().today.spent_usd == 0.3
+
+
+def test_charge_the_disk_refused_is_saved_before_the_next_paid_call(tmp_path, monkeypatch):
+    store = SpendingStore(tmp_path)
+    store.save_policy(SpendingPolicy(daily_usd=0.5))
+    guard = SpendingGuard(store)
+    call = guard.open(PAID, PRICE, "api_key", "web")
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "_connect", lambda: (_ for _ in ()).throw(sqlite3.OperationalError()))
+        guard.close(call, TokenUsage(1, 1, cost_usd=0.6), request=REQUEST, output="", refused=False)
+        with pytest.raises(InteractionServiceError) as unavailable:
+            guard.open(PAID, PRICE, "api_key", "web")
+    assert unavailable.value.error_kind == "spending_unavailable"
+    # Outro serviço do mesmo processo também espera o valor, e então o teto vale.
+    with pytest.raises(InteractionServiceError) as reached:
+        SpendingGuard(SpendingStore(tmp_path)).open(PAID, PRICE, "api_key", "cron")
+    assert reached.value.error_kind == "spending_limit"
+    assert store.report().today.spent_usd == 0.6
+
+
+def test_call_left_open_by_a_crash_is_reported_as_unknown(tmp_path):
+    now = [1_800_000_000.0]
+    store = SpendingStore(tmp_path, clock=lambda: now[0])
+    store.open_call("openrouter", "acme/pago", "web")
+    assert store.report().month.unknown_calls == 0
+    now[0] += 2 * 3600
+    assert store.report().month.unknown_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("costs", "actual", "estimated"),
+    [
+        ([{"actual_usd": 0.4}, {"actual_usd": 0.1}], 0.5, None),
+        ([{"actual_usd": 0.4}, {"estimated_usd": 0.3}], None, 0.7),
+        ([{"actual_usd": 0.4}, {}], None, None),
+    ],
+)
+def test_turn_total_covers_every_round(costs, actual, estimated):
+    total = _combined_cost([InteractionCost(**cost) for cost in costs])
+    assert total.actual_usd == (None if actual is None else pytest.approx(actual))
+    assert total.estimated_usd == (None if estimated is None else pytest.approx(estimated))
 
 
 def test_unreadable_record_blocks_paid_calls_only(tmp_path):
