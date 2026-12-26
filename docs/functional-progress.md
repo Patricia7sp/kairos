@@ -427,6 +427,8 @@ publicação registradas no próximo checkpoint. Plano: `2026-09-12-chat-web-sea
 - Ciclo persiste respostas do modelo/resultados e reutiliza modelo, credencial e
   parâmetros congelados. Até quatro rodadas de execução/oito chamadas, depois pode
   haver resposta final sem ferramentas. Erro explícito para recurso desligado/limite.
+  Desde 2026-12-26, pedir mais de 5 fontes é ajustado a 5, e chamadas além da oitava são
+  recusadas uma a uma, sem encerrar o turno: o modelo responde com o que já obteve.
 - Consumo por rodada registrado sem duplicação, incluindo chamada interrompida;
   total acumulado separado do custo de cada resposta. Cancelamento durante gravação
   conclui transcript+contabilidade. Interrupção da busca/crash deixa resultado seguro

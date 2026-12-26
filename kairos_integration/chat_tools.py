@@ -189,9 +189,10 @@ def _arguments(raw: str) -> tuple[str, int]:
         raise ValueError("query")
     query.encode("utf-8")
     limit = value.get("max_results", 5)
-    if type(limit) is not int or not 1 <= limit <= 5:
+    if type(limit) is not int or limit < 1:
         raise ValueError("max_results")
-    return query, limit
+    # Pedir mais que o teto é comum em modelos menores; recusar gastaria a rodada.
+    return query, min(limit, 5)
 
 
 def _body_arguments(raw: str) -> dict[str, Any] | None:

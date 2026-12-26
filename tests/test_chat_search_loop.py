@@ -379,3 +379,25 @@ def test_cancel_during_followup_still_counts_started_provider_call(db, monkeypat
         assert metadata["turn_usage"]["total_tokens"] == 5
 
     asyncio.run(scenario())
+
+
+def test_calls_beyond_the_budget_are_refused_but_the_turn_still_answers(db, monkeypatch):
+    async def scenario():
+        async def search(call, execute=None):
+            return InteractionToolResult(call.id, '{"results":["fonte"]}')
+
+        mock = AsyncMock(side_effect=search)
+        monkeypatch.setattr("kairos_integration.interaction_service.execute_chat_tool", mock)
+        rounds = [
+            tool_round(*(f"a{i}" for i in range(6))),
+            tool_round(*(f"b{i}" for i in range(4))),
+        ]
+        gateway = RoundGateway([*rounds, answer_round()])
+        events = await collect(make_service(db, gateway), turn(web_search=True))
+        assert mock.await_count == 8
+        results = [e.tool_result for e in events if e.kind == "tool_result"]
+        assert [r.tool_call_id for r in results if r.is_error] == ["b2", "b3"]
+        assert gateway.requests[-1].tools == ()
+        assert events[-1].kind == "turn_end"
+
+    asyncio.run(scenario())
