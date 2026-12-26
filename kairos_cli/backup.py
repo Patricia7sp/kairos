@@ -25,6 +25,12 @@ from kairos_state.skill_writer import require_known_schema, skill_ledger_version
 
 _LOGGER = logging.getLogger(__name__)
 
+_SIDECARS = ("-wal", "-shm", "-journal")
+_STATE_SIDECARS = frozenset(f"state.db{suffix}" for suffix in _SIDECARS)
+_IDENTITY_SIDECARS = frozenset(f"identity.db{suffix}" for suffix in _SIDECARS)
+#: Nomes do home que o destino do backup nunca pode substituir.
+_DATABASE_NAMES = _STATE_SIDECARS | _IDENTITY_SIDECARS | {"state.db", "identity.db"}
+
 
 class BackupBoundaryError(Exception):
     """A entrada observada não pode ser arquivada como banco do home."""
@@ -32,6 +38,10 @@ class BackupBoundaryError(Exception):
 
 class PublicationSchemaAppeared(BackupBoundaryError):
     """A captura inicial deve ser descartada e repetida sob o lock v11."""
+
+
+class IdentitySnapshotError(Exception):
+    """`identity.db` não pôde ser copiado inteiro pelo SQLite."""
 
 
 def _database_entry(directory: int):
@@ -114,6 +124,40 @@ def _snapshot_database(directory, descriptor, chain, snapshot, *, snapshot_guard
     snapshot.chmod(os.fstat(descriptor).st_mode & 0o777)
 
 
+def _snapshot_identity(source_path: Path, snapshot: Path) -> None:
+    """Copia o banco de login pelo SQLite, que respeita a transação em andamento.
+
+    Abre em leitura e escrita porque só assim o SQLite desfaz a transação que uma
+    queda deixou pela metade; é o que o painel faria no próximo acesso. O arquivo
+    nunca é aberto por fora do SQLite: fechá-lo soltaria as travas do processo.
+    """
+    try:
+        mode = source_path.lstat().st_mode
+        if not stat.S_ISREG(mode):
+            raise IdentitySnapshotError
+        with (
+            closing(sqlite3.connect(f"{source_path.as_uri()}?mode=rw", uri=True)) as source,
+            closing(sqlite3.connect(snapshot)) as destination,
+        ):
+            source.backup(destination)
+        snapshot.chmod(mode & 0o777)
+    except (OSError, sqlite3.Error):
+        raise IdentitySnapshotError from None
+
+
+def _archive_entry(tar, path: Path, relative: Path, temporary: Path) -> int:
+    """Grava uma entrada do home e devolve quantos arquivos ela somou."""
+    if relative.as_posix() == "identity.db":
+        snapshot = temporary / "identity.db"
+        _snapshot_identity(path, snapshot)
+        tar.add(snapshot, arcname="identity.db", recursive=False)
+        return 1
+    if not path.is_file() and not (path.is_dir() and not path.is_symlink()):
+        return 0
+    tar.add(path, arcname=str(relative), recursive=False)
+    return int(path.is_file())
+
+
 def _archive_home_contents(
     home: Path, archive: Path, *, output, snapshot_guard, required_roots=()
 ) -> int:
@@ -150,7 +194,7 @@ def _archive_home_contents(
                     relative == root or root in relative.parents for root in required_roots
                 ):
                     continue
-                if relative.as_posix() in {"state.db-wal", "state.db-shm", "state.db-journal"}:
+                if relative.as_posix() in _STATE_SIDECARS | _IDENTITY_SIDECARS:
                     continue
                 if path == database:
                     if descriptor is None:
@@ -175,10 +219,7 @@ def _archive_home_contents(
                     continue
                 if descriptor is not None or decided:
                     check_archive()
-                if not path.is_file() and not (path.is_dir() and not path.is_symlink()):
-                    continue
-                tar.add(path, arcname=str(relative), recursive=False)
-                files += path.is_file()
+                files += _archive_entry(tar, path, relative, Path(temporary))
             check_archive()
         check_archive()
     return files
@@ -461,12 +502,7 @@ def run_backup(home: Path, args) -> int:
         if output:
             archive = Path(output).absolute()
             archive = archive.parent.resolve() / archive.name
-            if archive.name in {
-                "state.db",
-                "state.db-wal",
-                "state.db-shm",
-                "state.db-journal",
-            } and archive.parent.samefile(home):
+            if archive.name in _DATABASE_NAMES and archive.parent.samefile(home):
                 raise BackupBoundaryError
             fd, tmp_path = tempfile.mkstemp(prefix=".kairos-backup-", dir=archive.parent)
         else:
@@ -497,6 +533,25 @@ def run_backup(home: Path, args) -> int:
             "Confira state.db, os diretórios do home e o destino de saída. "
             "Corrija entradas inválidas antes de repetir; se houve alteração concorrente, "
             "tente novamente com o home estável.",
+            file=sys.stderr,
+        )
+        return 1
+    except IdentitySnapshotError:
+        _LOGGER.warning(
+            "backup_identity_refused",
+            extra={
+                "action": "backup",
+                "writer": "backup",
+                "phase": "archive",
+                "kind": "io",
+                "operation_id": None,
+                "reason": "identity_snapshot_failed",
+            },
+        )
+        print(
+            "kairos: não foi possível copiar identity.db, o banco de login; backup recusado. "
+            "Se o arquivo estiver danificado, mova-o para fora do home e recadastre a pessoa "
+            "com `kairos user create`. A entrada pelo token continua valendo.",
             file=sys.stderr,
         )
         return 1

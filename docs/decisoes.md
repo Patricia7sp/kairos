@@ -3521,6 +3521,11 @@ vinte códigos por dia. Quem alcança o painel e sabe o e-mail ainda pode atrapa
 esgotar os vinte códigos ou ocupar o intervalo de 60 s entre pedidos. O token cobre
 esses casos, inclusive com `identity.db` ilegível ou corrompido.
 
+**O backup leva o login.** `kairos backup` copia `identity.db` pela API do SQLite,
+como `state.db`, e deixa de fora os arquivos transitórios. Se o banco não puder ser
+copiado inteiro, o backup é recusado e a mensagem diz qual arquivo falhou: um backup
+que parecesse completo sem o login só revelaria o problema na restauração.
+
 **Sessão encerrada derruba o socket aberto** no próximo turno do chat ou evento do
 runtime. Um turno já em andamento termina, exceto em sessão vinculada a projeto: ali o
 acesso é conferido a cada evento, e a resposta para na hora.
