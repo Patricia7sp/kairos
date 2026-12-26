@@ -397,6 +397,8 @@ def test_calls_beyond_the_budget_are_refused_but_the_turn_still_answers(db, monk
         assert mock.await_count == 8
         results = [e.tool_result for e in events if e.kind == "tool_result"]
         assert [r.tool_call_id for r in results if r.is_error] == ["b2", "b3"]
+        answered = [m.tool_call_id for m in gateway.requests[-1].messages if m.role == "tool"]
+        assert answered == [f"a{i}" for i in range(6)] + [f"b{i}" for i in range(4)]
         assert gateway.requests[-1].tools == ()
         assert events[-1].kind == "turn_end"
 

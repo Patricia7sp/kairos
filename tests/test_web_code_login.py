@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 
 import pytest
 from starlette.testclient import TestClient
@@ -225,3 +226,41 @@ def test_assinatura_do_runtime_cai_com_a_sessao(client, mailbox, store, app_stat
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
     assert closed.value.code == 4401
+
+
+def test_saida_que_o_banco_nao_confirma_e_avisada_e_apaga_o_cookie(client, mailbox, monkeypatch):
+    sign_in(client, mailbox)
+
+    def busy(*_):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(IdentityStore, "logout", busy)
+    response = client.post("/api/auth/logout")
+    assert (response.status_code, response.json()) == (503, {"error": "session_not_revoked"})
+    assert "Max-Age=0" in response.headers["set-cookie"]
+
+
+def test_campo_com_nome_errado_nao_encerra_todas_as_sessoes(client, mailbox):
+    sign_in(client, mailbox)
+    response = client.post("/api/auth/sessions/revoke", json={"sessionId": "abc"})
+    assert response.status_code == 422
+    assert client.get("/api/auth/me").json()["authenticated"] is True
+
+
+def test_encerrar_um_aparelho_preserva_o_ticket_dos_outros(client, mailbox, store):
+    sign_in(client, mailbox)
+    ticket = client.post("/api/auth/ws-ticket").json()["ticket"]
+    assert client.post("/api/auth/sessions/revoke", json={"session_id": "outra"}).json() == {
+        "revoked": 0
+    }
+    other = TestClient(server.app)
+    other.post("/api/auth/login", json={"token": server.SESSION_TOKEN})
+    other.post("/api/auth/logout")
+    with client.websocket_connect(f"/ws/chat?token={ticket}") as ws:
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json() == {"type": "pong"}
+
+
+def test_token_fora_do_ascii_e_recusado_sem_erro_interno(client):
+    assert client.post("/api/auth/login", json={"token": "inválido"}).status_code == 401
+    assert client.get("/api/auth/me?token=inválido").json()["authenticated"] is False

@@ -270,9 +270,10 @@ def _consume_ws_ticket(ticket: str | None) -> str | None:
     return credential if deadline > now else None
 
 
-def _revoke_ws_tickets() -> None:
+def _revoke_ws_tickets(credential: str) -> None:
     with _WS_TICKETS_LOCK:
-        _WS_TICKETS.clear()
+        for ticket in [t for t, (_, owner) in _WS_TICKETS.items() if owner == credential]:
+            del _WS_TICKETS[ticket]
 
 
 # `/api/health` fica aberto: é o que `kairos doctor` e o healthcheck do
@@ -302,7 +303,10 @@ _OPEN_PATHS = frozenset(
 
 def _token_ok(supplied: str | None) -> bool:
     """Compara em tempo constante — `==` em segredo vaza por timing."""
-    return bool(supplied) and compare_digest(supplied, SESSION_TOKEN)
+    # Em bytes: `compare_digest` recusa texto fora do ASCII, e isso viraria erro 500.
+    return bool(supplied) and compare_digest(
+        supplied.encode("utf-8", "surrogatepass"), SESSION_TOKEN.encode("utf-8", "surrogatepass")
+    )
 
 
 def credential_ok(connection, supplied: str | None) -> bool:
@@ -1776,14 +1780,23 @@ def _secure_session_cookie(request: Request) -> bool:
 
 
 @app.post("/api/auth/logout")
-async def logout(request: Request, response: Response):
-    if await asyncio.to_thread(_autenticado, request):
-        _revoke_ws_tickets()
-        await asyncio.to_thread(close_session, request.app, _credencial(request))
+async def logout(request: Request):
+    credential = _credencial(request)
+    closed = True
+    if credential:
+        _revoke_ws_tickets(credential)
+        if not _token_ok(credential):
+            closed = await asyncio.to_thread(close_session, request.app, credential)
+    response = (
+        JSONResponse({"authenticated": False})
+        if closed
+        else JSONResponse({"error": "session_not_revoked"}, status_code=503)
+    )
+    # O navegador esquece a credencial mesmo quando o servidor não pôde encerrá-la.
     response.delete_cookie(
         SESSION_COOKIE, path="/", secure=_secure_session_cookie(request), httponly=True
     )
-    return {"authenticated": False}
+    return response
 
 
 @app.post("/api/auth/ws-ticket")

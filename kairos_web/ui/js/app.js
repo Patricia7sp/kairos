@@ -7,7 +7,7 @@
  */
 
 import { icons } from "./icons.js";
-import { aplicarTema, temaAtual } from "./ui.js";
+import { aplicarTema, temaAtual, toast } from "./ui.js";
 import { dashboardView } from "./views/dashboard.js";
 import { assistantView } from "./views/assistant.js";
 import { vozView } from "./views/voz.js";
@@ -210,12 +210,12 @@ async function sair() {
   disposeView();
   removeEventListener("resize", ajustarMenuAoRedimensionar);
   removeEventListener("hashchange", navegar);
-  try {
-    await api.logout();
-  } finally {
-    // Mesmo se o servidor não responder, a sessão desta aba acabou: manter a
-    // interface montada daria a impressão de continuar autenticado.
-    montarLogin(await api.quemSou().then((s) => s.code_login === true, () => false));
+  const encerrada = await api.logout().then(() => true, () => false);
+  // Mesmo se o servidor não responder, a sessão desta aba acabou: manter a
+  // interface montada daria a impressão de continuar autenticado.
+  montarLogin(await api.quemSou().then((s) => s.code_login === true, () => false));
+  if (!encerrada) {
+    toast("O servidor não confirmou a saída. Entre de novo e encerre este aparelho em Ajustes.", "erro");
   }
 }
 

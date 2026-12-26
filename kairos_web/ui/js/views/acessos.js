@@ -44,7 +44,7 @@ export async function acessosCard(raiz, { signal }) {
         <li><span>${esc(aparelho(s.device))}${s.current ? " (este)" : ""}<br>
           <small>Último uso: ${quando(s.last_seen_at)}</small></span>
           <button class="k-btn k-btn--ghost" type="button" data-encerrar="${esc(s.id)}"
-            aria-label="Encerrar ${esc(aparelho(s.device))}${s.current ? ", este aparelho" : ""}">Encerrar</button></li>`).join("")
+            aria-label="Encerrar ${esc(aparelho(s.device))}${s.current ? ", este aparelho" : `, usado em ${quando(s.last_seen_at)}`}">Encerrar</button></li>`).join("")
         || "<li>Nenhum aparelho entrou com código.</li>"}</ul>
       ${dados.sessions.length ? '<button class="k-btn" type="button" data-encerrar="">Sair de todos os aparelhos</button>' : ""}
       <details><summary>Histórico de acesso</summary>

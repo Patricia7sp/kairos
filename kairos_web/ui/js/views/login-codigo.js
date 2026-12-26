@@ -35,11 +35,11 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
     </form>
     <form class="k-login__form" data-passo="codigo" novalidate hidden>
       <h2>Digite o código</h2>
-      <p class="k-login__ajuda" data-enviado></p>
+      <p class="k-login__ajuda" id="k-login-enviado" data-enviado></p>
       <label class="k-field">
         <span class="k-label">Código</span>
         <input class="k-input k-login__codigo" type="text" name="codigo" inputmode="numeric"
-               autocomplete="one-time-code" maxlength="6" required aria-describedby="k-login-codigo-aviso">
+               autocomplete="one-time-code" maxlength="12" required aria-describedby="k-login-enviado k-login-codigo-aviso">
       </label>
       <button class="k-btn k-btn--primary k-login__enviar" type="submit">Entrar</button>
       <button class="k-btn k-btn--ghost" type="button" data-reenviar>Reenviar código</button>
@@ -58,16 +58,24 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
   const reenviar = raiz.querySelector("[data-reenviar]");
   // Celular descarta a aba enquanto a pessoa lê o e-mail: sem guardar o pedido, o
   // código recebido não serviria mais. Ele não abre nada sem o código.
-  let { pedido = "", destino = "", validade = 0 } = lerPedido();
+  let { pedido = "", destino = "", validade = 0, liberado = 0 } = lerPedido();
   let relogio;
 
   const avisar = (texto) => {
     aviso.textContent = texto;
     aviso.hidden = !texto;
+    for (const campo of [email, codigo]) campo.toggleAttribute("aria-invalid", false);
+  };
+  const recusar = (campo, texto) => {
+    avisar(texto);
+    campo.setAttribute("aria-invalid", "true");
+    campo.focus();
   };
   const mostrar = (nome) => {
     passo("email").hidden = nome !== "email";
     passo("codigo").hidden = nome !== "codigo";
+    // O aviso acompanha o campo que ele manda corrigir.
+    passo(nome).querySelector(".k-field").after(aviso);
     (nome === "email" ? email : codigo).focus();
   };
   const aguardar = (segundos) => {
@@ -77,7 +85,9 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
       const resta = Math.ceil((fim - Date.now()) / 1000);
       reenviar.disabled = resta > 0;
       reenviar.textContent = resta > 0 ? `Reenviar código em ${resta} s` : "Reenviar código";
-      if (resta <= 0 || !raiz.isConnected) clearInterval(relogio);
+      if (resta > 0 && raiz.isConnected) return;
+      clearInterval(relogio);
+      espera.textContent = "Você já pode reenviar o código.";
     };
     relogio = setInterval(pintar, 1000);
     pintar();
@@ -107,7 +117,8 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
       pedido = resposta.challenge;
       destino = para;
       validade = Date.now() + resposta.expires_in * 1000;
-      guardarPedido({ pedido, destino, validade });
+      liberado = Date.now() + resposta.resend_after * 1000;
+      guardarPedido({ pedido, destino, validade, liberado });
       explicar();
       codigo.value = "";
       mostrar("codigo");
@@ -121,7 +132,7 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
           mostrar("codigo");
           aguardar(segundos);
         }
-      } else if (erro.status === 422) avisar("Informe um e-mail válido.");
+      } else if (erro.status === 422) recusar(email, "Informe um e-mail válido.");
       else if (erro.status === 503) avisar("O envio de códigos está indisponível. Entre com o token de acesso.");
       else avisar(FALHA);
     }
@@ -131,8 +142,7 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
     ev.preventDefault();
     const para = email.value.trim().toLowerCase();
     if (!para) {
-      avisar("Informe seu e-mail.");
-      email.focus();
+      recusar(email, "Informe seu e-mail.");
       return;
     }
     void ocupado(passo("email").querySelector("[type=submit]"), "Enviando…", () => pedir(para));
@@ -141,8 +151,7 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
     ev.preventDefault();
     const valor = codigo.value.replace(/\D/g, "");
     if (valor.length !== 6) {
-      avisar("O código tem seis dígitos.");
-      codigo.focus();
+      recusar(codigo, "O código tem seis dígitos.");
       return;
     }
     void ocupado(passo("codigo").querySelector("[type=submit]"), "Verificando…", async () => {
@@ -152,7 +161,8 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
         guardarPedido(null);
         aoEntrar();
       } catch (erro) {
-        avisar(erro.status === 401 ? "Código incorreto ou vencido. Confira ou peça outro." : FALHA);
+        if (erro.status === 401) recusar(codigo, "Código incorreto ou vencido. Confira ou peça outro.");
+        else avisar(FALHA);
         codigo.focus();
         codigo.select();
       }
@@ -173,8 +183,10 @@ export function loginPorCodigo(raiz, { aoEntrar, usarToken }) {
     mostrar("email");
   });
   raiz.querySelector("[data-usar-token]").addEventListener("click", usarToken);
+  mostrar("email");
   if (pedido) {
     explicar();
     mostrar("codigo");
+    if (liberado > Date.now()) aguardar((liberado - Date.now()) / 1000);
   }
 }

@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import tempfile
 import time
 import uuid
@@ -166,34 +167,43 @@ class IdentityStore:
     # --- infraestrutura ---
 
     def _connect(self) -> sqlite3.Connection:
-        # Nasce 0600: criar e só depois restringir deixaria uma janela legível.
-        descriptor = os.open(self._path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            os.fchmod(descriptor, 0o600)
-        finally:
-            os.close(descriptor)
+        # O banco nunca é aberto por fora do SQLite: em POSIX, fechar qualquer
+        # descritor do arquivo solta as travas que o processo tem sobre ele.
+        self._create_private(self._path, b"")
+        status = self._path.lstat()
+        if not stat.S_ISREG(status.st_mode):
+            raise OSError("identity.db não é um arquivo comum")
+        if stat.S_IMODE(status.st_mode) != 0o600:
+            self._path.chmod(0o600)
         db = sqlite3.connect(self._path, timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(_SCHEMA)
         return db
 
+    def _create_private(self, path: Path, content: bytes) -> None:
+        """Cria o arquivo 0600 já completo, se ainda não existir.
+
+        O nome definitivo só aparece no fim: uma queda no meio da escrita deixaria
+        uma chave vazia e o login travado.
+        """
+        if path.exists():
+            return
+        descriptor, temporary = tempfile.mkstemp(prefix=".identity-", dir=self._home)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            with suppress(FileExistsError):
+                os.link(temporary, path)
+        finally:
+            os.unlink(temporary)
+
     def _key(self) -> bytes:
         """Chave do HMAC dos códigos: seis dígitos sem chave cairiam por força bruta."""
         path = self._home / "identity.key"
-        if not path.exists():
-            # O arquivo só ganha o nome definitivo completo: uma queda no meio da
-            # escrita deixaria uma chave vazia e o login travado.
-            descriptor, temporary = tempfile.mkstemp(prefix=".identity-", dir=self._home)
-            try:
-                with os.fdopen(descriptor, "wb") as stream:
-                    stream.write(secrets.token_bytes(32))
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                with suppress(FileExistsError):
-                    os.link(temporary, path)
-            finally:
-                os.unlink(temporary)
+        self._create_private(path, secrets.token_bytes(32))
         key = path.read_bytes()
         if len(key) != 32:
             raise RuntimeError("identity.key inválida")
@@ -419,6 +429,8 @@ class IdentityStore:
         ).rowcount
 
     def logout(self, token: str) -> bool:
+        if not self._path.exists():
+            return False
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(

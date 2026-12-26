@@ -1,7 +1,10 @@
 """Login por código: uso único, prazos, limites, sessões e sigilo do que é gravado."""
 
+import contextlib
 import sqlite3
 import stat
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -308,3 +311,29 @@ def test_entrar_num_aparelho_nao_inutiliza_o_codigo_do_outro(store, ana, clock):
     assert store.verify_code(phone.challenge, phone.code)
     assert store.verify_code(phone.challenge, phone.code) is None
     assert store.verify_code(computer.challenge, computer.code)
+
+
+def test_outra_operacao_do_processo_nao_solta_a_trava_do_banco(store, ana):
+    """Em POSIX, fechar um descritor do arquivo soltaria a trava da transação aberta."""
+    script = (
+        "import sqlite3, sys; db = sqlite3.connect(sys.argv[1], timeout=0);"
+        "db.execute('BEGIN IMMEDIATE')"
+    )
+    with contextlib.closing(store._connect()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        assert store.active_user() == ana
+        other = subprocess.run(
+            [sys.executable, "-c", script, str(store._path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    assert "database is locked" in other.stderr
+
+
+def test_banco_apontando_para_outro_arquivo_e_recusado(store, tmp_path):
+    (tmp_path / "alheio").write_bytes(b"")
+    (tmp_path / "identity.db").symlink_to(tmp_path / "alheio")
+    with pytest.raises(OSError, match="arquivo comum"):
+        store.create_user(EMAIL, "Ana", "owner")

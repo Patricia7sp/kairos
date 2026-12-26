@@ -32,6 +32,8 @@ it("pede o código, aceita espaços e entra", async () => {
   expectRequest(0, "POST", "/api/auth/code", { email: "ana@exemplo.org", previous: "" });
   expect(document.activeElement).toBe(codigo);
   http.mockResolvedValueOnce(json({ authenticated: true }));
+  // Colar com espaço não pode perder dígitos.
+  expect(codigo.maxLength).toBeGreaterThanOrEqual("123 456".length);
   codigo.value = "123 456";
   enviar("codigo");
   await vi.waitFor(() => expect(aoEntrar).toHaveBeenCalledOnce());
@@ -45,6 +47,7 @@ it("código recusado mantém o passo e permite corrigir", async () => {
   codigo.value = "000000";
   enviar("codigo");
   await vi.waitFor(() => expect(el("#k-login-codigo-aviso").textContent).toContain("incorreto"));
+  expect(codigo.getAttribute("aria-invalid")).toBe("true");
   expect(visivel("codigo")).toBe(true);
   expect(aoEntrar).not.toHaveBeenCalled();
 });
@@ -114,6 +117,7 @@ it("recarregar a página conserva o código já enviado até ele vencer", async 
   const { aoEntrar, codigo } = abrir();
   expect(visivel("codigo")).toBe(true);
   expect(document.activeElement).toBe(codigo);
+  expect(el<HTMLButtonElement>("[data-reenviar]").disabled).toBe(true);
   http.mockResolvedValueOnce(json({ authenticated: true }));
   codigo.value = "123456";
   enviar("codigo");

@@ -3522,7 +3522,8 @@ esgotar os vinte códigos ou ocupar o intervalo de 60 s entre pedidos. O token c
 esses casos, inclusive com `identity.db` ilegível ou corrompido.
 
 **Sessão encerrada derruba o socket aberto** no próximo turno do chat ou evento do
-runtime. Um turno já em andamento termina.
+runtime. Um turno já em andamento termina, exceto em sessão vinculada a projeto: ali o
+acesso é conferido a cada evento, e a resposta para na hora.
 
 **Nos testes, o código é lido de um correio local** (`qa/correio.js`), pelo mesmo
 SMTP da produção. Não existe código fixo nem desvio no servidor.

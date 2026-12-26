@@ -13,7 +13,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from kairos_security.web_identity import (
     IdentityStore,
@@ -47,9 +47,14 @@ def session_user(app, credential: str | None) -> WebUser | None:
         return None
 
 
-def close_session(app, credential: str | None) -> None:
-    if session_user(app, credential):
+def close_session(app, credential: str) -> bool:
+    """`False` quando o banco não confirmou o fim da sessão, que pode continuar valendo."""
+    try:
         IdentityStore(_home(app)).logout(credential)
+    except _STORE_ERRORS as error:
+        logger.error("session_not_revoked error_type=%s", type(error).__name__)
+        return False
+    return True
 
 
 def _email_adapter(home: Path):
@@ -93,17 +98,22 @@ def _store_unavailable(error: Exception) -> JSONResponse:
     return JSONResponse({"error": "code_login_unavailable"}, 503, _NO_STORE)
 
 
-class CodeBody(BaseModel):
+class _Body(BaseModel):
+    # Um campo com o nome errado seria ignorado, e revogar uma sessão viraria revogar todas.
+    model_config = ConfigDict(extra="forbid")
+
+
+class CodeBody(_Body):
     email: str = Field(max_length=254)
     previous: str = Field(default="", max_length=128)
 
 
-class VerifyBody(BaseModel):
+class VerifyBody(_Body):
     challenge: str = Field(max_length=128)
     code: str = Field(max_length=16)
 
 
-class RevokeBody(BaseModel):
+class RevokeBody(_Body):
     session_id: str | None = Field(default=None, max_length=64)
 
 
@@ -206,13 +216,9 @@ def _session_list(request: Request) -> JSONResponse:
 @router.post("/api/auth/sessions/revoke")
 def revoke_sessions(body: RevokeBody, request: Request):
     """Sem `session_id`, encerra todas as sessões, inclusive a atual."""
-    from kairos_web.server import _revoke_ws_tickets
-
     try:
         store, user, _ = _account(request)
         count = store.revoke_sessions(user.id, body.session_id) if user else 0
     except _STORE_ERRORS as error:
         return _store_unavailable(error)
-    if count:
-        _revoke_ws_tickets()
     return JSONResponse({"revoked": count}, headers=_NO_STORE)
