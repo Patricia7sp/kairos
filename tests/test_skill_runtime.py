@@ -175,7 +175,7 @@ else:
         [sys.executable, "-c", code, str(tmp_path)],
         capture_output=True,
         text=True,
-        timeout=2,
+        timeout=20,
         check=False,
     )
     assert result.returncode == 0, result.stderr

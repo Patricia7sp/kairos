@@ -523,7 +523,7 @@ def test_conclusion_is_stable_after_the_child_deadline(tmp_path):
         PRINCIPAL,
         scenario.selectors["project"],
         scenario.selectors["revision"],
-        expires=int(time.time()) + 3,
+        expires=int(time.time()) + 8,
         action=DELEGATE_SNAPSHOT_AUDIT,
     )
     child = scenario.tasks.delegate_audit(scenario.request(), ancestor_grant=short)

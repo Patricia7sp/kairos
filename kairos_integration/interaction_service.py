@@ -90,6 +90,10 @@ __all__ = ["InteractionService"]
 
 logger = logging.getLogger(__name__)
 
+#: Tetos de um turno do Chat. Ao atingi-los, o modelo recebe uma última chamada, sem ferramentas.
+MAX_TOOL_ROUNDS = 4
+MAX_TOOL_CALLS = 8
+
 
 async def _finish_provider_stream(
     provider_stream: AsyncIterator[ProviderEvent],
@@ -1025,7 +1029,7 @@ class InteractionService:
                     "as ferramentas estão desligadas para este turno",
                     retryable=False,
                 )
-            elif tool_rounds >= 4 or len(executed_calls) + len(accumulator.tool_calls) > 8:
+            elif tool_rounds >= MAX_TOOL_ROUNDS or len(executed_calls) >= MAX_TOOL_CALLS:
                 limit_error = InteractionServiceError(
                     "tool_limit",
                     "limite de ferramentas deste turno atingido",
@@ -1051,7 +1055,11 @@ class InteractionService:
             request = replace(
                 request,
                 messages=self._request_messages(envelope.conversation_id),
-                tools=(turn_tools if tool_rounds < 4 and len(executed_calls) < 8 else ()),
+                tools=(
+                    turn_tools
+                    if tool_rounds < MAX_TOOL_ROUNDS and len(executed_calls) < MAX_TOOL_CALLS
+                    else ()
+                ),
             )
             accumulator = TurnAccumulator()
 
@@ -1121,6 +1129,11 @@ class InteractionService:
         for call in calls:
             if limit_error is not None:
                 result = _tool_error(call.id, limit_error.message)
+            elif len(executed_calls) >= MAX_TOOL_CALLS:
+                # O excedente não derruba o turno: o modelo ainda responde com o que obteve.
+                result = _tool_error(
+                    call.id, "limite de ferramentas atingido; responda com os resultados já obtidos"
+                )
             elif call.name not in enabled_names:
                 result = _tool_error(call.id, "ferramenta não habilitada para este turno")
             else:
