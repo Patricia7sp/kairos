@@ -27,9 +27,10 @@ _headers = {"Cache-Control": "no-store"}
 
 
 def browser_operator(request):
-    from kairos_web.server import SESSION_COOKIE, _token_ok
+    from kairos_web.server import SESSION_COOKIE, credential_ok
 
-    return WEB_PROJECT_OPERATOR if _token_ok(request.cookies.get(SESSION_COOKIE)) else None
+    credential = request.cookies.get(SESSION_COOKIE)
+    return WEB_PROJECT_OPERATOR if credential_ok(request, credential) else None
 
 
 def _configured_origin():

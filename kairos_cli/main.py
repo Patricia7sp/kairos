@@ -525,6 +525,9 @@ def _extra_args(  # noqa: PLR0912, PLR0915 - dispatcher de argumentos por comand
         parser.add_argument(
             "--reveal", action="store_true", help="Imprime o token inteiro (pense antes)"
         )
+    elif command == "user" and subcommand == "create":
+        parser.add_argument("--email", required=True, help="E-mail que recebe o código")
+        parser.add_argument("--name", required=True, help="Nome da pessoa")
     elif command == "auth" and subcommand == "migrate":
         parser.add_argument(
             "--confirm-remove-plaintext",

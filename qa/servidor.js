@@ -5,6 +5,7 @@ const { join, resolve } = require('node:path');
 const { once } = require('node:events');
 const { createInterface } = require('node:readline');
 const { test: base, expect } = require('@playwright/test');
+const { abrirCorreio } = require('./correio');
 
 const cwd = resolve(__dirname, '..');
 const bin = join(cwd, '.venv/bin');
@@ -15,7 +16,8 @@ const test = base.extend({
   chatLocal: [false, { option: true }],
   modeloPadrao: ['openrouter/free', { option: true }],
   skills: [{}, { option: true }],
-  painel: async ({ page, chatLocal, modeloPadrao, skills }, use, info) => {
+  loginPorCodigo: [false, { option: true }],
+  painel: async ({ page, chatLocal, modeloPadrao, skills, loginPorCodigo }, use, info) => {
     const erros = [];
     const registrar = mensagem => erros.push([page.url(), mensagem]);
     page.on('pageerror', e => registrar(e.message));
@@ -35,6 +37,7 @@ const test = base.extend({
     };
     let servidor;
     let runtime;
+    let correio;
     const saida = [];
     let concluido = false;
     try {
@@ -68,6 +71,20 @@ const test = base.extend({
         await writeFile(env.KAIROS_VAULT_PASSPHRASE_FILE, require('node:crypto').randomUUID(), { mode: 0o600 });
         await writeFile(join(home, 'config.yaml'), `provider: openrouter\nmodel: ${modeloPadrao}\n`);
       }
+      if (loginPorCodigo) {
+        correio = await abrirCorreio();
+        execFileSync(python, [...cli, 'user', 'create', '--email', 'qa@exemplo.org', '--name', 'Kairos QA Agent'], { cwd, env });
+        execFileSync(python, ['-c', `
+import sys
+from pathlib import Path
+from kairos_gateway.adapters.config import load_config, save_config, save_platform_secret
+home, porta = Path(sys.argv[1]), int(sys.argv[2])
+doc = load_config(home)
+doc["email"].update(enabled=True, smtp_host="127.0.0.1", smtp_port=porta, tls=False, from_addr="kairos@exemplo.org")
+save_config(home, doc)
+save_platform_secret(home, "email", "sintetica")
+`, home, String(correio.porta)], { cwd, env });
+      }
       servidor = spawn(python, [
         '-m', 'uvicorn', chatLocal ? 'qa.chat_app:app' : 'kairos_web.server:app', '--host', '127.0.0.1', '--port', '0',
         '--no-access-log',
@@ -85,8 +102,14 @@ const test = base.extend({
         }
       });
       await page.goto(url);
-      await page.locator('[name=token]').fill(token);
-      await page.getByRole('button', { name: 'Entrar' }).click();
+      if (correio) {
+        await page.locator('[name=email]').fill('qa@exemplo.org');
+        await page.screenshot({ path: info.outputPath('login-email.png') });
+        await page.getByRole('button', { name: 'Enviar código' }).click();
+        await page.locator('[name=codigo]').fill(await correio.codigo());
+        await page.screenshot({ path: info.outputPath('login-codigo.png') });
+      } else await page.locator('[name=token]').fill(token);
+      await page.getByRole('button', { name: 'Entrar', exact: true }).click();
       await expect(page.locator('nav [aria-current=page]')).toHaveCount(1);
       expect((await page.context().cookies()).some(c => c.httpOnly)).toBe(true);
       await use({ page, erros });
@@ -94,6 +117,7 @@ const test = base.extend({
       expect(erros).toEqual([]);
       concluido = true;
     } finally {
+      await correio?.fechar();
       if (servidor?.pid && servidor.exitCode === null && !servidor.signalCode) {
         const saiu = once(servidor, 'close');
         servidor.kill();

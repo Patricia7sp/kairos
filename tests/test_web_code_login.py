@@ -1,0 +1,166 @@
+"""Login por código no servidor real: do pedido à sessão encerrada."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from kairos_gateway.service import SendResult
+from kairos_security.web_identity import IdentityStore
+from kairos_web import identity_api, server
+
+EMAIL = "ana@exemplo.org"
+
+
+class Mailbox:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, target, payload):
+        self.sent.append((target, payload))
+        return SendResult(ok=True)
+
+    @property
+    def code(self):
+        return re.search(r"\b\d{6}\b", self.sent[-1][1])[0]
+
+
+@pytest.fixture
+def mailbox(monkeypatch):
+    box = Mailbox()
+    monkeypatch.setattr(identity_api, "_email_adapter", lambda _home: box)
+    return box
+
+
+@pytest.fixture
+def store(tmp_path, app_state_patcher):
+    app_state_patcher.set(server.app.state, "kairos_home", tmp_path)
+    store = IdentityStore(tmp_path)
+    store.create_user(EMAIL, "Ana", "owner")
+    return store
+
+
+@pytest.fixture
+def client(store, mailbox):
+    client = TestClient(server.app)
+    yield client
+    client.close()
+
+
+def sign_in(client, mailbox):
+    challenge = client.post("/api/auth/code", json={"email": EMAIL}).json()["challenge"]
+    response = client.post("/api/auth/verify", json={"challenge": challenge, "code": mailbox.code})
+    assert response.status_code == 200, response.text
+    return response
+
+
+def test_codigo_recebido_abre_uma_sessao_que_vale_nas_rotas_protegidas(client, mailbox):
+    assert client.get("/api/auth/sessions").status_code == 401
+    response = sign_in(client, mailbox)
+    cookie = response.headers["set-cookie"]
+    assert "HttpOnly" in cookie
+    assert "SameSite=lax" in cookie
+    assert "Max-Age=2592000" in cookie
+    assert server.SESSION_TOKEN not in cookie
+    assert mailbox.sent[0][0] == f"email:{EMAIL}"
+    assert client.get("/api/auth/me").json()["authenticated"] is True
+    (session,) = client.get("/api/auth/sessions").json()["sessions"]
+    assert session["current"] is True
+
+
+def test_assistente_aceita_a_sessao_por_codigo(client, mailbox):
+    denied = client.get("/api/assistant/projects").status_code
+    sign_in(client, mailbox)
+    assert denied == 401
+    assert client.get("/api/assistant/projects").status_code != 401
+
+
+def test_email_desconhecido_recebe_a_mesma_resposta_e_nenhum_envio(client, mailbox):
+    known = client.post("/api/auth/code", json={"email": EMAIL})
+    unknown = client.post("/api/auth/code", json={"email": "bia@exemplo.org"})
+    assert (known.status_code, known.json().keys()) == (unknown.status_code, unknown.json().keys())
+    assert len(mailbox.sent) == 1
+
+
+def test_codigo_errado_e_registrado_sem_vazar_o_valor(client, mailbox, tmp_path):
+    challenge = client.post("/api/auth/code", json={"email": EMAIL}).json()["challenge"]
+    wrong = "000000" if mailbox.code != "000000" else "111111"
+    response = client.post("/api/auth/verify", json={"challenge": challenge, "code": wrong})
+    assert (response.status_code, response.json()) == (401, {"error": "invalid_code"})
+    assert "set-cookie" not in response.headers
+    journal = "".join(p.read_text() for p in (tmp_path / "logs" / "security").glob("*.jsonl"))
+    assert "login_code_invalid" in journal
+    for secret in (wrong, mailbox.code, challenge, EMAIL):
+        assert secret not in journal
+
+
+def test_pedido_repetido_diz_quanto_esperar(client, mailbox):
+    client.post("/api/auth/code", json={"email": EMAIL})
+    response = client.post("/api/auth/code", json={"email": EMAIL})
+    assert response.status_code == 429
+    assert 0 < response.json()["retry_after"] <= 60
+    assert len(mailbox.sent) == 1
+
+
+@pytest.mark.parametrize("missing", ["user", "channel"])
+def test_sem_pessoa_ou_sem_canal_so_o_token_e_oferecido(client, store, monkeypatch, missing):
+    assert client.get("/api/auth/me").json()["code_login"] is True
+    if missing == "user":
+        store.deactivate_user(store.active_user().id)
+    else:
+        monkeypatch.setattr(identity_api, "_email_adapter", lambda _home: None)
+    assert client.get("/api/auth/me").json()["code_login"] is False
+    assert client.post("/api/auth/code", json={"email": EMAIL}).status_code == 503
+    login = client.post("/api/auth/login", json={"token": server.SESSION_TOKEN})
+    assert login.status_code == 200
+    assert client.get("/api/auth/me").json()["authenticated"] is True
+
+
+def test_falha_no_envio_vai_ao_log_sem_destino_nem_codigo(client, mailbox, monkeypatch, caplog):
+    monkeypatch.setattr(
+        mailbox, "send", lambda *_: SendResult(ok=False, retryable=False, error_kind="auth")
+    )
+    assert client.post("/api/auth/code", json={"email": EMAIL}).status_code == 202
+    assert "login_code_delivery_failed reason=auth" in caplog.text
+    assert EMAIL not in caplog.text
+
+
+def test_sair_encerra_a_sessao_no_servidor(client, mailbox):
+    sign_in(client, mailbox)
+    cookie = client.cookies[server.SESSION_COOKIE]
+    client.post("/api/auth/logout")
+    client.cookies.clear()
+    client.cookies.set(server.SESSION_COOKIE, cookie)
+    assert client.get("/api/auth/me").json()["authenticated"] is False
+
+
+def test_encerrar_todos_derruba_a_sessao_e_o_ticket_mas_nao_o_token(client, mailbox):
+    sign_in(client, mailbox)
+    ticket = client.post("/api/auth/ws-ticket").json()["ticket"]
+    assert client.post("/api/auth/sessions/revoke", json={}).json() == {"revoked": 1}
+    assert client.get("/api/sessions").status_code == 401
+    with (
+        pytest.raises(WebSocketDisconnect) as closed,
+        client.websocket_connect(f"/ws/chat?token={ticket}") as ws,
+    ):
+        ws.receive_text()
+    assert closed.value.code == 4401
+    client.cookies.clear()
+    by_token = client.get("/api/sessions", headers={server.TOKEN_HEADER: server.SESSION_TOKEN})
+    assert by_token.status_code != 401
+
+
+def test_socket_aberto_nao_aceita_mensagem_depois_de_a_sessao_ser_encerrada(client, mailbox, store):
+    sign_in(client, mailbox)
+    ticket = client.post("/api/auth/ws-ticket").json()["ticket"]
+    with client.websocket_connect(f"/ws/chat?token={ticket}") as ws:
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json() == {"type": "pong"}
+        store.revoke_sessions(store.active_user().id)
+        ws.send_json({"type": "message", "session_id": "conv-1", "content": "oi"})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    assert closed.value.code == 4401

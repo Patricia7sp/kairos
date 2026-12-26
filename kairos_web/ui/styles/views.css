@@ -94,6 +94,8 @@
   padding: var(--k-space-7) var(--k-space-6); background: var(--k-surface);
 }
 .k-login__form { width: min(24rem, 100%); margin: auto; display: grid; gap: var(--k-space-4); }
+.k-login__form[hidden] { display: none; }
+.k-login__codigo { font-size: var(--k-size-lg); letter-spacing: .4em; text-align: center; }
 .k-login__ajuda { color: var(--k-text-2); font-size: var(--k-size-sm); }
 .k-login__ajuda code { background: var(--k-surface-2); padding: 1px 5px; border-radius: var(--k-radius-sm); }
 .k-login__erro {
@@ -430,3 +432,10 @@
 [data-timing][hidden], [data-job-history][hidden] { display: none; }
 .k-chat--protected { grid-template-columns: minmax(0, 1fr); }
 .k-chat--protected [hidden] { display: none; }
+
+/* --- ajustes: aparelhos conectados -------------------------------------- */
+
+[data-acessos]:not([hidden]) { margin-top: var(--k-space-5); display: grid; gap: var(--k-space-3); justify-items: start; }
+[data-acessos] > .k-acessos { width: 100%; }
+.k-acessos { list-style: none; padding: 0; display: grid; gap: var(--k-space-2); }
+.k-acessos li { display: flex; align-items: center; justify-content: space-between; gap: var(--k-space-3); }

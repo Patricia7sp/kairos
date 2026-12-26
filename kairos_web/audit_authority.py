@@ -17,7 +17,7 @@ _PRINCIPAL = WEB_PROJECT_OPERATOR
 
 
 async def _authenticated_json(request: Request, origin: str):
-    from kairos_web.server import SESSION_COOKIE, _token_ok
+    from kairos_web.server import SESSION_COOKIE, credential_ok
 
     configured = urlsplit(origin)
     require(
@@ -32,7 +32,7 @@ async def _authenticated_json(request: Request, origin: str):
         and not request.scope.get("query_string")
     )
     credential = request.cookies.get(SESSION_COOKIE)
-    require(credential and credential.isascii() and _token_ok(credential))
+    require(credential and credential.isascii() and credential_ok(request, credential))
     require(request.headers.getlist("content-type") == ["application/json"])
     body = bytearray()
 

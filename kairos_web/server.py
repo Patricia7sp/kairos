@@ -59,6 +59,8 @@ from kairos_web.chat_transport import (
 from kairos_web.chatgpt_account_api import router as chatgpt_account_router
 from kairos_web.cron_api import router as cron_router
 from kairos_web.experiences_api import router as experiences_router
+from kairos_web.identity_api import close_session, code_login_available, session_user
+from kairos_web.identity_api import router as identity_router
 from kairos_web.inbound_api import router as inbound_router
 from kairos_web.logs_api import router as logs_router
 from kairos_web.message_metadata import public_message_accounting
@@ -163,6 +165,7 @@ app.include_router(cron_router)
 app.include_router(messaging_router)
 app.include_router(experiences_router)
 app.include_router(inbound_router)
+app.include_router(identity_router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -231,35 +234,37 @@ SESSION_TOKEN = _token_configurado()
 # um ticket efêmero e de uso único na query do WebSocket.
 TOKEN_HEADER = "X-Kairos-Session-Token"  # noqa: S105 — nome de header, não o segredo
 
-# Cookie de sessão. Guarda o mesmo token, mas `httpOnly`: assim o JavaScript
+# Cookie de sessão. Guarda o token de acesso ou, no login por código, o token
+# de uma sessão revogável. É `httpOnly`: assim o JavaScript
 # da página não consegue lê-lo, e o token deixa de viajar dentro do HTML.
 # Antes ele era injetado em toda resposta da raiz — quem alcançasse a porta
 # obtinha a credencial só de carregar a página, sem autenticar-se.
 SESSION_COOKIE = "kairos_session"
 
 WS_TICKET_TTL_SECONDS = 30
-_WS_TICKETS: dict[str, float] = {}
+#: Ticket → prazo e credencial de quem o pediu, para o socket cair com a sessão.
+_WS_TICKETS: dict[str, tuple[float, str]] = {}
 _WS_TICKETS_LOCK = threading.Lock()
 
 
-def _issue_ws_ticket() -> str:
+def _issue_ws_ticket(credential: str) -> str:
     now = monotonic()
     ticket = secrets.token_urlsafe(32)
     with _WS_TICKETS_LOCK:
-        expired = [value for value, deadline in _WS_TICKETS.items() if deadline <= now]
+        expired = [value for value, (deadline, _) in _WS_TICKETS.items() if deadline <= now]
         for value in expired:
             del _WS_TICKETS[value]
-        _WS_TICKETS[ticket] = now + WS_TICKET_TTL_SECONDS
+        _WS_TICKETS[ticket] = (now + WS_TICKET_TTL_SECONDS, credential)
     return ticket
 
 
-def _consume_ws_ticket(ticket: str | None) -> bool:
+def _consume_ws_ticket(ticket: str | None) -> str | None:
     if not ticket:
-        return False
+        return None
     now = monotonic()
     with _WS_TICKETS_LOCK:
-        deadline = _WS_TICKETS.pop(ticket, None)
-    return deadline is not None and deadline > now
+        deadline, credential = _WS_TICKETS.pop(ticket, (now, None))
+    return credential if deadline > now else None
 
 
 def _revoke_ws_tickets() -> None:
@@ -282,6 +287,8 @@ _OPEN_PATHS = frozenset(
         "/api/auth/me",
         "/api/auth/login",
         "/api/auth/logout",
+        "/api/auth/code",
+        "/api/auth/verify",
         "/api/inbound/whatsapp",
         "/api/inbound/telegram",
         "/api/inbound/slack",
@@ -293,6 +300,13 @@ _OPEN_PATHS = frozenset(
 def _token_ok(supplied: str | None) -> bool:
     """Compara em tempo constante — `==` em segredo vaza por timing."""
     return bool(supplied) and compare_digest(supplied, SESSION_TOKEN)
+
+
+def credential_ok(connection, supplied: str | None) -> bool:
+    """Token de acesso ou sessão aberta pelo login por código."""
+    if _token_ok(supplied):
+        return True
+    return bool(supplied) and session_user(connection.app, supplied) is not None
 
 
 def _credencial(request) -> str | None:
@@ -309,7 +323,7 @@ def _credencial(request) -> str | None:
 
 
 def _autenticado(request) -> bool:
-    return _token_ok(_credencial(request))
+    return credential_ok(request, _credencial(request))
 
 
 @app.middleware("http")
@@ -322,7 +336,11 @@ async def require_session_token(request, call_next):
             return response
     if path.startswith(("/api/sessions/protected_", "/api/runtime/sessions/protected_")):
         return JSONResponse({"error": "session_not_found"}, status_code=404)
-    if path.startswith("/api/") and path not in _OPEN_PATHS and not _autenticado(request):
+    if (
+        path.startswith("/api/")
+        and path not in _OPEN_PATHS
+        and not await asyncio.to_thread(_autenticado, request)
+    ):
         # Preflight CORS não carrega credencial por definição: a resposta não
         # muda, mas não é tentativa de acesso e não vira evento.
         if request.method != "OPTIONS":
@@ -1517,6 +1535,14 @@ async def chat_tool_approval_status(session_id: str, approval_id: str, request: 
     return await protected_approval_http(request, session_id, approval_id, status_request=True)
 
 
+async def _websocket_credential(websocket: WebSocket) -> str | None:
+    credential = _consume_ws_ticket(websocket.query_params.get("token"))
+    credential = credential or websocket.headers.get(TOKEN_HEADER)
+    if await asyncio.to_thread(credential_ok, websocket, credential):
+        return credential
+    return None
+
+
 async def _record_websocket_denial(websocket: WebSocket) -> None:
     from kairos_web.auth_events import record_auth_denied
 
@@ -1532,21 +1558,19 @@ async def websocket_chat_endpoint(websocket: WebSocket):
     if SUBPROTOCOL in websocket.scope.get("subprotocols", ()):
         await protected_websocket(websocket)
         return
-    ticket_ok = _consume_ws_ticket(websocket.query_params.get("token"))
-    header_ok = _token_ok(websocket.headers.get(TOKEN_HEADER))
-    if not ticket_ok and not header_ok:
+    credential = await _websocket_credential(websocket)
+    if credential is None:
         await _record_websocket_denial(websocket)
         # 4401 é o código que o SPA reconhece para recarregar e repegar o token.
         await websocket.close(code=4401)
         return
-    await _chat_session(websocket)
+    await _chat_session(websocket, credential)
 
 
 @app.websocket("/ws/runtime")
 async def websocket_runtime_endpoint(websocket: WebSocket):
-    ticket_ok = _consume_ws_ticket(websocket.query_params.get("token"))
-    header_ok = _token_ok(websocket.headers.get(TOKEN_HEADER))
-    if not ticket_ok and not header_ok:
+    credential = await _websocket_credential(websocket)
+    if credential is None:
         await _record_websocket_denial(websocket)
         await websocket.close(code=4401)
         return
@@ -1557,7 +1581,9 @@ async def websocket_runtime_endpoint(websocket: WebSocket):
     if client is None:
         await websocket.close(code=1012)
         return
-    await runtime_websocket_session(websocket, client)
+    await runtime_websocket_session(
+        websocket, client, lambda: asyncio.to_thread(credential_ok, websocket, credential)
+    )
 
 
 async def _forward_chat_turn(
@@ -1622,7 +1648,7 @@ async def _chat_turn_with_disconnect(
             raise
 
 
-async def _serve_chat_messages(websocket: WebSocket) -> None:
+async def _serve_chat_messages(websocket: WebSocket, credential: str) -> None:
     pending = None
     while True:
         raw_data = pending if pending is not None else await websocket.receive_text()
@@ -1645,6 +1671,10 @@ async def _serve_chat_messages(websocket: WebSocket) -> None:
             envelope = interaction_envelope_from_json(data)
         except (TypeError, ValueError):
             continue
+        if not await asyncio.to_thread(credential_ok, websocket, credential):
+            # A sessão foi encerrada em outro aparelho com este socket aberto.
+            await websocket.close(code=4401)
+            return
         failure, bound = await project_session_access(websocket, envelope.conversation_id)
         if failure is not None:
             await websocket.close(1013 if failure.status_code == 503 else 1008)
@@ -1654,12 +1684,12 @@ async def _serve_chat_messages(websocket: WebSocket) -> None:
             return
 
 
-async def _chat_session(websocket: WebSocket) -> None:
+async def _chat_session(websocket: WebSocket, credential: str) -> None:
     await websocket.accept()
     logger.info("WebSocket chat client connected")
 
     try:
-        await _serve_chat_messages(websocket)
+        await _serve_chat_messages(websocket, credential)
 
     except WebSocketDisconnect:
         logger.info("WebSocket chat client disconnected")
@@ -1697,10 +1727,12 @@ async def get_auth_me(request: Request):
     A versão anterior respondia `authenticated: True` fixo e incluía o token
     no corpo — quem alcançasse a rota levava a credencial junto.
     """
+    authenticated = await asyncio.to_thread(_autenticado, request)
     return {
-        "authenticated": _autenticado(request),
+        "authenticated": authenticated,
         "auth_required": True,
-        "user": "kairos" if _autenticado(request) else None,
+        "user": "kairos" if authenticated else None,
+        "code_login": await asyncio.to_thread(code_login_available, request.app),
     }
 
 
@@ -1713,16 +1745,20 @@ async def login(req: LoginRequest, request: Request, response: Response):
 
         await asyncio.gather(asyncio.sleep(0.4), record_auth_denied(request, "login_token_invalid"))
         return JSONResponse({"error": "invalid_token"}, status_code=401)
+    set_session_cookie(request, response, SESSION_TOKEN, max_age=60 * 60 * 12)
+    return {"authenticated": True, "user": "kairos"}
+
+
+def set_session_cookie(request: Request, response: Response, value: str, *, max_age: int) -> None:
     response.set_cookie(
         SESSION_COOKIE,
-        SESSION_TOKEN,
+        value,
         secure=_secure_session_cookie(request),
         httponly=True,  # fora do alcance de qualquer script da página
         samesite="lax",  # não acompanha requisição vinda de outro site
-        max_age=60 * 60 * 12,
+        max_age=max_age,
         path="/",
     )
-    return {"authenticated": True, "user": "kairos"}
 
 
 def _secure_session_cookie(request: Request) -> bool:
@@ -1738,8 +1774,9 @@ def _secure_session_cookie(request: Request) -> bool:
 
 @app.post("/api/auth/logout")
 async def logout(request: Request, response: Response):
-    if _autenticado(request):
+    if await asyncio.to_thread(_autenticado, request):
         _revoke_ws_tickets()
+        await asyncio.to_thread(close_session, request.app, request.cookies.get(SESSION_COOKIE))
     response.delete_cookie(
         SESSION_COOKIE, path="/", secure=_secure_session_cookie(request), httponly=True
     )
@@ -1747,8 +1784,11 @@ async def logout(request: Request, response: Response):
 
 
 @app.post("/api/auth/ws-ticket")
-async def get_ws_ticket():
-    return {"ticket": _issue_ws_ticket(), "expires_in": WS_TICKET_TTL_SECONDS}
+async def get_ws_ticket(request: Request):
+    return {
+        "ticket": _issue_ws_ticket(_credencial(request) or ""),
+        "expires_in": WS_TICKET_TTL_SECONDS,
+    }
 
 
 @app.get("/api/model/options")

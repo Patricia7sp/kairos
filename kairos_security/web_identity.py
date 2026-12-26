@@ -394,6 +394,16 @@ class IdentityStore:
                 )
         return WebUser(row["id"], row["email"], row["name"], row["role"])
 
+    def session_id(self, token: str | None) -> str | None:
+        """Qual sessão da lista é a de quem pergunta."""
+        if not token or not self._path.exists():
+            return None
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT id FROM web_sessions WHERE token_hash=?", (_hash(token),)
+            ).fetchone()
+        return row["id"] if row else None
+
     def _revoke(self, db: sqlite3.Connection, user_id: str, session_id: str | None) -> int:
         return db.execute(
             "UPDATE web_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL"

@@ -3497,3 +3497,30 @@ confere a versão antes de escolher o caminho e registra `stage=database`,
   `export { default } from "markdown-it"`, e refazer o arquivo de licenças.
 - O aviso de que a busca envia a consulta para fora aparece ao ligar a opção,
   antes do envio; desligada, ele não ocupa a tela.
+
+### D-WEB.LOGIN — entrada por código no próprio Kairos, com o token como volta
+
+**Local, em SQLite.** Usuários, códigos, sessões e histórico de acesso ficam em
+`identity.db`, no home do Kairos. Não há Supabase nem outro serviço de identidade:
+a decisão da pessoa dona é manter a infraestrutura local. O arquivo é separado de
+`state.db` porque contém e-mail e não deve acompanhar exportação de conversas.
+
+**O token continua valendo.** Sem canal de e-mail configurado ou sem pessoa
+cadastrada (`kairos user create`), a tela oferece só o token. Ele também é o
+caminho de volta quando o e-mail não chega, e o que CLI e integrações usam. A
+implantação protegida do Assistente (`protected_deployment.py`) segue só com token.
+
+**Uma pessoa ativa por home.** Conversas, memória e credenciais ainda não têm
+dono. Um segundo usuário leria tudo do primeiro, então o cadastro o recusa até o
+isolamento por pessoa existir.
+
+**O reenvio invalida o código anterior do mesmo navegador, não os de outros.** Se
+qualquer pedido invalidasse os demais, quem soubesse o e-mail impediria a pessoa de
+entrar só repetindo pedidos. O teto de palpites vem de cinco tentativas por código e
+vinte códigos por dia. Esgotar os vinte códigos ainda é possível; o token cobre o caso.
+
+**Sessão encerrada derruba o socket aberto** no próximo turno do chat ou evento do
+runtime. Um turno já em andamento termina.
+
+**Nos testes, o código é lido de um correio local** (`qa/correio.js`), pelo mesmo
+SMTP da produção. Não existe código fixo nem desvio no servidor.

@@ -124,6 +124,12 @@ export const api = {
     method: "POST", body: { success },
   }),
   quemSou: () => request("/api/auth/me"),
+  pedirCodigo: (email, previous = "") => request("/api/auth/code", { method: "POST", body: { email, previous } }),
+  entrarComCodigo: (challenge, code) => request("/api/auth/verify", { method: "POST", body: { challenge, code } }),
+  acessos: () => request("/api/auth/sessions"),
+  encerrarAcesso: (sessionId = null) => request("/api/auth/sessions/revoke", {
+    method: "POST", body: { session_id: sessionId },
+  }),
   logout:  () => request("/api/auth/logout", { method: "POST" }),
 
   health:      () => request("/api/health"),

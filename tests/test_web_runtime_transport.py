@@ -63,11 +63,15 @@ class DisconnectingRuntimeWebSocket:
         raise AssertionError("peer already disconnected")
 
 
+async def signed_in() -> bool:
+    return True
+
+
 @pytest.mark.anyio
 async def test_idle_disconnect_closes_only_owned_subscription():
     websocket = DisconnectingRuntimeWebSocket()
     runtime = QuietRuntimeStream()
-    handler = asyncio.create_task(runtime_websocket_session(websocket, runtime))
+    handler = asyncio.create_task(runtime_websocket_session(websocket, runtime, signed_in))
     await runtime.subscribed.wait()
 
     websocket.disconnect.set()

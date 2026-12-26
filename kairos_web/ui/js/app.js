@@ -246,17 +246,19 @@ function montarApp() {
   pintarSaude();
 }
 
-function montarLogin() {
+function montarLogin(codigo = false) {
   clearChatState();
   aplicarTema(temaAtual());
   document.title = "Entrar · Kairos";
-  loginView({ aoEntrar: iniciar });
+  loginView({ aoEntrar: iniciar, codigo });
 }
 
 export async function iniciar() {
   let autenticado = false;
+  let codigo = false;
   try {
     const session = await api.quemSou();
+    codigo = session.code_login === true;
     autenticado = session.authenticated === true;
     protectedSession = autenticado && isProtectedChat(session.protected_session)
       ? session.protected_session : "";
@@ -268,5 +270,5 @@ export async function iniciar() {
   }
   if (protectedSession) clearChatState();
   if (autenticado) montarApp();
-  else montarLogin();
+  else montarLogin(codigo);
 }

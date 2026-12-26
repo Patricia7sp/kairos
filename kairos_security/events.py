@@ -300,6 +300,7 @@ CATALOG: Mapping[str, EventSpec] = MappingProxyType(
                 {
                     "session_token_missing",
                     "session_token_invalid",
+                    "login_code_invalid",
                     "login_token_invalid",
                     "browser_session_required",
                     "websocket_credential_missing",

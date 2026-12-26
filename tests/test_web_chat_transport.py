@@ -512,7 +512,7 @@ def test_websocket_fecha_stream_quando_cliente_desconecta(app_state_patcher) -> 
 async def test_lease_loss_durante_send_bloqueado_fecha_1011_e_desfaz_stream() -> None:
     service = BoundaryLeaseLossService()
     websocket = BlockingSendWebSocket(service)
-    handler = asyncio.create_task(server._chat_session(websocket))
+    handler = asyncio.create_task(server._chat_session(websocket, server.SESSION_TOKEN))
 
     await websocket.send_started.wait()
     service.lease_lost.set()
@@ -533,7 +533,7 @@ async def test_websocket_fecha_1012_sem_expor_indisponibilidade_interna() -> Non
     """Mapping unavailable as 1011 or including its cause leaks an operational failure."""
     websocket = BlockingSendWebSocket(UnavailableInteractionService())
 
-    await server._chat_session(websocket)
+    await server._chat_session(websocket, server.SESSION_TOKEN)
 
     assert websocket.close_code == 1012
     assert "database" not in websocket.close_reason.lower()
@@ -733,6 +733,6 @@ async def test_disconnect_cancela_turno_antes_do_primeiro_delta(early_frames):
 
     socket = Disconnect(WaitingService())
     async with asyncio.timeout(2):
-        await server._chat_session(socket)
+        await server._chat_session(socket, server.SESSION_TOKEN)
     assert closed.is_set()
     assert socket.closed_code == (1008 if early_frames > 1 else None)
